@@ -24,7 +24,7 @@ from weakref import WeakValueDictionary
 from ..config import ChatConfig, MCPServerConfig, get_config, get_project_config
 from ..config.chat import declared_run_kind
 from ..config.env_table import env_table_get
-from ..constants import INTERRUPT_CONTENT
+from ..constants import INTERRUPT_CONTENT, MAX_STEPS_STOP_PREFIX
 from ..dirs import get_logs_dir
 from ..hooks import HookType, register_hook
 from ..hooks.cli_confirm import _get_lang_for_tool
@@ -37,7 +37,7 @@ from ..hooks.guardrails import (
 from ..hooks.registry import HookRegistry, get_registry, set_registry
 from ..hooks.types import emit_turn_blocked
 from ..init import init
-from ..llm.models import get_default_model, set_default_model
+from ..llm.models import ModelMeta, get_default_model, set_default_model
 from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
 from ..profiles import is_read_only_profile
@@ -58,6 +58,7 @@ from ..util.context import md_codeblock
 from ..util.install import get_extras_install_command
 from ..util.interrupt import ToolInterrupt
 from ..util.terminal import show_terminal_controls
+from ..util.turn_state import mid_turn_hook_msg
 from ..util.unrun_results import correction_after_step
 from . import reopen
 from .adapter import (
@@ -85,7 +86,7 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine
+    from collections.abc import Awaitable, Callable, Coroutine, Iterable
 
     from ..message import Message
 
@@ -473,6 +474,8 @@ class GptmeAgent:
         self._initialized = False
         self._init_error: str | None = None
         self._model: str | None = None
+        # As initialize() resolved it, with GPTME_CONTEXT_LENGTH applied.
+        self._model_meta: ModelMeta | None = None
         self._tools: list[Any] | None = None
         # Per-session model overrides (populated from per-project gptme.toml)
         self._session_models: dict[str, str | None] = {}
@@ -519,6 +522,11 @@ class GptmeAgent:
         # to continue with the next prompt (see reopen.py).
         self._session_mcp_servers: dict[str, list[Any] | None] = {}
         self._stopped_sessions: dict[str, reopen.StoppedSession] = {}
+
+    def _use_model(self, model: str) -> None:
+        """Make ``model`` the default of this task, as each request runs in its own."""
+        meta = self._model_meta
+        set_default_model(meta if meta and meta.full == model else model)
 
     def _session_is_finishing(self, session_id: str) -> bool:
         """Whether a cancelled conversation still has a writer or cleanup owner."""
@@ -1090,6 +1098,7 @@ class GptmeAgent:
                 # `.full`, not "provider/model": custom providers resolve to
                 # provider="unknown" with the qualified name in `model`.
                 self._model = resolved.full
+                self._model_meta = resolved
             # Store tools for re-setting in other handler contexts
             self._tools = get_tools()
 
@@ -1192,7 +1201,7 @@ class GptmeAgent:
         # ACP framework may dispatch each RPC method in a separate asyncio task,
         # so ContextVars set during initialize() aren't visible here.
         if self._model:
-            set_default_model(self._model)
+            self._use_model(self._model)
         if self._tools is not None:
             set_tools(self._tools)
 
@@ -1213,7 +1222,7 @@ class GptmeAgent:
 
         # Apply session model to context for this task
         if session_model and session_model != self._model:
-            set_default_model(session_model)
+            self._use_model(session_model)
 
         project = get_project_config(Path(cwd)) if cwd else None
         initial_msgs = get_prompt(
@@ -1689,7 +1698,7 @@ class GptmeAgent:
         # Use per-session model if available (set from per-project gptme.toml in new_session).
         effective_model = self._session_models.get(session_id, self._model)
         if effective_model:
-            set_default_model(effective_model)
+            self._use_model(effective_model)
             record_runtime_selection(effective_model, "acp_runtime")
         self._bind_session_tools(session_id)
 
@@ -1785,11 +1794,14 @@ class GptmeAgent:
         active_turn: _AcpTurn | None = None
         try:
             # Import chat step and lifecycle-hook helpers
+            from ..chat import _should_prompt_for_input
             from ..chat import step as chat_step
             from ..hooks.registry import HookType, trigger_hook
             from ..llm.partial_reply import partial_reply
             from ..llm.recovery import generation_gate, recovery_disabled
             from ..message import Message as _RuntimeMessage
+            from ..step_follow_up import StepFollowUp
+            from ..tools.complete import SessionCompleteException
 
             # Run gptme chat step in executor to not block event loop
             loop = asyncio.get_running_loop()
@@ -2011,54 +2023,41 @@ class GptmeAgent:
                 step_tool_calls.clear()
                 turn.calls.clear()
 
-            def run_chat_turn() -> tuple[list[Message], str]:
-                """Run every generation/tool step in one ACP prompt turn.
+            max_steps: int | None = None
+            max_steps_str = os.environ.get("GPTME_MAX_STEPS")
+            if max_steps_str:
+                try:
+                    max_steps = int(max_steps_str)
+                except ValueError:
+                    logger.warning(
+                        "Invalid GPTME_MAX_STEPS value %r, ignoring",
+                        max_steps_str,
+                    )
+            step_count = 0
+            follow_up = StepFollowUp()
+            # Messages of this turn that go to the client when it ends.
+            unsent: list[Message] = []
 
-                Returns (response_msgs, stop_reason) where stop_reason is
-                "end_turn" for normal completion, "max_turn_requests" when the
-                GPTME_MAX_STEPS cap was reached mid-turn, or "cancelled" when
-                session/cancel stopped the turn.
+            def in_turn(
+                work: Callable[[list[Message]], str | None],
+            ) -> tuple[list[Message], str | None]:
+                """Run a part of the turn in the worker thread.
+
+                ``work`` adds its messages to the list it gets, and returns the
+                stop reason, or None if the turn goes on. The caller saves the
+                messages before the next part, so hooks see them in the log.
                 """
-                # The interactive chat loop keeps stepping after a runnable tool
-                # call so the model can inspect its result and finish the turn.
-                # ACP has no outer gptme loop, so reproduce that behavior here.
                 _acp_turn.set(turn)
                 response_msgs: list[Message] = []
-                # Host tools belong to this live session, never its saved history.
-                step_log = with_host_tools(
-                    log.log, self._session_tool_prompts.get(session_id, [])
-                )
-                max_steps: int | None = None
-                max_steps_str = os.environ.get("GPTME_MAX_STEPS")
-                if max_steps_str:
-                    try:
-                        max_steps = int(max_steps_str)
-                    except ValueError:
-                        logger.warning(
-                            "Invalid GPTME_MAX_STEPS value %r, ignoring",
-                            max_steps_str,
-                        )
-
+                turn.completed = []
                 try:
-                    # Bind Stop around the whole worker, including TURN_PRE
-                    # (context scout). Scout's reply() checks the gate after
-                    # GENERATION_PRE and before the paid request.
+                    # Bind Stop around the whole part, including the hooks
+                    # (context scout, compaction), which may call a model.
                     with generation_gate(turn.raise_if_cancelled):
-                        if turn.cancelled.is_set():
-                            raise _TurnCancelled
-                        # Same boundary as the CLI chat loop: TURN_PRE after
-                        # the user prompt is in the log, before the first
-                        # generation step.
-                        if turn_msgs := list(
-                            trigger_hook(HookType.TURN_PRE, manager=log)
-                        ):
-                            for msg in turn_msgs:
-                                step_log.append(msg)
-                                # Persist on the event loop with other output,
-                                # including when this hook outlives cancellation.
-                                response_msgs.append(msg)
-                        turn.completed = list(response_msgs)
-                        return _run_steps(response_msgs, step_log, max_steps)
+                        turn.raise_if_cancelled()
+                        return response_msgs, work(response_msgs)
+                except SessionCompleteException:
+                    return response_msgs, "complete"  # the complete tool
                 except (_TurnCancelled, KeyboardInterrupt):
                     # Keep every yielded message, including results of tools
                     # that completed before a later tool boundary cancelled, and
@@ -2075,114 +2074,194 @@ class GptmeAgent:
                 finally:
                     turn.tool.end()
 
-            def _run_steps(
-                response_msgs: list[Message],
-                step_log: list[Message],
-                max_steps: int | None,
-            ) -> tuple[list[Message], str]:
-                """Step until the model stops calling tools, the cap, or a cancel."""
-                step_count = 0
-                while True:
-                    if turn.cancelled.is_set():
-                        raise _TurnCancelled
-                    # Fire STEP_PRE hooks so hook-managed state (working
-                    # directory, injected context) is current before each LLM
-                    # generation.  Matches the behaviour of gptme's interactive
-                    # chat loop in gptme/chat.py.
-                    if pre_msgs := list(trigger_hook(HookType.STEP_PRE, manager=log)):
-                        step_log.extend(pre_msgs)
-                        response_msgs.extend(pre_msgs)
-                        turn.completed = list(response_msgs)
-                    # Stop may have arrived while a slow hook ran: do not
-                    # start a generation after it.
-                    if turn.cancelled.is_set():
-                        raise _TurnCancelled
+            def add(response_msgs: list[Message], msgs: Iterable[Message]) -> None:
+                for item in msgs:
+                    response_msgs.append(item)
+                    turn.completed = list(response_msgs)
 
-                    # ACP has no preview-reset protocol: replay would concatenate
-                    # failed output with the replacement response. Bind in this
-                    # worker and cover iterator consumption, not just creation.
-                    # The gate re-checks for Stop after reply()'s own
-                    # GENERATION_PRE hooks, right before the provider request.
-                    with (
-                        recovery_disabled(),
-                        generation_gate(turn.raise_if_cancelled),
+            def run_step(response_msgs: list[Message]) -> str | None:
+                """Run the hooks before a step, then one generation and its tools."""
+                if step_count == 0:
+                    # Same boundary as the CLI chat loop: TURN_PRE after the
+                    # user prompt is in the log, before the first generation.
+                    add(response_msgs, trigger_hook(HookType.TURN_PRE, manager=log))
+                follow_up.before_step(log)
+                # Fire STEP_PRE hooks so hook-managed state (working
+                # directory, injected context) is current before each LLM
+                # generation.  Matches the behaviour of gptme's interactive
+                # chat loop in gptme/chat.py.
+                add(response_msgs, trigger_hook(HookType.STEP_PRE, manager=log))
+                # Stop may have arrived while a slow hook ran: do not
+                # start a generation after it.
+                turn.raise_if_cancelled()
+                # Host tools belong to this live session, never its saved history.
+                step_log = with_host_tools(
+                    log.log, self._session_tool_prompts.get(session_id, [])
+                )
+                step_log.extend(response_msgs)
+
+                # ACP has no preview-reset protocol: replay would concatenate
+                # failed output with the replacement response. Bind in this
+                # worker and cover iterator consumption, not just creation.
+                # The gate re-checks for Stop after reply()'s own
+                # GENERATION_PRE hooks, right before the provider request.
+                with (
+                    recovery_disabled(),
+                    generation_gate(turn.raise_if_cancelled),
+                ):
+                    step_msgs.clear()
+                    streamed.clear()
+                    unshown.clear()
+                    native_calls.finish()  # a broken-off reply leaves its state
+                    for step_msg in chat_step(
+                        log=step_log,
+                        stream=True,
+                        tool_format=tool_format,
+                        workspace=workspace,
+                        model=effective_model,
+                        on_token=on_token,
+                        on_tool_execution=on_tool_execution,
+                        stream_tool_outputs=True,
+                        logdir=log.logdir,
+                        max_tokens=prompt_max_tokens,
                     ):
-                        step_msgs.clear()
-                        streamed.clear()
-                        unshown.clear()
-                        native_calls.finish()  # a broken-off reply leaves its state
-                        for step_msg in chat_step(
-                            log=step_log,
-                            stream=True,
-                            tool_format=tool_format,
-                            workspace=workspace,
-                            model=effective_model,
-                            on_token=on_token,
-                            on_tool_execution=on_tool_execution,
-                            stream_tool_outputs=True,
-                            logdir=log.logdir,
-                            max_tokens=prompt_max_tokens,
-                        ):
-                            turn.tool.end()  # its results arrive once it is done
-                            if step_msg.role == "assistant":
-                                if held := native_calls.finish():
-                                    batch_buffer.append(held)
-                                streamed.clear()
-                                unshown.clear()
-                            step_msgs.append(step_msg)
-                            response_msgs.append(step_msg)
-                            turn.completed = list(response_msgs)
-                    turn.tool.end()
-                    settle_step_tool_calls()
-                    step_log.extend(step_msgs)
-                    step_count += 1
+                        turn.tool.end()  # its results arrive once it is done
+                        if step_msg.role == "assistant":
+                            if held := native_calls.finish():
+                                batch_buffer.append(held)
+                            streamed.clear()
+                            unshown.clear()
+                        step_msgs.append(step_msg)
+                        add(response_msgs, [step_msg])
+                turn.tool.end()
+                settle_step_tool_calls()
+                return None
 
-                    if max_steps is not None and step_count >= max_steps:
-                        logger.warning(
-                            "ACP prompt reached GPTME_MAX_STEPS=%d; ending turn",
-                            max_steps,
-                        )
-                        # Record the cap in the conversation so ACP clients and
-                        # log consumers can distinguish a capped, incomplete turn
-                        # from a normal completion (mirrors gptme/chat.py behaviour).
-                        cap_msg = _RuntimeMessage(
-                            "system",
-                            f"Stopped: reached max steps limit ({max_steps})",
-                        )
-                        step_log.append(cap_msg)
-                        response_msgs.append(cap_msg)
-                        # Use "max_turn_requests" — the ACP protocol's stop reason
-                        # for a turn cut short by a per-turn request/step cap.
-                        # "max_steps" is not a valid ACP PromptResponse stop_reason;
-                        # passing it triggers a Pydantic ValidationError caught by the
-                        # exception handler, which then returns stop_reason="cancelled".
-                        return response_msgs, "max_turn_requests"
+            def run_hooks(
+                run: Callable[[], str | None],
+            ) -> Callable[[list[Message]], str | None]:
+                """Let hooks that write to the log themselves run as a part of the turn."""
 
-                    # A reply that reports what no tool did gets one more step.
-                    if correction := correction_after_step(list(step_log), workspace):
-                        step_log.append(correction)
-                        response_msgs.append(correction)
-                        turn.completed = list(response_msgs)
-                        # No tool call separates the two replies for the client.
-                        batch_buffer.append("\n")
-                        continue
+                def work(_: list[Message]) -> str | None:
+                    view, before = log.current_view, len(log.log)
+                    # Stop ends checks and compaction too, not just tools.
+                    turn.tool.start()
+                    try:
+                        stop_reason = run()
+                    finally:
+                        turn.tool.end()
+                    turn.raise_if_cancelled()
+                    if log.current_view == view:  # else these are in another log
+                        # In order with the replies before and after them.
+                        batch_buffer.extend(map(hook_text, log.log[before:]))
+                    return stop_reason
 
-                    assistant_content = next(
-                        (
-                            item.content
-                            for item in reversed(step_msgs)
-                            if item.role == "assistant"
-                        ),
-                        "",
+                return work
+
+            def hook_text(msg: Message) -> str:
+                """What the client shows for a message that a hook added to the log."""
+                if "compaction_checkpoint_view" in (msg.metadata or {}):
+                    # The request is for the model. Its answer is a long summary.
+                    return "\n\nSummarizing the conversation to make room.\n\n"
+                # Even a hidden one comes between two replies.
+                return "\n" if msg.hide else f"\n\n{msg.content.strip()}\n\n"
+
+            def save_hook_msg(msg: Message) -> None:
+                turn.raise_if_cancelled()
+                log.append(msg)
+
+            def after_step() -> str | None:
+                """Run the hooks after a step, compact, and decide whether to go on."""
+                for msg in trigger_hook(HookType.STEP_POST, manager=log):
+                    save_hook_msg(mid_turn_hook_msg(msg))
+                turn.raise_if_cancelled()
+                follow_up.after_step(log)
+                turn.raise_if_cancelled()
+                if max_steps is not None and step_count >= max_steps:
+                    logger.warning(
+                        "ACP prompt reached GPTME_MAX_STEPS=%d; ending turn",
+                        max_steps,
                     )
-                    if not any(
-                        tool_use.is_runnable
-                        for tool_use in ToolUse.iter_from_content(
-                            assistant_content, tool_format_override=tool_format
+                    # Record the cap in the conversation so ACP clients and
+                    # log consumers can distinguish a capped, incomplete turn
+                    # from a normal completion (mirrors gptme/chat.py behaviour).
+                    save_hook_msg(
+                        _RuntimeMessage(
+                            "system",
+                            f"{MAX_STEPS_STOP_PREFIX} ({max_steps})",
+                            metadata={"max_steps_stop": True},
                         )
-                    ):
-                        break
-                return response_msgs, "end_turn"
+                    )
+                    # Use "max_turn_requests" — the ACP protocol's stop reason
+                    # for a turn cut short by a per-turn request/step cap.
+                    # "max_steps" is not a valid ACP PromptResponse stop_reason;
+                    # passing it triggers a Pydantic ValidationError caught by the
+                    # exception handler, which then returns stop_reason="cancelled".
+                    return "max_turn_requests"
+                goes_on = follow_up.goes_on(log)
+                # A reply that reports what no tool did gets one more step.
+                if not follow_up.compacting and (
+                    correction := correction_after_step(list(log.log), workspace)
+                ):
+                    save_hook_msg(correction)
+                    goes_on = True
+                return None if goes_on else "end_turn"
+
+            def after_turn() -> str | None:
+                """Run the end-of-turn hooks: checks, autocommit, compaction."""
+                before = (log.current_view, len(log.log))
+                for msg in trigger_hook(HookType.TURN_POST, manager=log):
+                    save_hook_msg(msg)
+                # E.g. failed checks, for the model to fix.
+                goes_on = (log.current_view, len(log.log)) != before and (
+                    not _should_prompt_for_input(log.log, log)
+                )
+                return None if goes_on else "end_turn"
+
+            async def run_part(
+                work: Callable[[list[Message]], str | None],
+            ) -> str | None:
+                """Run a part of the turn in the worker thread, then save its messages."""
+                response_msgs, reason = await self._await_turn(
+                    turn, loop.run_in_executor(None, ctx.run, in_turn, work), log
+                )
+                for response_msg in response_msgs:
+                    log.append(response_msg)
+                # Assistant text and tool output have been sent already, and hidden
+                # hook context belongs in the transcript, not ACP UI.
+                unsent.extend(
+                    msg
+                    for msg in response_msgs
+                    if msg.role != "assistant"
+                    and not msg.hide
+                    and id(msg) not in delivered_as_content
+                )
+                return reason
+
+            async def send_rest() -> None:
+                """Send what the worker did not. Stop does not wait for it."""
+                texts: list[tuple[str, str]] = []
+                if batch_buffer:
+                    texts.append(("".join(batch_buffer), "gptme-stream"))
+                for msg in unsent:
+                    texts.extend(
+                        (block.get("text", ""), "gptme")
+                        for block in gptme_message_to_acp_content(msg)
+                    )
+                for text, source in texts:
+                    if text and self._conn and not turn.cancelled.is_set():
+                        await self._send_until_cancelled(
+                            turn,
+                            partial(
+                                self._conn.session_update,
+                                session_id=session_id,
+                                update=update_agent_message(text_block(text)),
+                                source=source,
+                            ),
+                        )
+                    if source == "gptme-stream":
+                        batch_buffer.clear()  # Only clear after a successful send
+                unsent.clear()
 
             # Copy context to propagate ContextVars (model, config, tools, etc.)
             # to the executor thread — run_in_executor doesn't do this by default
@@ -2190,79 +2269,36 @@ class GptmeAgent:
                 set_registry(self._hook_registry)
             ctx = contextvars.copy_context()
             self._active_turns[session_id] = active_turn = turn
-            response_msgs, chat_stop_reason = await self._await_turn(
-                turn, loop.run_in_executor(None, ctx.run, run_chat_turn), log
-            )
+            stop_reason: str | None = None
+            while stop_reason is None:
+                stop_reason = await run_part(run_step)
+                step_count += 1
+                if stop_reason is None:
+                    if all(msg.role == "assistant" for msg in step_msgs):
+                        # The last reply, most likely. Compaction can take long.
+                        await send_rest()
+                    stop_reason = await run_part(run_hooks(after_step))
+                if stop_reason in ("end_turn", "complete", "max_turn_requests"):
+                    await send_rest()  # the checks below can take long
+                    after = await run_part(run_hooks(after_turn))
+                    if after == "cancelled" or stop_reason == "end_turn":
+                        stop_reason = after
 
-            if chat_stop_reason == "cancelled":
-                # session/cancel: persist what completed, send nothing more.
-                for response_msg in response_msgs:
-                    log.append(response_msg)
-                log.append(_RuntimeMessage("system", INTERRUPT_CONTENT))
-                _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
-                return _PromptResponse(stop_reason="cancelled")
-
-            # Final flush: a cancelled prompt must not wait for a blocked
-            # transport, but its already-started write is allowed to finish.
-            if batch_buffer and self._conn and not turn.cancelled.is_set():
-                batch_text = "".join(batch_buffer)
-                final_chunk = update_agent_message(text_block(batch_text))
+            if stop_reason == "complete":
+                stop_reason = "end_turn"
+            if stop_reason != "cancelled":
+                await send_rest()
+                # Settle any call whose outcome no step observed.
                 await self._send_until_cancelled(
                     turn,
-                    partial(
-                        self._conn.session_update,
-                        session_id=session_id,
-                        update=final_chunk,
-                        source="gptme-stream",
-                    ),
+                    partial(self._complete_pending_tool_calls, session_id, turn=turn),
                 )
-                batch_buffer.clear()  # Only clear after confirmed successful send
-
-            # Settle any call whose outcome no step observed.
-            await self._send_until_cancelled(
-                turn,
-                partial(self._complete_pending_tool_calls, session_id, turn=turn),
-            )
-
-            # Process response messages: add to log and forward non-assistant messages.
-            # Assistant messages were already streamed incrementally via on_token,
-            # so we skip re-sending their content to avoid duplicating the output.
-            # NOTE: Before this PR, tool-result messages were silently dropped (neither sent
-            # nor logged). Now they are forwarded via session_update so clients see tool output.
-            # This is intentional: clients receive one assistant-text stream + any tool results.
-            for response_msg in response_msgs:
-                if response_msg.hide:
-                    # Hidden hook context belongs in the transcript, not ACP UI.
-                    log.append(response_msg)
-                elif response_msg.role == "assistant":
-                    # Tokens were already sent via on_token batching; just persist to log.
-                    log.append(response_msg)
-                elif id(response_msg) in delivered_as_content:
-                    # Already sent as the content of its tool call.
-                    log.append(response_msg)
-                else:
-                    # Other non-assistant messages: send via session_update.
-                    content = gptme_message_to_acp_content(response_msg)
-                    for block in content:
-                        text = block.get("text", "")
-                        if text and self._conn:
-                            chunk = update_agent_message(text_block(text))
-                            await self._send_until_cancelled(
-                                turn,
-                                partial(
-                                    self._conn.session_update,
-                                    session_id=session_id,
-                                    update=chunk,
-                                    source="gptme",
-                                ),
-                            )
-                    log.append(response_msg)
-
             if turn.cancelled.is_set():
+                stop_reason = "cancelled"
+            if stop_reason == "cancelled":
                 log.append(_RuntimeMessage("system", INTERRUPT_CONTENT))
-                chat_stop_reason = "cancelled"
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
-            return _PromptResponse(stop_reason=chat_stop_reason)
+            return _PromptResponse(stop_reason=stop_reason)
 
         except Exception as e:
             logger.exception("Error processing prompt: %s", e)
@@ -2371,9 +2407,9 @@ class GptmeAgent:
     async def _await_turn(
         self,
         turn: _AcpTurn,
-        worker: asyncio.Future[tuple[list[Message], str]],
+        worker: asyncio.Future[tuple[list[Message], str | None]],
         log: LogManager,
-    ) -> tuple[list[Message], str]:
+    ) -> tuple[list[Message], str | None]:
         """Wait for a prompt turn's worker, answering promptly on session/cancel.
 
         After a cancel the worker gets a short grace period to stop at a
@@ -2415,7 +2451,9 @@ class GptmeAgent:
             logger.info("ACP worker failed after cancel: session=%s", turn.session_id)
             return completed, "cancelled"
 
-        def persist_late_steps(done: asyncio.Future[tuple[list[Message], str]]) -> None:
+        def persist_late_steps(
+            done: asyncio.Future[tuple[list[Message], str | None]],
+        ) -> None:
             try:
                 # A failure can follow already-executed tools; retain their
                 # yielded messages even if the worker cannot return normally.

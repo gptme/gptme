@@ -31,6 +31,7 @@ from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
 from gptme.llm.models import ModelMeta
+from gptme.logmanager import Log
 from gptme.tools import ToolUse
 
 
@@ -1199,7 +1200,14 @@ def _make_mock_log():
     log.append = MagicMock()
     log.undo = MagicMock()
     log.write = MagicMock()
-    log.log = MagicMock()
+    log.log = Log()
+    log.current_view = None
+    log.undone_to = None
+
+    def append(msg):
+        log.log = log.log.append(msg)
+
+    log.append.side_effect = append
     log.workspace = None
     return log
 
@@ -1848,7 +1856,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         agent._registry.create("s1", log=log)
 
@@ -1888,7 +1896,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -1950,7 +1958,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -1997,7 +2005,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -2031,7 +2039,7 @@ def _make_prompt_agent():
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = "openai/gpt-4o-mini"
     log = _make_mock_log()
-    log.log = []
+    log.log = Log()
     log.workspace = None
     log.logdir = None
     agent._registry.create("s1", log=log)
@@ -3985,7 +3993,7 @@ class TestPromptToolCallOutcomes:
         agent._session_commands_advertised.add("s1")
         agent._session_models["s1"] = "openai/gpt-4o-mini"
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -4302,7 +4310,7 @@ class TestPromptToolPermission:
         agent._session_commands_advertised.add("s1")
         agent._session_models["s1"] = "openai/gpt-4o-mini"
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -4718,7 +4726,7 @@ def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch)
         ("s3", None, repo),
     ):
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = log_workspace
         agent._registry.create(session_id, log=log, cwd=cwd)
 
@@ -4771,7 +4779,7 @@ def test_prompt_survives_unreadable_session_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent, "_handle_slash_command", record)
     log = _make_mock_log()
-    log.log = []
+    log.log = Log()
     log.workspace = None
     agent._registry.create("s1", log=log, cwd=str(blocked / "repo"))
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
@@ -72,6 +73,8 @@ async def agent(
         "TOOL_ALLOWLIST": "save",
         "GPTME_MAX_STEPS": str(steps),
     }
+    if context_length := os.environ.get("GPTME_CONTEXT_LENGTH"):
+        env["GPTME_CONTEXT_LENGTH"] = context_length
     async with spawn_agent_process(
         cast(Client, editor),  # Only the two callbacks exercised here.
         sys.executable,

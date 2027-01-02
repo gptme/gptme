@@ -27,6 +27,14 @@ NATIVE = "openai-subscription/gpt-6-luna"
 CALL = '@shell(call_1): {"command": "echo \\"}{\\" @x"}'
 
 
+class _Log(list):
+    """The part of a chat's log that a prompt uses."""
+
+    @property
+    def messages(self):
+        return self
+
+
 def _filter(chunks) -> str:
     calls = NativeCallText()
     return "".join(calls.feed(chunk) for chunk in chunks) + calls.finish()
@@ -226,7 +234,7 @@ def test_native_call_runs_and_is_shown_as_a_block(monkeypatch):
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = NATIVE
     prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
-    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log = MagicMock(log=_Log([prompt]), workspace=None, logdir=None)
     log.append.side_effect = log.log.append
     agent._registry.create("s1", log=log)
     result = asyncio.run(
@@ -272,7 +280,7 @@ def test_chat_gets_a_new_prompt_when_its_model_needs_another_format(
     agent = GptmeAgent()
     agent._session_commands_advertised.add("s1")
     prompt = Message("system", "p", metadata={"prompt_tool_format": stamp})
-    log = MagicMock(log=[prompt], workspace=None, logdir=tmp_path)
+    log = MagicMock(log=_Log([prompt]), workspace=None, logdir=tmp_path)
     log.append.side_effect = log.log.append
     agent._registry.create("s1", log=log)
     asyncio.run(agent.set_session_model(model_id=NATIVE, session_id="s1"))
@@ -349,7 +357,7 @@ def test_chat_goes_on_when_its_new_prompt_fails(monkeypatch, tmp_path, fails_in)
     host_prompt = [Message("system", "in markdown")]
     agent._session_tool_prompts["s1"] = host_prompt
     prompt = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
-    log = MagicMock(log=[prompt], workspace=None, logdir=tmp_path)
+    log = MagicMock(log=_Log([prompt]), workspace=None, logdir=tmp_path)
     log.append.side_effect = lambda msg: (
         fail() if msg.content == "new" else log.log.append(msg)
     )
@@ -376,7 +384,7 @@ def test_half_saved_prompt_is_completed_and_host_tools_follow(monkeypatch, tmp_p
     agent = GptmeAgent()
     agent._session_tool_prompts["s1"] = [Message("system", "in markdown")]
     prompt = Message("system", "p", metadata={"prompt_tool_format": "markdown"})
-    log = MagicMock(log=[prompt], logdir=tmp_path)
+    log = MagicMock(log=_Log([prompt]), logdir=tmp_path)
 
     def append(msg):
         log.log.append(msg)
@@ -418,7 +426,7 @@ def test_text_before_a_long_call_is_shown_while_the_call_is_written(monkeypatch)
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = NATIVE
     prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
-    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log = MagicMock(log=_Log([prompt]), workspace=None, logdir=None)
     log.append.side_effect = log.log.append
     agent._registry.create("s1", log=log)
     asyncio.run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
@@ -455,7 +463,7 @@ def test_cancel_saves_only_text_shown_before_a_call(monkeypatch, tokens):
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = NATIVE
     prompt = Message("system", "p", metadata={"prompt_tool_format": "tool"})
-    log = MagicMock(log=[prompt], workspace=None, logdir=None)
+    log = MagicMock(log=_Log([prompt]), workspace=None, logdir=None)
     log.append.side_effect = log.log.append
     agent._registry.create("s1", log=log)
 
