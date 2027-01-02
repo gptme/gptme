@@ -585,3 +585,24 @@ def test_exported_times_keep_their_offset(tmp_path):
     expected = now.astimezone().isoformat()
     assert json.loads(data)[0]["timestamp"] == expected
     assert json.loads(transcript.read_text())["timestamp"] == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "closing"),
+    [
+        ("```shell\nls", "\n```"),
+        ("~~~~ text\n~~~\n```", "\n~~~~"),
+        ("````md\n```py\nx\n```", "\n````"),
+        ("```py\n``` not a closing line", "\n```"),
+        ("```shell\nls\n```", ""),
+        ("```inline``` code", ""),
+        ("1. ```py\n   x\n   ```", ""),
+        ("plain", ""),
+    ],
+)
+def test_markdown_closes_a_code_block_cut_short(tmp_path, content, closing):
+    """A reply stopped in a code block must not take the later messages into it."""
+    output = tmp_path / "export.md"
+    log = Log([Message("assistant", content), Message("user", "next question")])
+    export_chat_to_markdown("synthetic", log, output)
+    assert f"\n{content}{closing}\n\n## User" in output.read_text(encoding="utf-8")
