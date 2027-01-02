@@ -445,3 +445,47 @@ def test_copy_with_another_logdir_keeps_the_pin_and_origin(logs, named):
         before.origin,
         before.pinned,
     )
+
+
+@pytest.mark.parametrize("change", ["pin-unpin", "rename-clear", "rename", "pin"])
+def test_auto_naming_reuses_config_after_discarding_a_stale_result(
+    logs, monkeypatch, change
+):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+    calls = []
+    run = CliRunner().invoke
+
+    def generate(messages, model):
+        calls.append(model)
+        if len(calls) == 1:
+            if change in ("pin-unpin", "pin"):
+                args = [[logdir.name, "--pin"]]
+                if change == "pin-unpin":
+                    args.append([logdir.name, "--unpin"])
+                for argv in args:
+                    result = run(chats_rename, argv)
+                    assert result.exit_code == 0, result.output
+            else:
+                result = run(chats_rename, [logdir.name, "Mine"])
+                assert result.exit_code == 0, result.output
+                if change == "rename-clear":
+                    current = ChatConfig.from_logdir(logdir)
+                    current.set_title(None, origin="manual", pinned=False)
+                    current.save()
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    saved = _title(logdir)
+    # The discarded result must not poison later attempts with the same config.
+    if change in ("pin-unpin", "rename-clear"):
+        assert auto_naming.try_auto_name(config, MESSAGES, "test/model") == "Generated"
+        assert len(calls) == 2
+        assert _title(logdir).origin == "auto"
+    else:
+        assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+        assert len(calls) == 1
+        assert _title(logdir) == saved
+    assert config.name == _title(logdir).name
+    assert config.title == _title(logdir)

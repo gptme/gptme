@@ -422,6 +422,10 @@ def try_auto_name(
                             logger.debug(
                                 "Conversation was named concurrently; keeping it"
                             )
+                            # Discard this result, not future attempts made with
+                            # the same config after an outside rename or pin.
+                            config.name = current.name
+                            config._title = current.title
                             return None
                         # Write only the name. The caller read its config before the
                         # LLM call, so saving that copy would revert any setting
