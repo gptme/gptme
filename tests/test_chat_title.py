@@ -489,3 +489,29 @@ def test_auto_naming_reuses_config_after_discarding_a_stale_result(
         assert _title(logdir) == saved
     assert config.name == _title(logdir).name
     assert config.title == _title(logdir)
+
+
+def test_auto_naming_reuses_config_after_a_later_unpin(logs, monkeypatch):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+    calls = []
+
+    def generate(messages, model):
+        calls.append(model)
+        if len(calls) == 1:
+            result = CliRunner().invoke(chats_rename, [logdir.name, "--pin"])
+            assert result.exit_code == 0, result.output
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert config.title.pinned
+    # A still-pinned title must not spend another model call.
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert len(calls) == 1
+    result = CliRunner().invoke(chats_rename, [logdir.name, "--unpin"])
+    assert result.exit_code == 0, result.output
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") == "Generated"
+    assert len(calls) == 2
+    assert config.title == _title(logdir)
+    assert not config.title.pinned

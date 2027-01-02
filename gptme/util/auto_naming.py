@@ -382,16 +382,18 @@ def try_auto_name(
     # the conversation is unnamed again by then.
     title = getattr(config, "_title", None)
     logdir = getattr(config, "_logdir", None)
-    if title is None and logdir and Path(logdir).exists():
-        # A config built without loading (no snapshot) would otherwise compare
-        # against no revision: take the one on disk before generating.
+    if (title is None or title.pinned) and logdir and Path(logdir).exists():
+        # Establish a missing snapshot, or check whether a pin observed on an
+        # earlier attempt has since been cleared by another process.
         try:
             from ..config import ChatConfig as _ChatConfig
 
             title = _ChatConfig.from_logdir(Path(logdir), create_workspace=False).title
+            config.name = title.name
+            config._title = title
         except Exception:
             logger.debug("Could not read the title before naming", exc_info=True)
-    if title is not None and title.pinned:
+    if config.name or (title is not None and title.pinned):
         return None
     revision = title.revision if title is not None else None
 
