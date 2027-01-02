@@ -189,6 +189,14 @@ def test_number_formats(tmp_path, fmt, start, shown):
     assert _lines(path) == [f"[{shown}] x"]
 
 
+def test_damaged_parts_do_not_lose_the_document(tmp_path):
+    path = _word(tmp_path / "n.docx", _p("one", 1), numbering="<w:num", comments="<w:c")
+    assert _lines(path) == [
+        "- one",
+        "[The comments of this document could not be read]",
+    ]
+
+
 def test_damaged_numbering_still_reads_the_text(tmp_path):
     path = _word(
         tmp_path / "n.docx",

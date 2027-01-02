@@ -632,9 +632,16 @@ def _docx_blocks(
     ]
     numbering = next((t for kind, t in rels.values() if kind == "numbering"), None)
     if numbering is not None:
-        _docx_number_paragraphs(body, r.xml(numbering), style_root)
+        try:
+            _docx_number_paragraphs(body, r.xml(numbering), style_root)
+        except DocumentError:
+            pass  # damaged: the text is still worth reading, as a list without numbers
     if marks:
-        notes += _docx_comments(r, body, rels)
+        try:
+            notes += _docx_comments(r, body, rels)
+        except DocumentError:
+            note = ET.Element("comment")
+            notes.append(("[The comments of this document could not be read]", note))
         _docx_mark_links(body, _docx_link_targets(r, main))
         _docx_mark_struck(body)
     headers, footers = _docx_headers_footers(r, body, rels, styles)
@@ -971,7 +978,7 @@ def _docx_note_blocks(
     mark: str, note: ET.Element, styles: dict[str, str]
 ) -> Iterator[DocxParagraph | DocxTable]:
     blocks = _docx_content(note, styles)
-    label = DocxParagraph([(f"{mark}: ", False, False)])
+    label = DocxParagraph([(f"{mark}: " if len(note) else mark, False, False)])
     first = next(blocks, None)
     if isinstance(first, DocxParagraph):
         # Word puts a space between the number and the text.
