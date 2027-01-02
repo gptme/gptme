@@ -612,7 +612,7 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
 # table of contents, cover page), custom XML, and accepted insertions.
 _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
 # Takes the name of a part and those of its elements that are shown.
-_Finish: TypeAlias = "Callable[[str, list[ET.Element]], None]"
+_Finish: TypeAlias = "Callable[..., None]"
 # Where a reference to a note keeps the number that is shown for it.
 _DOCX_NOTE_MARK = "gptme-note-mark"
 
@@ -664,16 +664,15 @@ def _docx_blocks(
         except DocumentError:
             pass  # damaged: the text is still worth reading, as a list without numbers
 
-    def finish(part: str, elements: list[ET.Element]) -> None:
+    def finish(part: str, elements: list[ET.Element], room: int = MAX_CHARS) -> None:
         """Write into the text of one part what Word draws beside or over it."""
         if number is not None:
             number(elements)
         if marks:
             for el in elements:
                 _docx_mark_struck(el)
-            # After the strikes, which stop at a link that gets an address: the
-            # address is ours, not part of the crossed-out text.
-            _docx_mark_links(elements, _docx_link_targets(r, part))
+            # After strikes, which stop at a link that gets an address.
+            _docx_mark_links(elements, _docx_link_targets(r, part), room)
 
     notes = [
         *_docx_notes(r, body, rels, "footnote", "", finish),
@@ -825,9 +824,10 @@ def _address_behind(shown: str, target: str) -> str:
     return f" ({target})"
 
 
-def _docx_mark_links(elements: list[ET.Element], targets: dict[str, str]) -> None:
+def _docx_mark_links(
+    elements: list[ET.Element], targets: dict[str, str], room: int = MAX_CHARS
+) -> None:
     """Write the address behind the text of each link that does not show it."""
-    room = MAX_CHARS  # one long address can be used by any number of links
     for link in (link for el in elements for link in _docx_live(el)):
         if _local(link.tag) != "hyperlink":
             continue
@@ -943,12 +943,10 @@ def _docx_headers_footers(
             seen.add(target)
             read = r.total
             root = r.xml(target)
-            finish(target, [root])
+            finish(target, [root], max(0, (MAX_CHARS // 10 - chars) // 2))
             read = r.total - read
             label = DocxParagraph([(f"[Page {where}]", False, False)])
-            # Count labels, separators and table markup too, exactly as _docx
-            # renders them, and stop reading at the budget: one part can hold
-            # more tables than there is room for.
+            # Count labels, separators and table markup too, and stop at the budget.
             rendered = _Out(scale=10)
             _docx_add_block(rendered, label)
             blocks: list[DocxParagraph | DocxTable] = []

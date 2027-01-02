@@ -922,3 +922,28 @@ def test_converted_files_keep_the_numbers_of_notes_without_marks(
     convert_file(path, tmp_path / "c.txt")
     lines = [line for line in (tmp_path / "c.txt").read_text().splitlines() if line]
     assert lines == ["[^1]", "[^1]: 1. First", "2. Second"]
+
+
+def test_many_long_links_in_header_do_not_drop_header_text(tmp_path: Path) -> None:
+    links = [
+        '<w:p><w:hyperlink r:id="link"><w:r><w:t>Item</w:t></w:r></w:hyperlink></w:p>'
+        for _ in range(120)
+    ]
+    path = _word_with_part(
+        tmp_path / "h.docx",
+        "header",
+        ["<w:p><w:r><w:t>Acme Letterhead</w:t></w:r></w:p>", *links],
+        body=_p("Body"),
+    )
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    long_url = "https://a.example/" + "x" * 1982
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr(
+            "word/_rels/header.xml.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="link" '
+            f'Type="{_OFFICE}/hyperlink" TargetMode="External" '
+            f'Target="{long_url}"/></Relationships>',
+        )
+    text = document_to_text(path).text
+    assert "Acme Letterhead" in text
+    assert "[... more page headers and footers not shown]" not in text
