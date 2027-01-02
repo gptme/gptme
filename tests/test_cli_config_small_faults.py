@@ -117,7 +117,8 @@ def test_init_force_keeps_a_project_named_like_the_config_file(tmp_path: Path):
 
 def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
     pytest.importorskip("flask")
-    result = _run(tmp_path, "gptme-server", "serve", "--port", "23877", config="[env\n")
+    # Port 0 keeps the run independent of what is already bound on the host.
+    result = _run(tmp_path, "gptme-server", "serve", "--port", "0", config="[env\n")
     assert result.returncode == 1
     assert "Invalid config" in result.stderr
     assert "Traceback" not in result.stdout + result.stderr
