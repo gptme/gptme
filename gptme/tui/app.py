@@ -19,7 +19,7 @@ import re
 import signal
 import sys
 from collections.abc import Awaitable, Callable, Generator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 try:
     import termios
@@ -50,8 +50,9 @@ from textual.binding import Binding
 from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.errors import NoWidget
 from textual.filter import ANSIToTruecolor, LineFilter
-from textual.geometry import Offset, Size, Spacing
+from textual.geometry import Offset, Region, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
@@ -165,6 +166,8 @@ from .work import (
 )
 
 if TYPE_CHECKING:
+    from textual._compositor import CompositorMap, MapGeometry
+
     from ..tools.subagent import SubagentSnapshot
 
 
@@ -1009,14 +1012,65 @@ class ChatScroll(VerticalScroll):
     box shrinks (a multi-line prompt was sent), the chat grows and would
     show a blank band at the bottom for a frame. ``arrange()`` already
     receives the new size, so ``container_size`` reports that.
+
+    Messages far out of view are left out of the screen's layout. Textual
+    otherwise places every widget of every message again at each change, which
+    in a long chat blocks typing for over 100 ms per streamed update. Their
+    heights still count, so the scroll range is that of the whole chat.
     """
 
     _arranged_height: int | None = None
+    # the messages left out of the last layout
+    _left_out: frozenset[Widget] = frozenset()
+    _place_all = False
 
     def arrange(self, size: Size, optimal: bool = False) -> DockArrangeResult:
-        if not optimal:
-            self._arranged_height = size.height
-        return super().arrange(size, optimal)
+        result = super().arrange(size, optimal)
+        if optimal:
+            return result
+        self._arranged_height = size.height
+        if self._place_all:
+            return result
+        # one more screenful each way: a scroll position may still be adjusted
+        # to the new layout after this
+        top = self.scroll_offset.y
+        # is_anchored stays true while the user has scrolled up
+        if self._anchored and not self._anchor_released:
+            top = result.total_region.bottom - size.height
+        near = Region(0, top - size.height, size.width, 3 * size.height)
+        placements = result.get_visible_placements(near)
+        if len(placements) == len(result.placements):
+            self._left_out = frozenset()
+            return result
+        # Textual takes the focus from a widget that leaves the layout
+        focused = self.screen.focused
+        if focused is not None and self in focused.ancestors:
+            message = self._message_of(focused)
+            if all(placement.widget is not message for placement in placements):
+                placements += [p for p in result.placements if p.widget is message]
+        self._left_out = frozenset(result.widgets).difference(
+            placement.widget for placement in placements
+        )
+        # with the spatial map of all messages: the total height comes from it
+        return replace(result, placements=placements, _spatial_map=result.spatial_map)
+
+    def _message_of(self, widget: Widget) -> Widget | None:
+        """The direct child that ``widget`` is in, or is."""
+        for node in widget.ancestors_with_self:
+            if node.parent is self:
+                return cast(Widget, node)
+        return None
+
+    def leaves_out(self, widget: Widget) -> bool:
+        return bool(self._left_out) and self._message_of(widget) in self._left_out
+
+    @contextlib.contextmanager
+    def placing_all(self) -> Generator[None, None, None]:
+        self._place_all = True
+        try:
+            yield
+        finally:
+            self._place_all = False
 
     @property
     def container_size(self) -> Size:
@@ -1025,6 +1079,35 @@ class ChatScroll(VerticalScroll):
             return size
         # arranged inside the scrollbars; container_size includes them
         return Size(size.width, self._arranged_height + self.scrollbar_size_horizontal)
+
+
+class ChatScreen(Screen):
+    """The main screen. It also knows where the messages are that ChatScroll
+    leaves out of the layout, e.g. to scroll to one or to copy a selection."""
+
+    _whole_map: "CompositorMap | None" = None
+
+    def _refresh_layout(self, size: Size | None = None, scroll: bool = False) -> None:
+        self._whole_map = None
+        super()._refresh_layout(size, scroll)
+
+    def find_widget(self, widget: Widget) -> "MapGeometry":
+        try:
+            return super().find_widget(widget)
+        except NoWidget:
+            chat = next(
+                (n for n in widget.ancestors if isinstance(n, ChatScroll)), None
+            )
+            if chat is None or not chat.leaves_out(widget):
+                raise
+            if self._whole_map is None:
+                with chat.placing_all():
+                    self._whole_map, _ = self._compositor._arrange_root(
+                        self, self._compositor.size, visible_only=False
+                    )
+            if widget not in self._whole_map:
+                raise
+            return self._whole_map[widget]
 
 
 def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
@@ -4328,6 +4411,9 @@ class GptmeApp(App):
         if not self._is_modal_open():
             self.query_one("#input", ChatInput).focus(scroll_visible=False)
         self.post_message(self.NotificationReady())
+
+    def get_default_screen(self) -> Screen:
+        return ChatScreen(id="_default")
 
     def get_line_filters(self) -> Sequence[LineFilter]:
         return [*super().get_line_filters(), NO_CONTROL_CHARACTERS]

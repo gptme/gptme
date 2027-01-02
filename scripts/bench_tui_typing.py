@@ -401,12 +401,17 @@ class TerminalTUI:
         self._marker_tail = data[max(end, len(data) - 128) :]
 
     def wait_until_quiet(self, seconds: float, timeout: float) -> None:
+        """Wait for a first frame, then for a pause in the output.
+
+        Terminal setup codes come long before that frame. Loading a long history
+        between the two is silent, so a pause alone does not mean it is ready.
+        """
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            if self.output and not self.read_until(time.monotonic() + seconds):
-                return
-            if not self.output:
+            if not self.frames:
                 self.read_until(end)
+            elif not self.read_until(time.monotonic() + seconds):
+                return
         raise TimeoutError("the TUI never settled")
 
     def wait_for_message(self, role: str, text: str, timeout: float) -> str:

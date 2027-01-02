@@ -667,7 +667,7 @@ def test_piped_text_without_a_terminal_declines_instead_of_waiting(monkeypatch, 
     def fake_chat(*args, **kwargs):
         seen.update(stdin=getattr(sys.stdin, "name", None), answer=sys.stdin.read())
 
-    monkeypatch.setattr("gptme.chat.chat", fake_chat)
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
     monkeypatch.setattr("gptme.cli.main.read_stdin", lambda wait=False: "a log\n")
 
