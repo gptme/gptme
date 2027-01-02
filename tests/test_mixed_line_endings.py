@@ -272,6 +272,7 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         (b"a\nb\r\nc\r\n", "a\nb\nc", "c\na\nb", None),
         # ...also when the moved tail carries a literal CR.
         (b"a\r\nb\r\r\n", "a\nb\r", "b\r\na", None),
+        (b"a\r\r\nb\nc\n", "a\r\nb\nc", "b\nc\na\r", None),
         # A tail that ends inside a longer line is a fragment, not a moved line.
         (b"a\r\nbeta\n", "a\nb", "A\na", b"A\r\naeta\n"),
         # ...and is safe when the moved line has the ending it lands in front of.
@@ -322,3 +323,15 @@ def test_inserting_into_a_long_run_of_identical_lines_is_not_quadratic():
     result = splice_line_endings(content, 0, 2 * 60000, "x\n" * 60001)
     assert time.monotonic() - start < 2.0
     assert result == "x\r\n" * 60001
+
+
+def test_literal_cr_context_does_not_make_repeats_quadratic():
+    from gptme.util.file_write import splice_line_endings
+
+    content = "x\r\n" * 6000 + "last\r\r\n"
+    start = time.monotonic()
+    result = splice_line_endings(
+        content, 0, len(content.replace("\r\n", "\n")), "x\n" * 6001 + "last\r\n"
+    )
+    assert time.monotonic() - start < 1.0
+    assert result == "x\r\n" * 6001 + "last\r\r\n"

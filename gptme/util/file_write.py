@@ -256,9 +256,9 @@ def _restore_lines(
     line they replace (one for one, or all the same ending). A new line ending
     in CR is an explicit CRLF, unless it replaces a line with a literal CR.
     """
-    uniform = len({*endings, after}) == 1 and not any(
-        line.endswith("\r") for line in old
-    )
+    # One ending everywhere: lines with equal content are interchangeable, so
+    # no alignment choice can change a byte.
+    uniform = len({*endings, after}) == 1
     opcodes = _line_opcodes(old, new, reverse=reverse, uniform=uniform)
     possible_endings: dict[str, set[str]] = {}
     for line, ending in zip(old, endings, strict=True):
@@ -300,7 +300,7 @@ def _restore_lines(
             raise ValueError(_AMBIGUOUS_ENDINGS)
         return line + ending
 
-    if tail and not tail.endswith("\r"):
+    if tail:
         assigned(tail, after)
     restored = []
     for tag, i1, i2, j1, j2 in opcodes:
