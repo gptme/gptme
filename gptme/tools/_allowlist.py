@@ -340,6 +340,8 @@ def _apply_spec_to_base(spec: str, base: str) -> str:
         kept = [name for name in names if name not in excluded]
         kept += [t for t in relative_spec_additions(spec) if t not in kept]
         _reject_overlapping_profile_exclusions(kept, excluded)
+        if kept == names:
+            return base  # nothing changed, so a preset stays that preset
         return ",".join(kept)
     return _compose_relative_tool_specs(base, spec, patterns_override=True)
 

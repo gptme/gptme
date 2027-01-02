@@ -1704,6 +1704,8 @@ def test_relative_flag_on_a_resumed_conversation_ignores_the_setting(
         ("read,save", "+vision", ["read", "save", "vision"]),
         ("read,save", "-shell", ["read", "save"]),  # not there: no error
         ("read", "-read", []),
+        ("read-only", "-shell", ["read-only"]),  # still the preset
+        ("read-only", "+todo", ["read", "todo"]),
         ("", "+read", ["read"]),  # started with --tools none
         ("-shell", "+read", ["-shell,+read"]),
         ("-shell", "-save", ["-shell,save"]),
