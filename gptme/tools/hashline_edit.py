@@ -575,11 +575,12 @@ def _apply_operations(
             # New lines, and an unterminated last line that is no longer last,
             # take the file's default newline.
             parts.append(line + (ending or newline))
-    # Adjacent CR and LF from distinct logical lines become one CRLF break.
+    # A blank CRLF line also becomes LF when read back, so either kind of
+    # blank line can collapse with a preceding lone CR.
     # Reject rather than rewrite an untouched separator or lose a blank line
     # in the LF representation of the edited file.
     if any(
-        left.endswith("\r") and right.startswith("\n")
+        left.endswith("\r") and right.startswith(("\n", "\r\n"))
         for left, right in zip(parts, parts[1:])
     ):
         raise ValueError(

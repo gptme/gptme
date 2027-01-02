@@ -238,7 +238,12 @@ class TestApplyOperations:
 
     @pytest.mark.parametrize(
         ("original", "operation"),
-        [(b"a\rb\n", "PUT >1:"), (b"a\rb\n\nc\n", "PUT 2.=2:")],
+        [
+            (b"a\rb\n", "PUT >1:"),
+            (b"a\rb\n\nc\n", "PUT 2.=2:"),
+            (b"a\rb\r\nc\n", "PUT >1:"),
+            (b"a\rb\r\nc\n", "PUT 2.=2:"),
+        ],
     )
     def test_execute_rejects_collapsing_blank_after_cr(
         self, tmp_path: Path, monkeypatch, original: bytes, operation: str
