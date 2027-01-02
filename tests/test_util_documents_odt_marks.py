@@ -328,6 +328,34 @@ def test_number_that_is_saved_as_text_is_not_doubled(tmp_path: Path) -> None:
     assert _lines(tmp_path, _list(item), _CLAUSES) == ["7) Terms"]
 
 
+def test_saved_number_beside_the_paragraph_is_not_repeated(tmp_path: Path) -> None:
+    """The saved number stands in the item, beside the paragraph, in a note and a cell."""
+    item = "<text:number>7)</text:number><text:p>Terms</text:p>"
+    note = (
+        '<text:p>See<text:note text:note-class="footnote"><text:note-body>'
+        f"{_list(item)}</text:note-body></text:note></text:p>"
+    )
+    cell = f"<table:table-cell>{_list(item)}</table:table-cell>"
+    table = f"<table:table><table:table-row>{cell}</table:table-row></table:table>"
+    lines = _lines(tmp_path, note + table, _CLAUSES)
+    assert lines[0] == "See[^1]"
+    assert "| 7) Terms |" in lines
+    assert lines[-1] == "[^1]: 7) Terms"
+
+
+def test_paragraph_list_style_is_what_a_later_list_continues(tmp_path: Path) -> None:
+    styles = (
+        '<style:style style:name="P" style:family="paragraph" '
+        'style:list-style-name="L"/>' + _style(_level(1, "1", 'style:num-suffix="."'))
+    )
+    item = '<text:p text:style-name="P">{}</text:p>'
+    body = _list(item.format("First"), more="") + _list(
+        item.format("Second"),
+        more='text:style-name="L" text:continue-numbering="true"',
+    )
+    assert _lines(tmp_path, body, styles) == ["1. First", "2. Second"]
+
+
 _STRUCK = (
     '<style:style style:name="S" style:family="text"><style:text-properties '
     'style:text-line-through-style="solid" style:text-line-through-type="single"/>'

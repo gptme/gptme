@@ -225,7 +225,24 @@ def odt_numberer(
                     if kind in ("p", "h") and not counted:
                         # Only the first paragraph of an item has the number.
                         counted = True
+                        # ODF keeps a saved number beside the paragraph. Move it
+                        # in, or a note or a cell reads that and the one we add.
+                        sibling = next(
+                            (e for e in item if _local(e.tag) == "number"), None
+                        )
+                        if sibling is not None and not any(
+                            _local(e.tag) == "number" for e in child
+                        ):
+                            moved = child.makeelement(sibling.tag, {})
+                            moved.text = sibling.text
+                            child.insert(0, moved)
+                        if sibling is not None:
+                            sibling.text = ""
                         name = style or list_style_of(_attr(child, "style-name"))
+                        # A list with no style of its own still counts as that
+                        # list style, so a later list of the same style continues.
+                        if n == 1 and style is None and name:
+                            last[name] = count
                         levels = lists.get(name, {})
                         start = _number(item, "start-value", -1)
                         step(n, levels, count, start if start >= 0 else None)
