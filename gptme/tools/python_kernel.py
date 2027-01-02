@@ -818,6 +818,9 @@ class KernelBackend:
         if extra_env:
             start_kwargs["env"] = extra_env
         try:
+            # No second try for uv: without a network it takes 8 s to give up, and
+            # the fallback below comes next. So a port taken from a uv kernel, which
+            # is rare, still ends in gptme's Python.
             self._start_kernel(start_kwargs, retry=not using_uv)
         except Exception as exc:
             if using_uv and default_kernel_argv is not None:
