@@ -116,6 +116,9 @@ def test_parse_content_numbered_options():
         (None, ["C:", "D:"]),
         (None, ["API:", "REST:"]),
         (None, ["C:", "D:", "Network share"]),
+        # A phrase with a colon is an option if a later line is one too.
+        (None, ["Option A:", "Option B:"]),
+        (None, ["Option A:", "Option B:", "Cancel"]),
         (None, ["Only option"]),
         # A question mark inside a word is not the end of a question.
         (None, ["https://example.com/?page=1", "https://example.com/?page=2"]),

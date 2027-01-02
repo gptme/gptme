@@ -74,8 +74,9 @@ def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
     It is if it reads like one ("Which database?", "Which one? (pick one)",
     "Pick a database:", also in bold or with full-width punctuation), or if
     only the lines after it are list items. Short colon labels such as ``C:``
-    stay options; a phrase that ends in ``:`` is still the question even when
-    the options are labels like ``C:``.
+    stay options; a phrase that ends in ``:`` is still the question when the
+    options are labels like ``C:``, but not when a later line is such a phrase
+    too ("Option A:", "Option B:").
     """
     if not lines:
         return None, []
@@ -90,7 +91,14 @@ def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
                 ends[0] in (":", "：")
                 and (
                     all(end not in (":", "：") for end in ends[1:])
-                    or (" " in core or "\t" in core)
+                    or (
+                        len(core.split()) > 1
+                        and not any(
+                            len(line.split()) > 1
+                            for line, end in zip(rest, ends[1:])
+                            if end in (":", "：")
+                        )
+                    )
                 )
             )
         )
