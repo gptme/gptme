@@ -230,6 +230,20 @@ def test_key_of_a_client_is_taken_out_of_an_error_that_names_no_provider(
     assert "ValueError: nothing for [REDACTED]" in logged
 
 
+def test_looking_for_keys_does_not_build_a_client(caplog, monkeypatch):
+    """It is slow, and a client that can't be built must not hide the error."""
+    client = llm_openai._LazyClient("NoSuchClass", {"api_key": KEY})
+    monkeypatch.setattr("gptme.llm.llm_openai.clients", {"openai": client})
+
+    for verbose in (True, False):
+        with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+            _log_fatal_error(ValueError(f"disk full, {KEY}"), verbose=verbose)
+
+    assert client._client is None
+    assert caplog.text.count("disk full, [REDACTED]") == 2
+    assert KEY not in caplog.text
+
+
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 def test_checking_a_key_that_cannot_be_sent_does_not_show_it(caplog, provider):
     """A line break pasted into the key: requests quotes the whole header."""

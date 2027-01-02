@@ -297,6 +297,18 @@ def redact_keys_in_prose(text: str, keys: Iterable[object]) -> str:
     return text
 
 
+def _client_key(client: object) -> object:
+    """The key of *client*, without building one that nothing has used yet.
+
+    Building it takes about a second and can fail, and this runs for any error.
+    """
+    from .llm_openai import _LazyClient
+
+    if isinstance(client, _LazyClient) and client._client is None:
+        return client._kwargs.get("api_key")
+    return getattr(client, "api_key", None)
+
+
 def keys_for(provider: str, error: BaseException) -> list[str]:
     """The keys that *error* can contain.
 
@@ -315,7 +327,8 @@ def keys_for(provider: str, error: BaseException) -> list[str]:
     unknown = not provider and not sent
     clients = (
         *(
-            llm_openai.clients.values()
+            # A copy: another thread can add a provider meanwhile.
+            list(llm_openai.clients.values())
             if unknown
             else [llm_openai.clients.get(cast("Provider", provider))]
         ),
@@ -323,7 +336,7 @@ def keys_for(provider: str, error: BaseException) -> list[str]:
         llm_anthropic.get_client() if provider == "anthropic" else None,
         llm_anthropic._anthropic_gptme if unknown or provider == "gptme" else None,
     )
-    keys = [*sent, *(getattr(c, "api_key", None) for c in clients)]
+    keys = [*sent, *(_client_key(c) for c in clients)]
     shortest = 8 if unknown else 1
     return [k for k in keys if isinstance(k, str) and len(k) >= shortest]
 
