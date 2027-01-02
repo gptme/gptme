@@ -425,8 +425,8 @@ pub(crate) async fn check_for_update() -> Result<UpdateCheckResponse, String> {
 /// is installed here and only needs a restart.
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) async fn install_update(
-    app: tauri::AppHandle,
+pub(crate) async fn install_update<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, UpdaterState>,
 ) -> Result<(), String> {
     let Some(installing) = InstallGuard::acquire(&state) else {
@@ -436,8 +436,15 @@ pub(crate) async fn install_update(
         .offer()
         .pending
         .as_ref()
-        .map(|(update, _)| update.clone())
-        .ok_or_else(|| "No update is currently pending. Check for updates first.".to_string())?;
+        .map(|(update, _)| update.clone());
+    let Some(update) = update else {
+        let msg = "No update is currently pending. Check for updates first.".to_string();
+        // A reloaded page may have sampled installing after the guard was
+        // acquired. Finish that transient install just like a download failure.
+        drop(installing);
+        let _ = app.emit(UPDATE_FAILED_EVENT, &msg);
+        return Err(msg);
+    };
     let version = update.version.clone();
     log::info!("Downloading update v{}", version);
 
@@ -462,8 +469,8 @@ pub(crate) async fn install_update(
 }
 
 #[cfg(desktop)]
-async fn download_and_install(
-    app: &tauri::AppHandle,
+async fn download_and_install<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     state: &UpdaterState,
     update: tauri_plugin_updater::Update,
 ) -> Result<(), String> {
@@ -661,6 +668,31 @@ mod tests {
                 total: None,
             })
         );
+    }
+
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn a_missing_offer_notifies_a_reloaded_page_that_the_install_ended() {
+        use tauri::Listener;
+        let app = tauri::test::mock_builder()
+            .manage(UpdaterState::new())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let handle = app.handle().clone();
+        app.listen(UPDATE_FAILED_EVENT, move |event| {
+            let status = get_update_status(handle.clone(), handle.state());
+            sent.send((event.payload().to_string(), status)).unwrap();
+        });
+
+        // The real command, invoked by a stale Update button after withdrawal.
+        let err = install_update(app.handle().clone(), app.state())
+            .await
+            .unwrap_err();
+        let (payload, status) = received.try_recv().expect("failure event sent");
+        assert_eq!(serde_json::from_str::<String>(&payload).unwrap(), err);
+        assert!(!status.installing);
+        assert_eq!(status.progress, None);
     }
 
     #[cfg(desktop)]

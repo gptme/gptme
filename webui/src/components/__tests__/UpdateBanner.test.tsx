@@ -158,6 +158,35 @@ describe('UpdateBanner', () => {
     expect(calls[5]).toBe('get_update_status');
   });
 
+  it('uses the newer snapshot after an offer arrives during listener setup', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      if (event === 'gptme-update-available') {
+        // This listener is live, but ready is not registered yet. The install
+        // completes before that listener is ready, so only the snapshot has it.
+        (cb as (payload: unknown) => void)({
+          version: '0.41.0',
+          current_version: '0.40.2',
+          notes: '',
+        });
+      }
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: null,
+      ready_version: '0.41.0',
+      installing: false,
+      progress: null,
+    } satisfies UpdateStatusResponse);
+
+    render(<UpdateBanner />);
+
+    expect(await screen.findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument();
+  });
+
   it('keeps a withdrawal that arrives while the status is on its way', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);

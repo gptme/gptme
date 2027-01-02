@@ -146,7 +146,10 @@ export const UpdateBanner: FC = () => {
       }
       unlisteners.push(...fns);
       // Read the status only now: an event sent before the listeners were
-      // there is lost, and the check at the start runs only once.
+      // there is lost, and the check at the start runs only once. An offer
+      // heard during registration precedes this snapshot, so only events from
+      // now on may override it.
+      heard.offer = false;
       return invokeTauri<UpdateStatusResponse>('get_update_status')
         .then((status) => {
           if (!active) return;
