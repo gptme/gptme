@@ -153,6 +153,8 @@ def _stop_process_tree(proc: subprocess.Popen[bytes]) -> list[int]:
     Only root can stop what ``sudo`` started. ``proc`` is suspended first, so that a
     Bash doesn't go on to its next command when the current one is killed.
     """
+    if proc.poll() is not None:
+        return []  # its number may already belong to another process
     try:
         proc.send_signal(signal.SIGSTOP)
         descendants = _descendant_pids(proc.pid)

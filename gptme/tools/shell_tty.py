@@ -133,11 +133,21 @@ _REMOVALS = (
 
 
 def with_state(command: str, path: str) -> str:
-    """``command`` with the state in ``path``, which it updates unless it exits."""
+    """``command`` with the state in ``path``, which it updates unless it exits.
+
+    All on one line but for ``command``: after ``set -v``, Bash prints each line that
+    it reads. ``set -x`` is paused too, or it would show the ``eval``.
+    """
+    traced = (
+        '{ builtin test -z "$__gptme_trace" || builtin set "-$__gptme_trace"; '
+        f'builtin : "${{__gptme_last_arg:-}}"; }} 2>/dev/null\n{command}'
+    )
     return (
-        f"{{ {load_state(path)}; __gptme_before={_NAMES}; "
-        'builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
-        f"{command}\n"
+        # Bash keeps its whole ``-c`` text in this variable. The shell has no such one.
+        "{ builtin unset -v BASH_EXECUTION_STRING; "
+        f"{load_state(path)}; __gptme_trace=${{-//[!vx]/}}; builtin set +vx; "
+        f"__gptme_before={_NAMES}; }} 2>/dev/null; "
+        f"builtin eval -- {shlex.quote(traced)}; "
         f"{{ __gptme_rc=$?; __gptme_gone=$({_REMOVALS}); "
         "builtin unset -v __gptme_before __gptme_k __gptme_n; "
         f"{save_state(path, removals=True)}; "

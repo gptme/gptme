@@ -1,13 +1,14 @@
 """``sudo`` lines run in a second Bash with a terminal, as if the shell ran them."""
 
 import os
+import subprocess
 import time
 from collections.abc import Generator
 from pathlib import Path
 
 import pytest
 
-from gptme.tools import shell_tty
+from gptme.tools import shell_process, shell_tty
 from gptme.tools.shell import ShellSession
 
 
@@ -180,12 +181,43 @@ def test_removals_in_a_sudo_line_come_back(shell: ShellSession) -> None:
 
 
 def test_no_names_of_our_own_are_left(shell: ShellSession) -> None:
-    names = "compgen -v | grep -v '^BASH'; compgen -A function"
+    # Bash itself adds BASH_COMPAT when `shopt` sets a compat option.
+    names = "compgen -v | grep -vx BASH_COMPAT; compgen -A function"
     before = shell.run(names, output=False)[1].split()
 
     shell.run("sudo true", output=False)
 
     assert set(shell.run(names, output=False)[1].split()) - set(before) == set()
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        ("v", 'sudo echo "$_"'),
+        ("x", "++ sudo echo last"),
+        ("vx", 'sudo echo "$_"\n++ sudo echo last'),
+    ],
+)
+def test_tracing_shows_only_the_command(
+    shell: ShellSession, option: str, expected: str
+) -> None:
+    shell.run(f"set -{option}; : last", output=False)
+
+    result = shell.run('sudo echo "$_"', output=False)
+
+    assert result == (0, "last", expected)
+    assert set(option) <= set(shell.run("echo $-", output=False)[1])
+
+
+def test_a_process_that_ended_is_not_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its number can belong to another process by then."""
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    killed: list[int] = []
+    monkeypatch.setattr(shell_process, "_kill_descendants", killed.append)
+
+    assert shell_process._stop_process_tree(proc) == []
+    assert killed == []
 
 
 def test_memory_limit_holds(shell: ShellSession) -> None:
