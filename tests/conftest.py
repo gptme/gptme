@@ -128,8 +128,19 @@ def _check_anthropic_quota_exhausted() -> bool:
     provider: a key that MODEL never uses must not skip that model's tests.
     """
     model = os.environ.get("MODEL", "")
-    if "/" in model and model.split("/", 1)[0] != "anthropic":
-        return False
+    if model:
+        provider = model.split("/", 1)[0]
+        if "/" not in model:
+            from gptme.llm.models import get_model
+
+            try:
+                provider = get_model(model).provider
+            except ValueError:
+                # An invalid selection must fail its own tests, not skip them
+                # because of a key it may never use.
+                return False
+        if provider != "anthropic":
+            return False
     api_key = os.environ.get("GPTME_ANTHROPIC_API_KEY") or os.environ.get(
         "ANTHROPIC_API_KEY", ""
     )

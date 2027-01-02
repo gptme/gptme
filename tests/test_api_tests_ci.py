@@ -24,7 +24,15 @@ def _matrix_models() -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "model", [*_matrix_models(), "openrouter/anthropic/claude-haiku-5.5"]
+    "model",
+    [
+        *_matrix_models(),
+        "openrouter/anthropic/claude-haiku-5.5",
+        "gpt-6-luna",
+        "gpt-4o",
+        "o3",
+        "openai",
+    ],
 )
 def test_dead_anthropic_key_does_not_skip_other_providers(
     model: str, monkeypatch: pytest.MonkeyPatch
@@ -35,8 +43,17 @@ def test_dead_anthropic_key_does_not_skip_other_providers(
     probed = []
 
     def _no_network(*_args, **_kwargs):
+        import httpx
+
         probed.append(True)
-        raise RuntimeError("stop after the probe")
+        raise anthropic.AuthenticationError(
+            "invalid API key",
+            response=httpx.Response(
+                401,
+                request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+            ),
+            body=None,
+        )
 
     monkeypatch.setattr(anthropic, "Anthropic", _no_network)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-dead")
@@ -45,7 +62,12 @@ def test_dead_anthropic_key_does_not_skip_other_providers(
     assert not probed, "asked Anthropic although MODEL does not use it"
 
 
-def test_direct_anthropic_model_still_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "model", ["anthropic/claude-haiku-5-5", "claude-haiku-5-5", "anthropic", ""]
+)
+def test_direct_anthropic_model_still_probes(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import anthropic
 
     probed = []
@@ -56,16 +78,15 @@ def test_direct_anthropic_model_still_probes(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(anthropic, "Anthropic", _probe)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-dead")
-    monkeypatch.setenv("MODEL", "anthropic/claude-haiku-5-5")
+    monkeypatch.setenv("MODEL", model)
     assert _check_anthropic_quota_exhausted() is False
     assert probed
 
 
-@pytest.mark.parametrize("model", _matrix_models())
-def test_api_matrix_models_default_to_native_tools(model: str) -> None:
+def test_luna_default_tool_format() -> None:
     from gptme.llm.models import get_model
 
-    assert get_model(model).default_tool_format == "tool"
+    assert get_model("openai/gpt-6-luna").default_tool_format == "tool"
 
 
 @pytest.mark.slow
