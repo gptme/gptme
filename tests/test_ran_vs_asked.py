@@ -316,7 +316,20 @@ def test_a_call_to_an_unavailable_tool_is_not_reported_as_run(
         set_tool_format("markdown")
 
 
-def test_a_call_after_ctrl_c_is_not_reported_as_run(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("tool_format", "content"),
+    [
+        (
+            "tool",
+            '@shell(call_1): {"command": "sleep 60"}\n'
+            '@shell(call_2): {"command": "python viewer.py"}',
+        ),
+        ("markdown", "```shell\nsleep 60\n```\n```shell\npython viewer.py\n```"),
+    ],
+)
+def test_a_call_after_ctrl_c_is_not_reported_as_run(
+    monkeypatch, tool_format: ToolFormat, content: str
+) -> None:
     from gptme.tools import execute_msg
     from gptme.tools.base import ToolUse
 
@@ -325,13 +338,9 @@ def test_a_call_after_ctrl_c_is_not_reported_as_run(monkeypatch) -> None:
         yield
 
     monkeypatch.setattr(ToolUse, "execute", interrupted)
-    set_tool_format("tool")
+    set_tool_format(tool_format)
     try:
-        call = Message(
-            "assistant",
-            '@shell(call_1): {"command": "sleep 60"}\n'
-            '@shell(call_2): {"command": "python viewer.py"}',
-        )
+        call = Message("assistant", content)
         notice = ran_vs_asked_notice([call, *execute_msg(call)])
     finally:
         set_tool_format("markdown")

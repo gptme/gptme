@@ -53,7 +53,8 @@ def _commands(episode: list[Message]) -> list[str]:
             if result.role in {"assistant", "user"}:
                 break
             metadata = result.metadata or {}
-            result_indices.add(metadata.get("tool_call"))
+            if (own_index := metadata.get("tool_call")) is not None:
+                result_indices.add(own_index)
             if metadata.get("tool_status") == "denied":
                 if result.call_id is not None:
                     denied_ids.add(result.call_id)
@@ -68,11 +69,13 @@ def _commands(episode: list[Message]) -> list[str]:
                 continue
             if tu.tool not in _RUN_TOOLS:
                 continue
-            # An XML call to an unavailable tool gets no result at all.
+            # A markdown or XML call that never started gets no result at all: the
+            # tool was unavailable, or Ctrl-C ended an earlier call. Older logs
+            # don't record which call a result belongs to.
             if (
                 tu.call_id is None
                 and index not in result_indices
-                and not tu.is_runnable
+                and (result_indices or not tu.is_runnable)
             ):
                 continue
             # Native tool calls carry the command in kwargs, not in content.
