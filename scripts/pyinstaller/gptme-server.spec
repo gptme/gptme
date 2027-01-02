@@ -25,6 +25,8 @@ datas = [
     (str(project_root / 'gptme/util/export_templates'), 'gptme/util/export_templates'),
     # Include the logo if needed
     (str(project_root / 'media/logo.png'), 'media'),
+    # libheif and libde265 (from pi-heif) are LGPLv3: their licence goes with them
+    (str(project_root / 'scripts/pyinstaller/licenses'), 'licenses'),
 ]
 if os.environ.get('GPTME_PYINSTALLER_EXCLUDE_WEBUI') != '1':
     datas.insert(

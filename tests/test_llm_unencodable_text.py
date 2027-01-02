@@ -56,7 +56,11 @@ PNG = base64.b64decode(
 )
 
 
-@pytest.mark.parametrize("content", [PNG, b"not a picture"], ids=["png", "broken"])
+@pytest.mark.parametrize(
+    "content",
+    [PNG, b"not a picture", b"\0\0\0\x18ftypheic"],
+    ids=["png", "broken", "broken-heic"],
+)
 @pytest.mark.parametrize("model", ["openai/gpt-4o", "openai/gpt-3.5-turbo", None])
 def test_a_picture_with_such_a_name(tmp_path, model, content, caplog):
     picture = tmp_path / os.fsdecode(b"caf\xe9.png")

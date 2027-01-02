@@ -710,9 +710,9 @@ def get_prompt_session() -> PromptSession:
             return f"`@{path}`"
 
         def _is_image_file(path: str) -> bool:
-            suffixes = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg")
+            suffixes = ".png .jpg .jpeg .gif .bmp .webp .svg .heic .heif".split()
             try:
-                return path.lower().endswith(suffixes) and Path(path).is_file()
+                return path.lower().endswith(tuple(suffixes)) and Path(path).is_file()
             except OSError:  # e.g. a name that is too long
                 return False
 

@@ -3573,7 +3573,7 @@ def _not_shown_warning(file: Any, model: ModelMeta) -> str:
         return f"[WARNING: Model doesn't support viewing file: {file}]"
     return (
         f"[WARNING: Can't show {file}: only local PNG, JPEG, GIF and WebP files "
-        "can be viewed. Convert other images to PNG first.]"
+        "can be viewed, and HEIC where pi-heif can convert it. Convert other images to PNG first.]"
     )
 
 

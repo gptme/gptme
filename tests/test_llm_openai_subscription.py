@@ -1902,7 +1902,7 @@ def test_a_picture_with_only_system_messages_is_sent(picture: Path):
 
 
 def test_stream_says_why_a_file_is_not_shown(tmp_path: Path):
-    photo = tmp_path / "IMG_2042.HEIC"
+    photo = tmp_path / "scan.bmp"
     photo.write_bytes(b"\x00\x01")
     init_tools(allowlist=["shell"])
     sent = _sent_input(

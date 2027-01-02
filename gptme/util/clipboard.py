@@ -160,6 +160,8 @@ def paste_image() -> Path | None:
                     ".gif",
                     ".bmp",
                     ".webp",
+                    ".heic",
+                    ".heif",
                 ):
                     return path
             return None

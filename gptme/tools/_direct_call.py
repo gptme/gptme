@@ -137,6 +137,8 @@ def _run(tf: ToolFunction, args: list[Any], kwargs: dict[str, Any]) -> list[Mess
             ".jpeg",
             ".gif",
             ".webp",
+            ".heic",
+            ".heif",
         }:
             # Reuse vision's path boundary and image normalization/scaling.
             from .vision import view_image

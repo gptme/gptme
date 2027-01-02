@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..message import Message
+from ..util.heif import register_heif
 from ..util.images import on_white, to_8bit_grey
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -74,7 +75,7 @@ def _vision_path_denied(path: Path) -> str | None:
 
 def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
     """View an image. Large images (>1MB) will be automatically scaled down."""
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
     # Handle PIL Image objects
     if isinstance(image_path, Image.Image):
@@ -102,7 +103,15 @@ def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
     file_size = image_path.stat().st_size
     MAX_SIZE = 1024 * 1024  # 1MB in bytes
 
-    with Image.open(image_path) as img:
+    register_heif()
+    try:
+        picture = Image.open(image_path)
+    except UnidentifiedImageError as e:
+        raise UnidentifiedImageError(
+            f"{e}: it is empty, no picture, or in a format that can't be read here. "
+            "Convert other pictures to PNG or JPEG."
+        ) from e
+    with picture as img:
         dimensions: tuple[int, int] = (img.size[0], img.size[1])
         msg_parts = [
             f"Image size: {dimensions[0]}x{dimensions[1]}, {file_size / 1024:.1f}KB"
