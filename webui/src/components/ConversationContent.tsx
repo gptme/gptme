@@ -203,8 +203,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Detect when the conversation changes and set focus
   useEffect(() => {
     if (conversationId !== prevConversationIdRef.current) {
-      // New conversation detected - set focus flag
-      shouldFocus$.set(true);
+      // New conversation detected - set focus flag. Not on a touch screen (same query as
+      // `coarse:` in tailwind.config.ts): there the focus opens the keyboard, over the half
+      // of the chat one came to read or talk in.
+      shouldFocus$.set(!window.matchMedia?.('(pointer: coarse), (hover: none)').matches);
       // Store the current conversation ID for future comparisons
       prevConversationIdRef.current = conversationId;
     }

@@ -91,7 +91,13 @@ jest.mock('react-router-dom', () => ({
   useLocation: () => ({ pathname: '/', search: '', hash: '', state: null, key: 'test' }),
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
 }));
-jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));
+let inputFocus$: { get: () => boolean };
+jest.mock('../ChatInput', () => ({
+  ChatInput: ({ autoFocus$ }: { autoFocus$: typeof inputFocus$ }) => {
+    inputFocus$ = autoFocus$;
+    return <div data-testid="chat-input" />;
+  },
+}));
 const pathButtonCalls: Array<{ activeModel?: string; activeResolvedModel?: string }> = [];
 jest.mock('../OpenConversationPathButton', () => ({
   OpenConversationPathButton: (props: { activeModel?: string; activeResolvedModel?: string }) => {
@@ -110,6 +116,33 @@ jest.mock('@/utils/notifications', () => ({
   notifyGenerationComplete: jest.fn().mockResolvedValue(undefined),
   notifyToolConfirmation: jest.fn().mockResolvedValue(undefined),
 }));
+
+describe('putting the cursor in the input of an opened conversation', () => {
+  const original = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it.each([
+    ['a mouse', false],
+    // There the focus opens the keyboard over half of the chat.
+    ['a touch screen', true],
+  ])('with %s', (_, touch) => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse), (hover: none)' && touch,
+    })) as typeof window.matchMedia;
+    initConversation('opened', {
+      id: 'opened',
+      name: 'Opened',
+      log: [],
+      logfile: 'opened',
+      branches: {},
+      workspace: '/tmp',
+    });
+    render(<ConversationContent conversationId="opened" />);
+    expect(inputFocus$.get()).toBe(!touch);
+  });
+});
 
 describe('streaming reply subscription scoping', () => {
   const ID = 'stream-renders';
