@@ -363,6 +363,88 @@ def _literal_region_end(content: str, match: re.Match[str]) -> int:
     return end.end() if end else match.end()
 
 
+_DSML_DISPLAY_RE = re.compile(
+    _LITERAL_OR_THINK_RE.pattern + r"|(?P<dsml></?｜DSML｜[ \t]*(?P<tag>\w*))",
+    re.MULTILINE,
+)
+
+
+def _display_reply(
+    content: str, *, streaming: bool = False, reasoning: bool = False
+) -> str:
+    """Fold leaked calls in the view only, never in the execution buffer."""
+    if "｜" not in content:
+        return content
+    pieces: list[str] = []
+    start = pos = 0
+    reasoning_end = 0
+    while match := _DSML_DISPLAY_RE.search(content, pos):
+        if match.group("thinking"):
+            closed = _THINK_RE.match(content, match.start())
+            reasoning_end = closed.end() if closed else len(content)
+            pos = match.end()
+            continue
+        if not match.group("dsml"):
+            pos = _literal_region_end(content, match)
+            if match.start() < reasoning_end:
+                pos = min(pos, reasoning_end)
+            continue
+        gap = content[start : match.start()]
+        adjacent = bool(pieces) and pieces[-1] == "[tool draft]" and not gap.strip()
+        if not adjacent:
+            pieces.append(gap)
+        tag = match.group("tag")
+        if tag in ("calls", "invoke", "parameter") and not match[0].startswith("</"):
+            if not adjacent:
+                pieces.append("[tool draft]")
+            # Never pair a draft with a closer inside a later tool or answer.
+            boundary = re.compile(
+                r"(?P<close></｜DSML｜\s*"
+                + tag
+                + r"\s*>)|<｜DSML｜\s*(?:calls|"
+                + tag
+                + r")\b|</?think(?:ing)?\b|"
+                + _NATIVE_HEADER_RE.pattern
+                + r"|<(?:tool-use|function_calls)\b",
+                re.MULTILINE,
+            ).search(content, match.end())
+            if boundary and boundary.group("close"):
+                pos = boundary.end()
+            elif (
+                (streaming or reasoning)
+                and tag == "parameter"
+                and re.compile(r"\s+name\s*=").match(content, match.end())
+            ):
+                # A truncated named parameter still owns its value, including
+                # blank lines, up to the next independent block.
+                if not boundary:
+                    return "".join(pieces)
+                pos = boundary.start()
+                if content[pos - 1] == "\n":
+                    pos -= 1
+            else:
+                # Interrupted draft: drop only its header, not later prose.
+                header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())
+                pos = header.end() if header else match.end()
+        else:
+            # A malformed header must not consume the next tag or line.
+            header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())
+            pos = header.end() if header else match.end()
+        start = pos
+    tail = content[start:]
+    partial = tail.rfind("<")
+    if (
+        streaming
+        and partial >= pos - start
+        and tail[partial:].startswith(("<｜", "</｜"))
+        and any(
+            marker.startswith(tail[partial:]) for marker in ("<｜DSML｜", "</｜DSML｜")
+        )
+    ):
+        tail = tail[:partial]
+    return "".join(pieces) + tail
+
+
 def _thinking_spans(content: str) -> Generator[tuple[int, int, str], None, None]:
     """Find reasoning outside literal regions, in source order.
 
@@ -838,6 +920,19 @@ def _streaming_all_segments(buffer: str) -> list[tuple[str, str]]:
                     for is_call, part in _split_streaming_markdown_tool_calls(xml_part):
                         if part.strip():
                             out.append(("tool_call" if is_call else "prose", part))
+    return out
+
+
+def _preview_segments(buffer: str) -> list[tuple[str, str]]:
+    # As in the final transcript, recognize tool calls before folding drafts.
+    segments = _streaming_all_segments(buffer)
+    out = []
+    for i, (kind, text) in enumerate(segments):
+        if kind != "tool_call":
+            live = i == len(segments) - 1 and buffer.rstrip().endswith(text.rstrip())
+            text = _display_reply(text, streaming=live, reasoning=kind == "thinking")
+        if text.strip():
+            out.append((kind, text))
     return out
 
 
@@ -1416,6 +1511,7 @@ class AssistantMessage(Vertical):
         return None
 
     def _build_body(self) -> list[Widget]:
+        # Split the original just like call_slot; fold only display text.
         think_segs = _split_thinking(self.content)
         has_thinking = any(is_think for is_think, _ in think_segs)
         has_tool_calls = any(
@@ -1424,13 +1520,13 @@ class AssistantMessage(Vertical):
 
         if not has_thinking and not has_tool_calls:
             self.add_class("has-text")
-            return [ChatMarkdown(self.content)]
+            return [ChatMarkdown(_display_reply(self.content))]
 
         parts: list[tuple[str, Widget]] = []
         for is_think, text in think_segs:
             if is_think:
                 thinking = Collapsible(
-                    ChatMarkdown(text),
+                    ChatMarkdown(_display_reply(text, reasoning=True)),
                     title="Thinking",
                     collapsed=not self.show_thinking,
                     classes="thinking-block",
@@ -1439,8 +1535,8 @@ class AssistantMessage(Vertical):
                 continue
             for is_tool, fmt, seg in _split_all_tool_calls(text):
                 if not is_tool:
-                    if seg.strip():
-                        parts.append(("prose", ChatMarkdown(seg)))
+                    if (prose := _display_reply(seg)).strip():
+                        parts.append(("prose", ChatMarkdown(prose)))
                     continue
                 if fmt == "xml":
                     renderables = list(_xml_tool_renderables(seg))
@@ -1731,12 +1827,13 @@ class StreamingMessage(Vertical):
     def _update_hidden_segments(self) -> None:
         if not self.is_mounted:
             return
-        segments = _streaming_all_segments(self._buffer)
+        segments = _preview_segments(self._buffer)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             # Body mode is safe only without tool payloads. Showing reasoning
             # must not also expand a large native JSON or file-writing call.
-            content = self._buffer.strip()
-            self._body.update(Text(content or "Generating…"))
+            content = _display_reply(self._buffer, streaming=True).strip()
+            if self._body.content != Text(content or "Generating…"):
+                self._body.update(Text(content or "Generating…"))
             self._body.display = True
             # as in segment mode (_space_prose), so the finished message's
             # spacing matches
@@ -1793,10 +1890,14 @@ class StreamingMessage(Vertical):
                         if self.show_thinking
                         else f"▸ Thinking ({n} line{'s' if n != 1 else ''})"
                     )
-                    row.update(Text(label, style="dim"))
+                    if row.content != (value := Text(label, style="dim")):
+                        row.update(value)
                 elif kind == "tool_call":
                     assert isinstance(row, Static)
-                    row.update(Text(_streaming_tool_stub(text), style="dim"))
+                    if row.content != (
+                        value := Text(_streaming_tool_stub(text), style="dim")
+                    ):
+                        row.update(value)
                 else:
                     # Prose: Markdown renders the same as in AssistantMessage
                     if isinstance(row, StreamProse):
@@ -1830,7 +1931,7 @@ class StreamingMessage(Vertical):
 
     def _sync_body(self, shown: bool = False) -> None:
         """Show the body ("Generating…") until a segment row is on screen."""
-        segments = _streaming_all_segments(self._buffer)
+        segments = _preview_segments(self._buffer)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             return  # body mode: the body shows the stream itself
         rows = self._segments[: len(segments)]
@@ -2085,19 +2186,27 @@ def renderables_for_message(
         has_thinking = any(is_think for is_think, _ in think_segs)
 
         if not has_tool_calls and not has_thinking:
-            items.append(Padding(_rich_markdown(content), (0, 0, 0, 2)))
+            items.append(Padding(_rich_markdown(_display_reply(content)), (0, 0, 0, 2)))
         else:
             for is_think, text in think_segs:
                 if is_think and not show_thinking:
                     items.append(Text(_thinking_stub(text), style="dim"))
                 elif is_think:
                     items.append(
-                        Panel(_rich_markdown(text), title="Thinking", expand=False)
+                        Panel(
+                            _rich_markdown(_display_reply(text, reasoning=True)),
+                            title="Thinking",
+                            expand=False,
+                        )
                     )
                 else:
                     for is_tool, fmt, seg in _split_all_tool_calls(text):
                         if not is_tool:
-                            items.append(Padding(_rich_markdown(seg), (0, 0, 0, 2)))
+                            items.append(
+                                Padding(
+                                    _rich_markdown(_display_reply(seg)), (0, 0, 0, 2)
+                                )
+                            )
                         elif fmt == "tool":
                             title, code, lang = _tool_call_renderable(seg)
                             items.append(
@@ -6921,16 +7030,17 @@ class GptmeApp(App):
             placeholder.remove()
 
     def _stream_preview(self) -> str:
-        segments = _streaming_all_segments(self._stream_text)
+        segments = _preview_segments(self._stream_text)
         if any(kind == "tool_call" for kind, _ in segments):
             return "\n".join(
                 _streaming_tool_stub(text) if kind == "tool_call" else text
                 for kind, text in segments
                 if kind != "thinking" or self.show_thinking
             )
+        display = _display_reply(self._stream_text, streaming=True)
         if self.show_thinking:
-            return self._stream_text
-        return _strip_thinking(self._stream_text)
+            return display
+        return _strip_thinking(display)
 
     def _on_stream_token(self, token: str) -> None:
         if self.inline:
