@@ -82,9 +82,27 @@ def _provider(**answer: object) -> Mock:
 
 def test_grok_registered_redirect_uri() -> None:
     """A working local round trip alone does not mean xAI accepts the URI."""
+    from click.testing import CliRunner
+
+    from gptme.cli.auth import main
     from gptme.llm import llm_grok_subscription as grok
 
-    assert grok.oauth_callback_url() == "http://127.0.0.1:56121/callback"
+    with (
+        patch.object(grok, "_load_grok_cli_tokens", return_value=None),
+        patch("gptme.util.loopback_server.LoopbackHTTPServer") as server,
+    ):
+        server.return_value.handle_request.side_effect = KeyboardInterrupt
+        result = CliRunner().invoke(main, ["grok-subscription", "--no-browser"])
+
+    expected = "http://127.0.0.1:56121/callback"
+    assert expected in result.output  # port-forward hint
+    url = next(
+        line.strip()
+        for line in result.output.splitlines()
+        if grok.OAUTH_AUTH_URL in line
+    )
+    assert parse_qs(urlparse(url).query)["redirect_uri"] == [expected]
+    assert server.call_args.args[0] == ("127.0.0.1", 56121)
 
 
 @pytest.mark.slow  # real callback server

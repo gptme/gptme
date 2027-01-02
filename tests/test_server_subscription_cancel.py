@@ -120,15 +120,11 @@ def flow(request, client, monkeypatch, tmp_path):  # noqa: F811
         )
 
     def port_is_free() -> bool:
-        # Not before the URL is out: until then the flow checks the port itself,
-        # and this short bind would make it look taken.
+        # The URL may be published before the server binds. A bind probe
+        # can take the port away from the very server we're waiting for.
         with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError:
-                return False
-            return True
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", port)) != 0
 
     yield SimpleNamespace(**locals())
     # Lets the workers go before the `client` fixture joins them.
@@ -331,6 +327,8 @@ def test_terminal_sign_in_without_cancel_is_unchanged(provider, monkeypatch):
         ),
     )
 
+    visits: list[threading.Thread] = []
+
     def browser(url: str) -> bool:
         state = parse_qs(urlparse(url).query).get("state", [""])[0]
 
@@ -342,10 +340,13 @@ def test_terminal_sign_in_without_cancel_is_unchanged(provider, monkeypatch):
                 timeout=5,
             )
 
-        threading.Thread(target=visit, daemon=True).start()
+        visits.append(threading.Thread(target=visit, daemon=True))
+        visits[-1].start()
         return False
 
     result = REAL_FLOWS[provider](timeout=8, on_url_ready=browser)
+    for thread in visits:
+        thread.join(timeout=5)
     if provider == "openrouter":
         assert result == "sk-or-v1-x"
     else:
