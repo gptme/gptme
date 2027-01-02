@@ -46,6 +46,29 @@ def test_a_mistyped_file_is_named(name: str, caplog: pytest.LogCaptureFixture):
     assert "the heating is broken" in msg.content
 
 
+@pytest.mark.parametrize(
+    "ref", ["@notes.txt:10", "@notes.txt:10-20", "@notes.txt#L10", "@notes.txt#L10-L20"]
+)
+def test_unattached_line_reference_is_named(
+    ref: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    msg, warnings = _warnings(f"check {ref}, please", caplog)
+
+    assert ref in warnings
+    assert "the heating is broken" not in msg.content
+
+
+def test_literal_file_with_line_suffix_wins(
+    folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (folder / "notes.txt#L10").write_text("literal name")
+    msg, warnings = _warnings("read @notes.txt#L10", caplog)
+
+    assert warnings == ""
+    assert "literal name" in msg.content
+    assert "the heating is broken" not in msg.content
+
+
 @pytest.mark.parametrize("variable", ["GPTME_FRESH", "GPTME_AUTO_INCLUDE_PATHS"])
 def test_every_context_mode_names_it(
     variable: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
