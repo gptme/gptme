@@ -3,10 +3,12 @@
 Its instructions and tools change together, and a start that fails undoes both.
 """
 
+import errno
 import json
 import sys
 from pathlib import Path
 
+import click
 import pytest
 from test_cli_resume_model_tool_format import (
     ANTHROPIC,
@@ -20,6 +22,7 @@ from test_cli_resume_model_tool_format import (
 )
 
 from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.profiles import get_profile
 
 
 @pytest.mark.parametrize("applied", ["at the start", "on a resume"])
@@ -589,7 +592,7 @@ def test_failed_profile_change_ignores_a_save_right_after_its_own(
     def save_then_other_process(self):
         result = save(self)
         other = ChatConfig.from_logdir(logdir)
-        other.agent_profile, other.tools = "researcher", ["read"]
+        other.agent_profile, other.tools = "isolated", ["read"]
         save(other)
         return result
 
@@ -599,7 +602,7 @@ def test_failed_profile_change_ignores_a_save_right_after_its_own(
             workspace=tmp_path / "ws", logdir=logdir, agent_profile="default"
         )
     undo_unfinished_model_switch()
-    assert _saved(logdir)["agent_profile"] == "researcher"
+    assert _saved(logdir)["agent_profile"] == "isolated"
     assert _saved(logdir)["tools"] == ["read"]
 
 
@@ -969,3 +972,240 @@ def test_removing_edited_profile_after_model_switch_leaves_no_suffix(tmp_path):
         context = _provider_context(tmp_path)
         assert "RULE" not in context
         assert "PLUS" not in context
+
+
+def _profile_tools(name: str) -> list[str]:
+    profile = get_profile(name)
+    assert profile and profile.tools
+    return profile.tools
+
+
+@pytest.mark.parametrize("via", ["default", "two profiles", "a repeat"])
+@pytest.mark.parametrize("chosen", ["-shell", "read,save", "none"])
+def test_leaving_a_profile_brings_back_the_tools_chosen_before_it(
+    tmp_path, via, chosen
+):
+    """The profile replaces the typed list only while it applies."""
+    from gptme.tools._allowlist import parse_tool_specs
+
+    ws, logdir = _start(tmp_path, ANTHROPIC, tool_allowlist=parse_tool_specs([chosen]))
+    before = _saved(logdir)["tools"]
+    profiles = {"default": ["explorer"], "two profiles": ["explorer", "isolated"]}
+    for name in profiles.get(via, ["explorer", "explorer"]):
+        setup_config_from_cli(
+            workspace=ws,
+            logdir=logdir,
+            agent_profile=name,
+            # As the CLI passes a profile's tools.
+            tool_allowlist=",".join(_profile_tools(name)),
+            profile_tool_spec="",
+        )
+        assert _saved(logdir)["tools"] != before
+        assert _saved(logdir)["tools_before_profile"] == before
+        setup_config_from_cli(workspace=ws, logdir=logdir)  # a plain resume
+        assert _saved(logdir)["tools_before_profile"] == before
+
+    setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
+    assert _saved(logdir)["tools"] == before
+    assert "tools_before_profile" not in _saved(logdir)
+
+
+def test_cli_excluded_tool_stays_out_after_a_profile(tmp_path):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--tools=-shell", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    for name in ("explorer", "default"):
+        run = _run_cli(tmp_path, "--agent-profile", name, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["-shell"]
+    context = _provider_context(tmp_path)
+    assert "## save" in context
+    assert "## shell" not in context
+
+
+def test_cli_switch_between_two_profiles_that_name_tools(tmp_path):
+    logdir = tmp_path / "logs" / "resume-fmt"
+    for name in ("explorer", "isolated"):
+        run = _run_cli(
+            tmp_path, "-m", "mock/echo", "--agent-profile", name, "hi", tools=None
+        )
+        assert run.returncode == 0, run.stderr
+        assert sorted(_saved(logdir)["tools"]) == sorted(_profile_tools(name))
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "tools" not in _saved(logdir)
+    assert "## save" in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize("where", ["TOOL_ALLOWLIST", "[env]"])
+def test_leaving_a_profile_falls_back_to_the_configured_tools(tmp_path, where):
+    """Without tools of its own, a conversation uses the setting, not the defaults."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    extra_env = {}
+    if where == "[env]":
+        config = tmp_path / "config" / "gptme" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('[env]\nTOOL_ALLOWLIST = "read,save"\n')
+    else:
+        extra_env = {"TOOL_ALLOWLIST": "read,save"}
+    left = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        "default",
+        "again",
+        tools=None,
+        extra_env=extra_env,
+    )
+    assert left.returncode == 0, left.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read", "save"]
+    context = _provider_context(tmp_path)
+    assert "## save" in context
+    assert "## shell" not in context
+
+
+def test_env_profile_leaves_the_saved_profile_and_tools_alone(tmp_path):
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)
+    for name in ("default", "isolated"):
+        run = _run_cli(
+            tmp_path, "again", tools=None, extra_env={"GPTME_AGENT_PROFILE": name}
+        )
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir) == before
+
+
+def test_env_profile_keeps_the_saved_profiles_behavior(tmp_path):
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\n[behavior]\nread_only = true\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    assert "## shell" not in _provider_context(tmp_path)
+
+    # --tools makes this run describe its tools to the model again.
+    run = _run_cli(
+        tmp_path,
+        "again",
+        tools="read,shell",
+        extra_env={"GPTME_AGENT_PROFILE": "default"},
+    )
+    assert run.returncode == 0, run.stderr
+    context = _provider_context(tmp_path)
+    assert "## read" in context
+    assert "## shell" not in context
+
+    # Leaving the profile for good does lift it.
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools="read,shell")
+    assert left.returncode == 0, left.stderr
+    assert "## shell" in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize("env_profile", [None, "default"])
+def test_relative_tools_on_resume_change_the_saved_profiles_list(tmp_path, env_profile):
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    extra_env = {"GPTME_AGENT_PROFILE": env_profile} if env_profile else {}
+    run = _run_cli(tmp_path, "--tools=-chats", "again", tools=None, extra_env=extra_env)
+    assert run.returncode == 0, run.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+    assert _saved(logdir)["profile_tool_spec"] == "-chats"
+    assert "## save" not in _provider_context(tmp_path)
+
+    absent = _run_cli(tmp_path, "--tools=-shell", "again", tools=None)
+    assert absent.returncode == 2
+    assert "'explorer': Cannot exclude shell" in absent.stderr
+    assert _saved(logdir)["tools"] == ["read"]
+
+
+def test_configured_tools_keep_an_unstamped_custom_system(tmp_path):
+    """Nobody asked for another prompt, and the custom text was never recorded."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--system", "MY RULES stay", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    setting = {"TOOL_ALLOWLIST": "read"}
+    for warns in (True, False):
+        run = _run_cli(tmp_path, "again", tools=None, extra_env=setting)
+        assert run.returncode == 0, run.stderr
+        assert _generations(_log_rows(tmp_path)) == []
+        assert "MY RULES stay" in _provider_context(tmp_path)
+        assert ("TOOL_ALLOWLIST" in run.stderr) == warns
+
+
+def test_configured_tools_still_update_a_recorded_prompt(tmp_path):
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--system", "MY RULES stay", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    run = _run_cli(tmp_path, "again", tools=None, extra_env={"TOOL_ALLOWLIST": "read"})
+    assert run.returncode == 0, run.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "MY RULES stay" in _provider_context(tmp_path)
+
+
+def test_a_held_config_lock_ends_the_start_with_a_message(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    from gptme.commands.resume_prompt import undo_unfinished_model_switch
+    from gptme.config import cli_setup
+    from gptme.config.chat import chat_config_lock
+
+    ws, logdir = _start(tmp_path, ANTHROPIC, agent_profile="explorer")
+    (logdir / "conversation.jsonl").write_text("{}\n")
+    monkeypatch.setattr(cli_setup, "CONFIG_LOCK_TIMEOUT", 0.1)
+    with chat_config_lock(logdir), pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
+    assert "Another gptme process" in str(error.value)
+    assert _saved(logdir)["agent_profile"] == "explorer"
+
+    # Free again, it works; then the undo gives up on a held one, too.
+    setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
+    with chat_config_lock(logdir):
+        undo_unfinished_model_switch()
+    assert _saved(logdir)["agent_profile"] == "default"
+
+
+def test_config_lock_without_fcntl_waits_and_times_out(tmp_path, monkeypatch):
+    """On Windows a busy lock is an OSError, which must not end a plain wait."""
+    from gptme.config import chat
+
+    class Msvcrt:
+        LK_NBLCK, LK_UNLCK = 1, 2
+        busy = 3
+
+        def locking(self, fd, mode, size):
+            if mode == self.LK_NBLCK and self.busy:
+                self.busy -= 1
+                raise PermissionError(errno.EACCES, "Permission denied")
+
+    fake = Msvcrt()
+    monkeypatch.setattr(chat, "fcntl", None)
+    monkeypatch.setattr(chat, "msvcrt", fake)
+    with chat.chat_config_lock(tmp_path):
+        assert fake.busy == 0
+    fake.busy = 10**6
+    with pytest.raises(TimeoutError), chat.chat_config_lock(tmp_path, timeout=0.1):
+        pass
+
+
+def test_excluding_complete_from_the_saved_profiles_list_lasts(tmp_path):
+    ws, logdir = _start(tmp_path, ANTHROPIC, agent_profile="explorer")
+    for tools in ("-complete", None):
+        cfg = setup_config_from_cli(
+            workspace=ws, logdir=logdir, tool_allowlist=tools, interactive=False
+        )
+        assert cfg.chat is not None
+        assert cfg.chat.tools == ["read", "chats"]

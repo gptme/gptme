@@ -565,8 +565,8 @@ def test_cli_profile_without_tools_keeps_default_relative_selection(
 
 
 @pytest.mark.slow
-def test_cli_saved_profile_relative_override_keeps_default_base(tmp_path: Path) -> None:
-    """Without a repeated profile flag, --tools retains its default-based contract."""
+def test_cli_saved_profile_relative_override_uses_its_list(tmp_path: Path) -> None:
+    """--tools +x changes the saved profile's list, as with a repeated profile flag."""
     profiles = tmp_path / "config" / "gptme" / "profiles"
     profiles.mkdir(parents=True)
     (profiles / "custom.toml").write_text(
@@ -580,7 +580,8 @@ def test_cli_saved_profile_relative_override_keeps_default_base(tmp_path: Path) 
     assert _saved(logdir)["tools"] == ["read"]
     resumed = _run_cli(tmp_path, "again", tools="+todo")
     assert resumed.returncode == 0, resumed.stderr
-    assert _saved(logdir)["tools"] == ["+todo"]
+    assert _saved(logdir)["tools"] == ["read", "todo"]
+    assert _saved(logdir)["profile_tool_spec"] == "+todo"
     assert _saved(logdir)["agent_profile"] == "custom"
 
 
