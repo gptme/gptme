@@ -185,6 +185,17 @@ def odt_numberer(
                 count = dict(parent)
             else:
                 count = {}
+            if parent is not None and (
+                goes_on is not None or _attr(el, "continue-numbering") == "true"
+            ):
+                # The saved counter still has the previous item's number.
+                # The child sequence continues; the enclosing number does not.
+                if count is parent:
+                    count = dict(parent)
+                kept = {level: value for level, value in parent.items() if level < n}
+                for level in [level for level in count if level < n]:
+                    del count[level]
+                count.update(kept)
             if parent is None:
                 last[style] = count
             else:
@@ -198,10 +209,18 @@ def odt_numberer(
                 if _local(item.tag) not in ("list-item", "list-header"):
                     continue
                 counted = _local(item.tag) == "list-header"
+                # A nested list beside a paragraph uses that paragraph's list
+                # style when this list does not name one. The next item does not.
+                item_style = style
+                if item_style is None:
+                    for child in item:
+                        if _local(child.tag) in ("p", "h"):
+                            item_style = list_style_of(_attr(child, "style-name"))
+                            break
                 for child in item:
                     kind = _local(child.tag)
                     if kind == "list":
-                        open_list(child, min(n + 1, _MAX_LEVEL), style, count)
+                        open_list(child, min(n + 1, _MAX_LEVEL), item_style, count)
                         continue
                     if kind in ("p", "h") and not counted:
                         # Only the first paragraph of an item has the number.
@@ -271,7 +290,8 @@ def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
         for child in el:
             kind = _local(child.tag)
             inner = struck
-            if kind == "span":
+            # A link can carry the text style, the same as a span.
+            if kind in ("span", "a"):
                 inner = is_struck("text", _attr(child, "style-name"), struck)
             # A note or a text box has paragraphs of its own.
             if kind not in ("note", "annotation", "frame", "number", "p", "h"):

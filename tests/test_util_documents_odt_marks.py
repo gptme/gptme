@@ -105,6 +105,47 @@ def test_nested_list_continues_after_the_outer_item_moves_on(
     ]
 
 
+def test_continued_nested_list_uses_the_current_outer_number(
+    tmp_path: Path,
+) -> None:
+    """The child count continues. The enclosing clause number is the current one."""
+    levels = _style(
+        _level(1, "1", 'style:num-suffix="."'),
+        _level(2, "1", 'text:display-levels="2"'),
+    )
+    first = _list("a", "b", more='xml:id="sub"')
+    again = _list("c", more='text:continue-list="sub"')
+    body = _list(
+        f"<text:p>outer one</text:p>{first}",
+        f"<text:p>outer two</text:p>{again}",
+    )
+    assert _lines(tmp_path, body, levels) == [
+        "1. outer one",
+        "1.1 a",
+        "1.2 b",
+        "2. outer two",
+        "2.3 c",
+    ]
+
+
+def test_nested_list_uses_the_paragraphs_inherited_list_style(
+    tmp_path: Path,
+) -> None:
+    styles = (
+        '<style:style style:name="Base" style:family="paragraph" '
+        'style:list-style-name="L"/>'
+        '<style:style style:name="Derived" style:family="paragraph" '
+        'style:parent-style-name="Base"/>'
+        + _style(
+            _level(1, "1", 'style:num-suffix="."'),
+            _level(2, "1", 'text:display-levels="2"'),
+        )
+    )
+    inner = _list("Child", more="")
+    item = f'<text:p text:style-name="Derived">Outer</text:p>{inner}'
+    assert _lines(tmp_path, _list(item, more=""), styles) == ["1. Outer", "1.1 Child"]
+
+
 def test_a_nested_list_does_not_take_the_outers_count(tmp_path: Path) -> None:
     sub = _list("inner", more="")
     body = _list(f"<text:p>a</text:p>{sub}", "b") + _list(
@@ -131,6 +172,17 @@ def test_paragraph_style_keeps_the_list_style_it_builds_on(tmp_path: Path) -> No
         "a) Terms",
         "b) Pay",
     ]
+    mixed = (
+        styles("") + '<style:style style:name="Other" style:family="paragraph" '
+        'style:list-style-name="M"/>'
+    )
+    items = _list(
+        '<text:p text:style-name="Derived">One</text:p>',
+        '<text:p text:style-name="Other">Two</text:p>',
+        more="",
+    )
+    # One list has one count. The second item keeps its own letter format.
+    assert _lines(tmp_path, items, mixed) == ["1. One", "b) Two"]
 
 
 def test_lists_count_on_or_start_again(tmp_path: Path) -> None:
@@ -305,6 +357,11 @@ _STRUCK = (
         ),
         ('<text:p text:style-name="Older">Void</text:p>', "~~Void~~"),
         ('<text:p>a<text:span text:style-name="S"> </text:span>b</text:p>', "a b"),
+        (
+            '<text:p><text:a text:style-name="S" xlink:href="https://example.com">'
+            "old terms</text:a></text:p>",
+            "~~old terms~~ (https://example.com)",
+        ),
     ],
 )
 def test_crossed_out_text_is_marked(tmp_path: Path, paragraph: str, shown: str) -> None:
