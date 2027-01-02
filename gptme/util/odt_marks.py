@@ -283,10 +283,17 @@ def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
             struck = None
             for props in el:
                 if _local(props.tag) == "text-properties":
-                    for name in ("text-line-through-type", "text-line-through-style"):
-                        if (value := _attr(props, name)) is not None:
-                            struck = value != "none"
-                            break
+                    # No line when either says none, e.g. type "single" with style "none".
+                    values = [
+                        v
+                        for name in (
+                            "text-line-through-type",
+                            "text-line-through-style",
+                        )
+                        if (v := _attr(props, name)) is not None
+                    ]
+                    if values:
+                        struck = "none" not in values
             key = (_attr(el, "family"), _attr(el, "name"))
             lines[key] = (struck, _attr(el, "parent-style-name"))
     if not any(struck for struck, _ in lines.values()):

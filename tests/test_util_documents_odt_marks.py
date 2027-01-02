@@ -343,6 +343,32 @@ def test_saved_number_beside_the_paragraph_is_not_repeated(tmp_path: Path) -> No
     assert lines[-1] == "[^1]: 7) Terms"
 
 
+def test_interleaved_paragraph_list_styles_each_continue_their_own(
+    tmp_path: Path,
+) -> None:
+    styles = (
+        '<style:style style:name="PL" style:family="paragraph" '
+        'style:list-style-name="L"/>'
+        '<style:style style:name="PM" style:family="paragraph" '
+        'style:list-style-name="M"/>'
+        + _style(_level(1, "1", 'style:num-suffix="."'))
+        + _style(_level(1, "1", 'style:num-suffix="."'), name="M")
+    )
+
+    def item(style: str, text: str) -> str:
+        return f'<text:p text:style-name="{style}">{text}</text:p>'
+
+    body = (
+        _list(item("PL", "a"), item("PL", "b"), more="")
+        + _list(item("PM", "x"), more="")
+        + _list(
+            item("PL", "c"),
+            more='text:style-name="L" text:continue-numbering="true"',
+        )
+    )
+    assert _lines(tmp_path, body, styles) == ["1. a", "2. b", "1. x", "3. c"]
+
+
 def test_paragraph_list_style_is_what_a_later_list_continues(tmp_path: Path) -> None:
     styles = (
         '<style:style style:name="P" style:family="paragraph" '
@@ -389,6 +415,10 @@ _STRUCK = (
             '<text:p><text:a text:style-name="S" xlink:href="https://example.com">'
             "old terms</text:a></text:p>",
             "~~old terms~~ (https://example.com)",
+        ),
+        (
+            '<text:p><text:span text:style-name="NoLine">Kept</text:span></text:p>',
+            "Kept",
         ),
         # The address of a link inside crossed-out text is where it leads, not
         # something that was deleted.
