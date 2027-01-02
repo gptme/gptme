@@ -1091,7 +1091,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
         comments: dict[str, list[str]] = {}
         try:
             if people is None and "threadedComment" in parts:
-                people = _office_people(r, "xl/persons/", "displayName")
+                people = {}  # A damaged author part must not be retried per sheet.
+                people.update(_office_people(r, "xl/persons/", "displayName"))
             comments = _xlsx_comments(r, parts, people or {})
         except Exception:  # as for SmartArt: the cells are still worth reading
             out.add("[The comments of this sheet could not be read]\n")
@@ -1345,6 +1346,14 @@ def _add_chart(root: ET.Element, out: _Out) -> None:
         for p in e.iter()
         if _local(p.tag) == "p" and (t := _ooxml_text(p).strip())
     )
+    if not title_text:
+        title_text = " ".join(
+            _first_value(tx)
+            for e in title
+            if _local(e.tag) == "title"
+            for tx in e
+            if _local(tx.tag) == "tx"
+        )
     out.add(f"[Chart: {title_text}]" if title_text else "[Chart]")
     date1904 = any(_local(e.tag) == "date1904" and _docx_on(e) for e in root)
     tables: list[tuple[dict[int, str], list[tuple[str, dict[int, str]]]]] = []
@@ -1501,8 +1510,9 @@ def _pptx(r: _ZipReader) -> DocumentText:
             out.add("[Comments]")
             try:
                 if people is None:
-                    people = _office_people(r, "ppt/commentAuthors", "name")
-                    people |= _office_people(r, "ppt/authors", "name")
+                    people = {}  # Cache failure too, rather than retry per slide.
+                    people.update(_office_people(r, "ppt/commentAuthors", "name"))
+                    people.update(_office_people(r, "ppt/authors", "name"))
                 for comment in _pptx_comments(r, part, people):
                     out.add(comment)
             except Exception:  # as for SmartArt: the slides are still worth reading

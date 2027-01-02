@@ -3,6 +3,9 @@
 import zipfile
 from pathlib import Path
 
+import pytest
+
+from gptme.util import documents
 from gptme.util.documents import document_to_text
 
 _OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -92,6 +95,77 @@ def test_chart_shows_its_numbers(tmp_path):
         "| 2026-02-01 |  | 2 |",
         "| 2026-03-01 | 3 | 0.3 |",
     ]
+
+
+def test_chart_title_linked_to_a_cell(tmp_path: Path) -> None:
+    chart = _chart(_points("cat", "Q1") + _points("val", "19.2", code="0.0")).replace(
+        "<c:chart>",
+        "<c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$A$1</c:f>"
+        '<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Revenue</c:v>'
+        "</c:pt></c:strCache></c:strRef></c:tx></c:title>",
+    )
+    assert _chart_lines(tmp_path, chart) == [
+        "[Chart: Revenue]",
+        "|  |  |",
+        "| Q1 | 19.2 |",
+    ]
+
+
+@pytest.mark.parametrize(
+    "author_part",
+    ["ppt/commentAuthors.xml", "ppt/authors.xml", "xl/persons/person.xml"],
+)
+def test_damaged_authors_are_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, author_part: str
+) -> None:
+    # Scale the byte budget down: retrying this damaged part would exhaust it
+    # before the last slide/sheet is read. No parser or reader is mocked.
+    monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 14_000)
+    parts = {author_part: "<broken" + " " * 6000}
+    if author_part.startswith("ppt/"):
+        for i in range(1, 7):
+            parts[f"ppt/slides/slide{i}.xml"] = (
+                f"<p:sld {_NS}><a:p><a:r><a:t>Slide {i}</a:t></a:r></a:p></p:sld>"
+            )
+            parts[f"ppt/slides/_rels/slide{i}.xml.rels"] = _rels(
+                (f"{_OFFICE}/comments", "../comments/comment1.xml")
+            )
+        parts["ppt/comments/comment1.xml"] = (
+            f'<p:cmLst {_NS}><p:cm authorId="0"><p:text>Check this</p:text>'
+            "</p:cm></p:cmLst>"
+        )
+        path = _zip(tmp_path / "d.pptx", parts)
+        last_text = "Slide 6"
+    else:
+        parts["xl/workbook.xml"] = (
+            f'<workbook {_S} xmlns:r="{_OFFICE}"><sheets>'
+            + "".join(f'<sheet name="Sheet {i}" r:id="r{i}"/>' for i in range(1, 7))
+            + "</sheets></workbook>"
+        )
+        parts["xl/_rels/workbook.xml.rels"] = _rels(
+            *(("x/worksheet", f"worksheets/sheet{i}.xml") for i in range(1, 7))
+        )
+        for i in range(1, 7):
+            parts[f"xl/worksheets/sheet{i}.xml"] = (
+                f'<worksheet {_S}><sheetData><row><c r="A1"><v>{i}</v></c>'
+                "</row></sheetData></worksheet>"
+            )
+            parts[f"xl/worksheets/_rels/sheet{i}.xml.rels"] = _rels(
+                (
+                    f"{_MS}/2017/10/relationships/threadedComment",
+                    "../threadedComments/comment1.xml",
+                )
+            )
+        parts["xl/threadedComments/comment1.xml"] = (
+            '<ThreadedComments><threadedComment ref="A1" personId="0">'
+            "<text>Check this</text></threadedComment></ThreadedComments>"
+        )
+        path = _zip(tmp_path / "b.xlsx", parts)
+        last_text = "| 6 |"
+    text = document_to_text(path).text
+    assert last_text in text
+    assert "could not be read" in text
+    assert "Check this" in text
 
 
 def test_chart_categories_are_text_and_can_have_levels(tmp_path):
