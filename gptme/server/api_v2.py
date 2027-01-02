@@ -1547,8 +1547,8 @@ def _latest_session_state(conversation_id: str) -> dict | None:
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
 
-    ``running_job_since`` tells an agent that waits for its own background job
-    from one that is done: both are idle after an assistant message.
+    ``running_job_since`` says that a background command is alive, not that the
+    agent waits for it: a dev server left running sets it too.
     """
     latest = SessionManager.latest_step_session(conversation_id)
     if latest is None:
