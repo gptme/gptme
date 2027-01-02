@@ -125,7 +125,9 @@ DOWN, ENTER, ESC = 258, 10, 27
         (b"k What", -1, "W"),
         (b"jjjWhat", -1, "W"),
         (b"jjwhat", -1, "w"),
-        (b"jWhat", -1, "W"),
+        (b"jQuery", -1, "jQ"),
+        (b"k8s", -1, "k8"),
+        (b"j'ai", -1, "j'"),
         ("über".encode(), -1, "ü"),
         ([DOWN, *b"ju"], -1, "ju"),
         # moving and choosing works as before
@@ -139,8 +141,37 @@ DOWN, ENTER, ESC = 258, 10, 27
         ([ESC, *b"What"], -1, "W"),
     ],
 )
-def test_typing_into_the_menu(keys, index, text):
+def test_typing_into_the_menu(keys, index, text, monkeypatch):
     """A question typed into the menu vanished, and Enter opened an old chat."""
+    _, stdin = os.openpty()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
+    assert run_menu(keys) == (index, text)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
+@pytest.mark.parametrize(
+    ("waiting", "index", "text"),
+    [
+        # a pasted text whose first line is empty
+        (b"Hi,\rline 2\r", -1, "Hi,\nline 2\n"),
+        (b"\r\rHi", -1, "\n\nHi"),
+        # Enter pressed twice, or an arrow key after it
+        (b"\r", 1, ""),
+        (b"\x1b[B", 1, ""),
+    ],
+)
+def test_enter_with_more_input_waiting(waiting, index, text, monkeypatch):
+    """The empty first line of a paste chose an entry, and the rest was sent alone."""
+    import tty
+
+    terminal, stdin = os.openpty()
+    tty.setcbreak(stdin)  # as the menu does
+    os.write(terminal, waiting)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
+    assert run_menu([DOWN, ENTER]) == (index, text)
+
+
+def run_menu(keys) -> tuple[object, str]:
     from unittest.mock import Mock
 
     import pick
@@ -151,8 +182,8 @@ def test_typing_into_the_menu(keys, index, text):
     screen.getmaxyx.return_value = (24, 80)
     screen.getch.side_effect = list(keys)
 
-    assert picker.run_loop(screen, pick.Position(0, 0))[1] == index
-    assert typed.text == text
+    index = picker.run_loop(screen, pick.Position(0, 0))[1]
+    return index, typed.text
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")

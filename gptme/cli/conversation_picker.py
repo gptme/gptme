@@ -29,8 +29,8 @@ class _TypedQuestion(Container[int]):
     """The menu's ``quit_keys``: a question typed into the menu ends it.
 
     The menu asks for each key whether it is in here. ``j`` and ``k`` move the
-    cursor. One of them belongs to the question if a small letter follows
-    ("just ..."), but not in "jjjWhat ...".
+    cursor. A single one right before the text belongs to it ("just ...",
+    "k8s ..."), but several don't ("jjjWhat ...").
     """
 
     def __init__(self) -> None:
@@ -44,7 +44,7 @@ class _TypedQuestion(Container[int]):
         if not 32 <= key < 256 or key == 127:  # arrows, Enter, Backspace
             self._escape = "ESC" if key == 27 else ""
             self.text = ""
-            return False
+            return key in (10, 13) and self._is_paste()
         if self._escape == "ESC" and chr(key) in "[O":
             self._escape = "sequence"
             return False
@@ -56,10 +56,17 @@ class _TypedQuestion(Container[int]):
         self.text += self._decoder.decode(bytes([key]))
         if not self.text.strip(" jk"):
             return False
-        moves, letter = self.text[:-1].strip(), self.text[-1]
-        if len(moves) != 1 or not letter.islower():
+        moves, letter = self.text[:-1], self.text[-1]
+        if moves not in ("j", "k"):
             self.text = letter
         return True
+
+    def _is_paste(self) -> bool:
+        """Whether this Enter is the empty first line of a pasted text."""
+        self.add_waiting_input()
+        if not self.text.strip() or self.text.startswith("\x1b"):
+            self.text = ""  # only more Enters or arrows: choose the entry
+        return bool(self.text)
 
     def add_waiting_input(self) -> None:
         """Add what is already typed, so that no line of a paste is sent alone."""
@@ -75,7 +82,7 @@ class _TypedQuestion(Container[int]):
                 self.text += self._decoder.decode(data)
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, before)
-        self.text = self.text.replace("\r", "\n").rstrip("\n")
+        self.text = self.text.replace("\r", "\n")
 
 
 def pick_log(limit: int = 20) -> Path:
@@ -99,7 +106,7 @@ def pick_log_or_question() -> tuple[Path, str]:
         from ..util.prompt import get_input
 
         typed.add_waiting_input()
-        answer = get_input("New conversation:", default=typed.text)
+        answer = get_input("New conversation:", default=typed.text.strip("\n"))
         question = answer.strip() if isinstance(answer, str) else ""
     # Created only now: Ctrl-C at the question leaves no directory behind.
     return logdir or _new_logdir(), question
