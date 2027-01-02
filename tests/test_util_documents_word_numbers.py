@@ -16,10 +16,13 @@ _NS = (
     'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
     'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
 )
-_PARTS = ("numbering", "styles", "comments", "commentsExtended", "header", "footnotes")
+_PARTS: tuple[str, ...] = ("numbering", "styles", "comments", "commentsExtended")
+_PARTS += ("header", "footer", "footnotes", "endnotes")
 
 
-def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
+def _word(
+    path: Path, body: str, link: str = "", rels_extra: str = "", **parts: str
+) -> Path:
     rels = "".join(
         f'<Relationship Id="{name}" Type="{_OFFICE}/{name}" Target="{name}.xml"/>'
         for name in _PARTS
@@ -30,6 +33,7 @@ def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
             f'<Relationship Id="link" Type="{_OFFICE}/hyperlink" '
             f'TargetMode="External" Target="{link}"/>'
         )
+    rels += rels_extra
     package = "http://schemas.openxmlformats.org/package/2006/relationships"
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
     with zipfile.ZipFile(path, "w") as z:
@@ -56,7 +60,7 @@ def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
             f"<w:document {_NS}><w:body>{body}</w:body></w:document>",
         )
         for name, xml in parts.items():
-            root = "hdr" if name == "header" else name
+            root = {"header": "hdr", "footer": "ftr"}.get(name, name)
             z.writestr(f"word/{name}.xml", f"<w:{root} {_NS}>{xml}</w:{root}>")
     return path
 
@@ -759,3 +763,187 @@ def test_attributes_cannot_start_a_line_of_their_own(tmp_path: Path) -> None:
     lines = _lines(path)
     assert len(lines) == 3
     assert not any(line.startswith("[^c9]") for line in lines)
+
+
+def _word_with_part(path: Path, part: str, texts: list[str], body: str = "") -> Path:
+    """A file with each text in a footnote, endnote or comment, or in a page part."""
+    if part in ("header", "footer"):
+        xml = "".join(texts)
+        body += (
+            f'<w:sectPr><w:{part}Reference w:type="default" r:id="{part}"/></w:sectPr>'
+        )
+    else:
+        kind = part.removesuffix("s")
+        xml = "".join(
+            f'<w:{kind} w:id="{i}" w:author="Eva">{text}</w:{kind}>'
+            for i, text in enumerate(texts, 1)
+        )
+        # A note that nothing refers to is not shown, and takes no number.
+        xml = f'<w:{kind} w:id="99">{_p("never shown", 1)}</w:{kind}>' + xml
+        refs = "".join(
+            f'<w:r><w:{kind}Reference w:id="{i}"/></w:r>'
+            for i in range(1, len(texts) + 1)
+        )
+        body += f"<w:p>{refs}</w:p>"
+    numbering = _abstract(0, _level(0, "decimal", "%1."), _level(1, "decimal", "%1.%2"))
+    return _word(path, body, numbering=numbering + _num(1, 0), **{part: xml})
+
+
+def _after(lines: list[str], part: str) -> list[str]:
+    """The lines of the part, without the marks and labels in front of them."""
+    start = {"header": "[Page header]", "footer": "[Page footer]"}.get(part)
+    if start:
+        return lines[lines.index(start) + 1 :]
+    shown = [
+        line for line in lines if not line.startswith(("[^", "1. Body", "2. Body"))
+    ]
+    assert not shown, shown
+    return [line.split(": ", 1)[1] for line in lines if "]: " in line]
+
+
+_ALL_PARTS = pytest.mark.parametrize(
+    "part", ["footnotes", "endnotes", "comments", "header", "footer"]
+)
+
+
+def test_numbered_headers_that_read_the_same_both_stay(tmp_path: Path) -> None:
+    """``1. Terms`` and ``5. Terms`` are different headers."""
+    start = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="{}"/></w:lvlOverride>'
+    numbering = (
+        _abstract(0, _level(0, "decimal", "%1."))
+        + _num(1, 0, start.format(1))
+        + _num(2, 0, start.format(5))
+    )
+    body = (
+        "<w:p><w:pPr>"
+        '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>'
+        "</w:pPr><w:r><w:t>One</w:t></w:r></w:p>"
+        '<w:sectPr><w:headerReference w:type="default" r:id="h2"/></w:sectPr>'
+    )
+    path = _word(
+        tmp_path / "headers.docx",
+        body,
+        rels_extra=(
+            f'<Relationship Id="h2" Type="{_OFFICE}/header" Target="header2.xml"/>'
+        ),
+        numbering=numbering,
+        header=_p("Terms", 1),
+    )
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("word/header2.xml", f"<w:hdr {_NS}>{_p('Terms', 2)}</w:hdr>")
+    assert _lines(path) == [
+        "[Page header]",
+        "1. Terms",
+        "[Page header]",
+        "5. Terms",
+        "One",
+    ]
+
+
+@_ALL_PARTS
+def test_numbers_outside_the_body_have_a_count_of_their_own(
+    tmp_path: Path, part: str
+) -> None:
+    """LibreOffice 26.8 counts on from note to note, but not from the body."""
+    path = _word_with_part(
+        tmp_path / "n.docx",
+        part,
+        [_p("First", 1), _p("Second", 1), _p("Part of it", 1, 1)],
+        body=_p("Body", 1) + _p("Body", 1),
+    )
+    lines = _lines(path)
+    if part != "header":
+        assert lines[:2] == ["1. Body", "2. Body"]
+    else:
+        assert lines[-2:] == ["1. Body", "2. Body"]
+        lines = lines[:-2]
+    shown = [line.removeprefix("Comment by Eva: ") for line in _after(lines, part)]
+    assert shown == ["1. First", "2. Second", "2.1 Part of it"]
+
+
+@pytest.mark.parametrize("part", ["footnotes", "endnotes", "comments"])
+def test_first_bullet_of_a_note_is_marked_like_the_rest(
+    tmp_path: Path, part: str
+) -> None:
+    kind = part.removesuffix("s")
+    note = _p("one", 1) + _p("two", 1)
+    path = _word(
+        tmp_path / "b.docx",
+        f'<w:p><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>',
+        numbering=_abstract(0, _level(0, "bullet", "•")) + _num(1, 0),
+        **{part: f'<w:{kind} w:id="1" w:author="Eva">{note}</w:{kind}>'},
+    )
+    first, second = _lines(path)[-2:]
+    assert first.endswith(": - one")
+    assert second == "- two"
+
+
+@_ALL_PARTS
+def test_crossed_out_text_and_links_outside_the_body(tmp_path: Path, part: str) -> None:
+    path = _word_with_part(
+        tmp_path / "s.docx",
+        part,
+        [
+            "<w:p><w:r><w:rPr><w:strike/></w:rPr><w:t>30 days</w:t></w:r></w:p>",
+            '<w:p><w:hyperlink r:id="link"><w:r><w:t>Terms</w:t></w:r></w:hyperlink></w:p>',
+        ],
+    )
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr(
+            f"word/_rels/{part}.xml.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="link" '
+            f'Type="{_OFFICE}/hyperlink" TargetMode="External" '
+            'Target="https://a.example/t"/></Relationships>',
+        )
+    shown = [
+        line.removeprefix("Comment by Eva: ") for line in _after(_lines(path), part)
+    ]
+    assert shown == ["~~30 days~~", "Terms (https://a.example/t)"]
+
+
+@_ALL_PARTS
+def test_damaged_links_of_a_part_do_not_lose_the_document(
+    tmp_path: Path, part: str
+) -> None:
+    path = _word_with_part(tmp_path / "d.docx", part, [_p("Terms", 1)], body=_p("Body"))
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr(f"word/_rels/{part}.xml.rels", "<Relationships")
+    text = document_to_text(path).text
+    assert "Body" in text
+    assert "1. Terms" in text
+
+
+def test_converted_files_keep_the_numbers_of_notes_without_marks(
+    tmp_path: Path,
+) -> None:
+    struck = _p("Second", 1).replace("<w:r>", "<w:r><w:rPr><w:strike/></w:rPr>")
+    path = _word_with_part(tmp_path / "c.docx", "footnotes", [_p("First", 1) + struck])
+    convert_file(path, tmp_path / "c.txt")
+    lines = [line for line in (tmp_path / "c.txt").read_text().splitlines() if line]
+    assert lines == ["[^1]", "[^1]: 1. First", "2. Second"]
+
+
+def test_many_long_links_in_header_do_not_drop_header_text(tmp_path: Path) -> None:
+    links = [
+        '<w:p><w:hyperlink r:id="link"><w:r><w:t>Item</w:t></w:r></w:hyperlink></w:p>'
+        for _ in range(120)
+    ]
+    path = _word_with_part(
+        tmp_path / "h.docx",
+        "header",
+        ["<w:p><w:r><w:t>Acme Letterhead</w:t></w:r></w:p>", *links],
+        body=_p("Body"),
+    )
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    long_url = "https://a.example/" + "x" * 1982
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr(
+            "word/_rels/header.xml.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="link" '
+            f'Type="{_OFFICE}/hyperlink" TargetMode="External" '
+            f'Target="{long_url}"/></Relationships>',
+        )
+    text = document_to_text(path).text
+    assert "Acme Letterhead" in text
+    assert "[... more page headers and footers not shown]" not in text

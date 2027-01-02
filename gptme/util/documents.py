@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
@@ -40,13 +40,24 @@ from .docx_numbers import (
     _docx_int,
     _docx_live,
     _docx_num_pr,
-    _docx_number_paragraphs,
+    _docx_numberer,
     _docx_on,
     _docx_prop,
     _local,
     _one_line,
 )
 from .images import on_white
+from .odt_marks import (
+    odf_comment,
+    odf_headers_footers,
+    ods_comments,
+    odt_link_addresses,
+    odt_mark_links,
+    odt_mark_struck,
+    odt_numberer,
+    odt_take_comments,
+    odt_take_notes,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -576,6 +587,16 @@ def _docx(r: _ZipReader) -> DocumentText:
     return DocumentText(out.text(), summary, out.truncated)
 
 
+def _docx_shown(block: DocxParagraph) -> str:
+    """The line ``_docx_add_block`` writes, without the trailing break."""
+    prefix = "#" * block.heading + " " if block.heading else ""
+    if block.number:
+        prefix += block.number + " "
+    elif block.is_list and not prefix:
+        prefix = "  " * block.level + "- "
+    return prefix + block.text
+
+
 def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
     """Render a block, including the formatting charged to the output budget."""
     if isinstance(block, list):
@@ -585,17 +606,14 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
                 out.add_row(["---"] * len(row))
         out.add("")
     elif block.text.strip():
-        prefix = "#" * block.heading + " " if block.heading else ""
-        if block.number:
-            prefix += block.number + " "
-        elif block.is_list and not prefix:
-            prefix = "  " * block.level + "- "
-        out.add(prefix + block.text + "\n")
+        out.add(_docx_shown(block) + "\n")
 
 
 # Wrappers that Word puts around ordinary content: content controls (form fields,
 # table of contents, cover page), custom XML, and accepted insertions.
 _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
+# Takes the name of a part and those of its elements that are shown.
+_Finish: TypeAlias = "Callable[..., None]"
 # Where a reference to a note keeps the number that is shown for it.
 _DOCX_NOTE_MARK = "gptme-note-mark"
 
@@ -639,26 +657,36 @@ def _docx_blocks(
             if name is not None:
                 styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
     rels = _docx_rels(r, main)
-    notes = [
-        *_docx_notes(r, body, rels, "footnote", ""),
-        *_docx_notes(r, body, rels, "endnote", "e"),
-    ]
+    number = None
     numbering = next((t for kind, t in rels.values() if kind == "numbering"), None)
     if numbering is not None:
         try:
-            _docx_number_paragraphs(body, r.xml(numbering), style_root)
+            number = _docx_numberer(r.xml(numbering), style_root)
         except DocumentError:
             pass  # damaged: the text is still worth reading, as a list without numbers
+
+    def finish(part: str, elements: list[ET.Element], room: int = MAX_CHARS) -> None:
+        """Write into the text of one part what Word draws beside or over it."""
+        if number is not None:
+            number(elements)
+        if marks:
+            for el in elements:
+                _docx_mark_struck(el)
+            # After strikes, which stop at a link that gets an address.
+            _docx_mark_links(elements, _docx_link_targets(r, part), room)
+
+    notes = [
+        *_docx_notes(r, body, rels, "footnote", "", finish),
+        *_docx_notes(r, body, rels, "endnote", "e", finish),
+    ]
     if marks:
         try:
-            notes += _docx_comments(r, body, rels)
+            notes += _docx_comments(r, body, rels, finish)
         except DocumentError:
             note = ET.Element("comment")
             notes.append(("[The comments of this document could not be read]", note))
-        _docx_mark_struck(body)
-        # After the strikes: the address is ours, not part of the crossed-out text.
-        _docx_mark_links(body, _docx_link_targets(r, main))
-    headers, footers = _docx_headers_footers(r, body, rels, styles)
+    finish(main, [body])
+    headers, footers = _docx_headers_footers(r, body, rels, styles, finish)
     yield from ((block, False) for block in headers)
     yield from ((block, True) for block in _docx_content(body, styles))
     for mark, note in notes:
@@ -702,6 +730,7 @@ def _docx_notes(
     rels: dict[str, tuple[str, str]],
     kind: str,
     prefix: str,
+    finish: _Finish,
 ) -> list[tuple[str, ET.Element]]:
     """The notes the body refers to, numbered in that order, as Word shows them.
 
@@ -716,14 +745,19 @@ def _docx_notes(
         if _local(ref.tag) == f"{kind}Reference" and _attr(ref, "id") in by_id:
             mark = marks.setdefault(_attr(ref, "id"), f"[^{prefix}{len(marks) + 1}]")
             ref.set(_DOCX_NOTE_MARK, mark)
-    return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+    notes = [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+    finish(part, [note for _, note in notes])
+    return notes
 
 
 def _docx_comments(
-    r: _ZipReader, body: ET.Element, rels: dict[str, tuple[str, str]]
+    r: _ZipReader,
+    body: ET.Element,
+    rels: dict[str, tuple[str, str]],
+    finish: _Finish,
 ) -> list[tuple[str, ET.Element]]:
     """What reviewers wrote in the margin, marked where the commented text ends."""
-    found = _docx_notes(r, body, rels, "comment", "c")
+    found = _docx_notes(r, body, rels, "comment", "c", finish)
     resolved: set[str | None] = set()
     part = next((t for kind, t in rels.values() if kind == "commentsExtended"), None)
     if found and part is not None:
@@ -751,11 +785,13 @@ def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
     """Relationship id -> address, for links that lead out of the document."""
     folder, _, name = part.rpartition("/")
     rels_part = f"{folder}/_rels/{name}.rels".lstrip("/")
-    if not r.has(rels_part):
-        return {}
+    try:
+        links = r.xml(rels_part) if r.has(rels_part) else ()
+    except DocumentError:
+        return {}  # the text is still worth reading without the addresses
     return {
         rel.get("Id", ""): _one_line(rel.get("Target", ""))
-        for rel in r.xml(rels_part)
+        for rel in links
         if rel.get("TargetMode") == "External"
         and rel.get("Type", "").endswith("/hyperlink")
     }
@@ -780,23 +816,32 @@ def _docx_shows_address(shown: str, target: str) -> bool:
     return _bare_address(target) in map(_bare_address, (shown, *words))
 
 
-def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
+def _address_behind(shown: str, target: str) -> str:
+    """What to write behind the text of a link, nothing if the text has the address."""
+    if _docx_shows_address(shown, target):
+        return ""
+    if len(target) > MAX_LINK_CHARS:
+        target = target[:MAX_LINK_CHARS] + "..."
+    return f" ({target})"
+
+
+def _docx_mark_links(
+    elements: list[ET.Element], targets: dict[str, str], room: int = MAX_CHARS
+) -> None:
     """Write the address behind the text of each link that does not show it."""
-    room = MAX_CHARS  # one long address can be used by any number of links
-    for link in _docx_live(body):
+    for link in (link for el in elements for link in _docx_live(el)):
         if _local(link.tag) != "hyperlink":
             continue
         target = targets.get(_attr(link, "id") or "", "")
         texts = [e for e in _docx_live(link) if _local(e.tag) == "t" and e.text]
         shown = "".join(e.text or "" for e in texts).strip()
-        if not shown or not target or _docx_shows_address(shown, target):
+        if not shown or not target:
             continue
-        if len(target) > MAX_LINK_CHARS:
-            target = target[:MAX_LINK_CHARS] + "..."
-        room -= len(target)
+        address = _address_behind(shown, target)
+        room -= len(address)
         if room < 0:  # the addresses alone already fill the output
             return
-        texts[-1].text = f"{texts[-1].text} ({target})"
+        texts[-1].text = f"{texts[-1].text}{address}"
 
 
 # Marks between two runs that do not interrupt the text.
@@ -844,6 +889,10 @@ def _docx_note_blocks(
         if first.runs:
             text, bold, italic = first.runs[0]
             first.runs[0] = (text.lstrip(), bold, italic)
+            if first.number:
+                first.runs.insert(0, (first.number + " ", False, False))
+            elif first.is_list and not first.heading:
+                first.runs.insert(0, ("- ", False, False))
         label.runs += first.runs
         yield label
     else:
@@ -858,6 +907,7 @@ def _docx_headers_footers(
     body: ET.Element,
     rels: dict[str, tuple[str, str]],
     styles: dict[str, str],
+    finish: _Finish,
 ) -> tuple[list[DocxParagraph | DocxTable], list[DocxParagraph | DocxTable]]:
     """What stands at the top and the bottom of the pages, each text once.
 
@@ -894,11 +944,10 @@ def _docx_headers_footers(
             seen.add(target)
             read = r.total
             root = r.xml(target)
+            finish(target, [root], max(0, (MAX_CHARS // 10 - chars) // 2))
             read = r.total - read
             label = DocxParagraph([(f"[Page {where}]", False, False)])
-            # Count labels, separators and table markup too, exactly as _docx
-            # renders them, and stop reading at the budget: one part can hold
-            # more tables than there is room for.
+            # Count labels, separators and table markup too, and stop at the budget.
             rendered = _Out(scale=10)
             _docx_add_block(rendered, label)
             blocks: list[DocxParagraph | DocxTable] = []
@@ -913,7 +962,7 @@ def _docx_headers_footers(
                 text = "\n".join(
                     "\t".join("\t".join(row) for row in b)
                     if isinstance(b, list)
-                    else b.text
+                    else _docx_shown(b)
                     for b in blocks
                 )
                 # Sections often repeat a text in a part of their own.
@@ -1712,8 +1761,9 @@ def _odf_text(el: ET.Element) -> str:
             parts.append(_odf_form_field(child))
         elif tag != "annotation":  # a comment is not part of the value
             text = _odf_text(child)
-            # Paragraphs of a cell stay apart.
-            parts.append("\n" + text if tag == "p" and any(parts) else text)
+            # Paragraphs of a cell stay apart, and so do the items of a list in it.
+            block = tag in ("p", "h", "list", "list-item", "list-header")
+            parts.append("\n" + text if block and any(parts) else text)
         parts.append(child.tail or "")
     return "".join(parts)
 
@@ -1758,108 +1808,6 @@ def _odf_row(row: ET.Element) -> list[str]:
     return values
 
 
-def _odf_take_notes(root: ET.Element) -> list[str]:
-    """Move foot- and endnotes out of the text they interrupt.
-
-    A note stands inside its paragraph, right behind the word or the amount it
-    belongs to. Leaves a mark like ``[^1]`` there and returns the notes.
-    """
-    texts: dict[str, list[str]] = {"": [], "e": []}
-    for note in [el for el in root.iter() if _local(el.tag) == "note"]:
-        kind = "e" if _attr(note, "note-class") == "endnote" else ""
-        mark = f"[^{kind}{len(texts[kind]) + 1}]"
-        body = next((e for e in note if _local(e.tag) == "note-body"), None)
-        text = _odf_text(body).strip() if body is not None else ""
-        texts[kind].append(f"{mark}: {text}")
-        tail = note.tail
-        note.clear()
-        note.text, note.tail = mark, tail
-    return texts[""] + texts["e"]
-
-
-def _odf_style_of(el: ET.Element) -> tuple[str, str | None]:
-    """A style name means something only with its family: a table can have the
-    name of a paragraph style."""
-    return ("table" if _local(el.tag) == "table" else "paragraph"), _attr(
-        el, "style-name"
-    )
-
-
-def _odf_first_style(root: ET.Element) -> tuple[str, str | None] | None:
-    """The style of the first paragraph or table of a text document."""
-    for body in root:
-        for text in body:
-            for el in text.iter() if _local(text.tag) == "text" else ():
-                if _local(el.tag) in ("p", "h", "table"):
-                    return _odf_style_of(el)
-    return None
-
-
-def _odf_headers_footers(
-    r: _ZipReader, root: ET.Element
-) -> tuple[list[ET.Element], list[ET.Element]]:
-    """The page headers and footers of a text document, each text once."""
-    if not r.has("styles.xml"):
-        return [], []
-    shared = r.xml("styles.xml")
-    masters = {
-        _attr(el, "name"): el for el in shared.iter() if _local(el.tag) == "master-page"
-    }
-    # The file also holds page styles that no page has. The style of a paragraph,
-    # or the one it builds on, can name the page style to go on with; the pages
-    # start with "Standard" unless the first paragraph does.
-    styles = {
-        (_attr(el, "family"), _attr(el, "name")): el
-        for part in (shared, root)
-        for el in part.iter()
-        if _local(el.tag) == "style"
-    }
-
-    def page_style(key: tuple[str, str | None] | None) -> str | None:
-        if key is None:
-            return None
-        family, name = key
-        for _ in range(20):  # a damaged file can go round in circles
-            style = styles.get((family, name))
-            if style is None:
-                return None
-            if page := _attr(style, "master-page-name"):
-                return page
-            name = _attr(style, "parent-style-name")
-        return None
-
-    names = dict.fromkeys(
-        _odf_style_of(el) for el in root.iter() if _local(el.tag) in ("p", "h", "table")
-    )
-    used = [page_style(name) for name in names]
-    if page_style(_odf_first_style(root)) is None:
-        used.insert(
-            0, "Standard" if "Standard" in masters else next(iter(masters), None)
-        )
-    found: dict[str, list[ET.Element]] = {"header": [], "footer": []}
-    seen: set[str | None] = {None, ""}
-    i = 0
-    while i < len(used):
-        name = used[i]
-        i += 1
-        if name in seen or name not in masters:
-            continue
-        seen.add(name)
-        used.append(_attr(masters[name], "next-style-name"))
-        for part in masters[name]:
-            where = _local(part.tag).split("-")[0]
-            if where not in found or _attr(part, "display") == "false":
-                continue
-            text = _odf_text(part).strip()
-            number = any(_local(e.tag) == "page-number" for e in part.iter())
-            key = f"{where}:{text}"
-            if key in seen or not text or (number and _is_page_number(text)):
-                continue
-            seen.add(key)
-            found[where].append(part)
-    return found["header"], found["footer"]
-
-
 def _odf(r: _ZipReader) -> DocumentText:
     if r.has("META-INF/manifest.xml") and b"encryption-data" in r.raw(
         "META-INF/manifest.xml"
@@ -1898,11 +1846,22 @@ def _odf(r: _ZipReader) -> DocumentText:
                             out.truncated = True
                         if out.truncated or not out.add_row(values):
                             return
+                if comments := ods_comments(child, _odf_text, _MAX_COLUMNS):
+                    out.add("\n[Comments]")
+                for where, said in comments:
+                    out.add(f"{where}: {_said(*said)}")
                 out.add("")
             elif tag == "page":
                 slides += 1
                 out.add(f"--- Slide {slides} ---")
                 walk(child)
+                notes = [e for e in child if _local(e.tag) == "annotation"]
+                if notes:
+                    out.add("[Comments]")
+                for note in notes:
+                    out.add(_said(*odf_comment(note, _odf_text)))
+            elif tag == "annotation":
+                continue  # shown below its slide
             elif tag == "notes" and _odf_text(child).strip():
                 out.add("[Speaker notes]")
                 walk(child)
@@ -1936,8 +1895,32 @@ def _odf(r: _ZipReader) -> DocumentText:
     header_lines: list[str] = []
     footer_lines: list[str] = []
     if any(_local(el.tag) == "text" for body in root for el in body):
-        notes = _odf_take_notes(root)
-        headers, footers = _odf_headers_footers(r, root)
+        shared = r.xml("styles.xml") if r.has("styles.xml") else ET.Element("styles")
+        links = odt_link_addresses(root, _address_behind, MAX_CHARS // 2)
+        odt_mark_struck(root, shared, root, marked_links=links)
+        odt_mark_links(root, _address_behind, MAX_CHARS // 2, addresses=links)
+        odt_numberer(shared, root)(root)
+        # The styles of content.xml are not for the page parts in styles.xml, which
+        # may have others with the same names. Bound link addresses to half of the
+        # page header/footer budget (MAX_CHARS // 10) across used master pages only.
+        page_link_room = MAX_CHARS // 20
+        page_numberer = odt_numberer(shared)
+
+        def prepare_page_part(part: ET.Element) -> None:
+            nonlocal page_link_room
+            part_links = odt_link_addresses(part, _address_behind, page_link_room)
+            page_link_room = max(
+                0, page_link_room - sum(len(a) for a in part_links.values())
+            )
+            odt_mark_struck(part, shared, marked_links=part_links)
+            odt_mark_links(part, _address_behind, 0, addresses=part_links)
+            page_numberer(part)
+
+        headers, footers = odf_headers_footers(
+            shared, root, prepare_page_part, _odf_text, _is_page_number
+        )
+        comments = odt_take_comments([*headers, root, *footers], _odf_text)
+        notes = odt_take_notes(root, _odf_text) + comments
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:

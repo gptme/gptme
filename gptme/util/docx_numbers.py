@@ -8,7 +8,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from xml.etree import ElementTree as ET
 
 # Properties, deleted text, and the second copy of a text box for old versions.
@@ -80,12 +80,14 @@ class _DocxLevel:
 _MAX_STYLE_CHAIN = 64
 
 
-def _docx_number_paragraphs(
-    body: ET.Element, numbering: ET.Element, style_root: ET.Element | None
-) -> None:
-    """Count the numbered paragraphs, and write into each the number Word draws.
+def _docx_numberer(
+    numbering: ET.Element, style_root: ET.Element | None
+) -> Callable[[Iterable[ET.Element]], None]:
+    """What counts numbered paragraphs, and writes into each the number Word draws.
 
     A file holds only the rules, so without this "see section 4.2" leads nowhere.
+    Each call starts to count anew: a list in the footnotes runs on from one note to
+    the next, but not from the body (checked against LibreOffice).
     """
     abstracts: dict[str | None, dict[int, _DocxLevel]] = {}
     by_style_link: dict[str | None, str | None] = {}
@@ -183,43 +185,46 @@ def _docx_number_paragraphs(
                 return _docx_ilvl(own[name][1])
         return 0
 
-    counts: dict[str | None, dict[int, int]] = {}
-    started: set[tuple[str | None, int]] = set()
-    for p in _docx_live(body):
-        if _local(p.tag) != "p":
-            continue
-        num_id, ilvl = _docx_num_pr(p)
-        prop = _docx_prop(p, "pPr", "pStyle")
-        style_id = _attr(prop, "val") if prop is not None else default_style
-        from_style = num_id is None and ilvl is None
-        if num_id is None or ilvl is None:
-            style_num_id, style_ilvl = style_num(style_id)
-            num_id = num_id if num_id is not None else style_num_id
-            ilvl = ilvl if ilvl is not None else style_ilvl
-        if num_id is None or num_id not in nums:  # a damaged num has no id either
-            continue
-        abstract, levels, starts = list_rules(num_id)
-        level = style_level(style_id, num_id) if from_style else _docx_ilvl(ilvl)
-        rule = levels.get(level)
-        if rule is None:
-            continue
-        # Lists with the same rules count on, unless one says where it starts.
-        # Checked against LibreOffice; a new numId alone does not start again.
-        count = counts.setdefault(abstract, {})
-        first = level in starts and (num_id, level) not in started
-        if level in count and not first:
-            count[level] += 1
-        else:
-            started.add((num_id, level))
-            count[level] = starts.get(level, rule.start)
-        for n in [n for n in count if n > level]:
-            restart = levels[n].restart if n in levels else None
-            if restart is None or level < restart:
-                del count[n]
+    def number(elements: Iterable[ET.Element]) -> None:
+        counts: dict[str | None, dict[int, int]] = {}
+        started: set[tuple[str | None, int]] = set()
+        for p in (p for el in elements for p in _docx_live(el)):
+            if _local(p.tag) != "p":
+                continue
+            num_id, ilvl = _docx_num_pr(p)
+            prop = _docx_prop(p, "pPr", "pStyle")
+            style_id = _attr(prop, "val") if prop is not None else default_style
+            from_style = num_id is None and ilvl is None
+            if num_id is None or ilvl is None:
+                style_num_id, style_ilvl = style_num(style_id)
+                num_id = num_id if num_id is not None else style_num_id
+                ilvl = ilvl if ilvl is not None else style_ilvl
+            if num_id is None or num_id not in nums:  # a damaged num has no id either
+                continue
+            abstract, levels, starts = list_rules(num_id)
+            level = style_level(style_id, num_id) if from_style else _docx_ilvl(ilvl)
+            rule = levels.get(level)
+            if rule is None:
+                continue
+            # Lists with the same rules count on, unless one says where it starts.
+            # Checked against LibreOffice; a new numId alone does not start again.
+            count = counts.setdefault(abstract, {})
+            first = level in starts and (num_id, level) not in started
+            if level in count and not first:
+                count[level] += 1
+            else:
+                started.add((num_id, level))
+                count[level] = starts.get(level, rule.start)
+            for n in [n for n in count if n > level]:
+                restart = levels[n].restart if n in levels else None
+                if restart is None or level < restart:
+                    del count[n]
 
-        p.set(_DOCX_LEVEL, str(level))
-        if rule.fmt != "bullet" or not rule.text:
-            p.set(_DOCX_NUMBER, _docx_label(level, levels, count))
+            p.set(_DOCX_LEVEL, str(level))
+            if rule.fmt != "bullet" or not rule.text:
+                p.set(_DOCX_NUMBER, _docx_label(level, levels, count))
+
+    return number
 
 
 def _docx_label(
