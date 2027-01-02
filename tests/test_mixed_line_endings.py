@@ -75,6 +75,28 @@ def test_multiline_csv_keeps_record_terminator(
 
 
 @pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize(
+    "before",
+    [b"head\nold\rX\r\nend\n", b"head\r\nold\rX\r\nend\r\n", b"head\nold\rX\nend\n"],
+)
+def test_literal_cr_replacement_does_not_double_its_crlf(
+    tmp_path: Path, tool: str, before: bytes
+):
+    target = tmp_path / "target.txt"
+    target.write_bytes(before)
+    _execute(tool, target, _patch("old\r", "new\r\nline"))
+    assert target.read_bytes() == before.replace(b"old\r", b"new\r\nline")
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+def test_changed_literal_cr_lines_keep_content_cr(tmp_path: Path, tool: str):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"first\r\r\noriginal lines\r\nlast\r\n")
+    _execute(tool, target, _patch("first\r\noriginal lines", "FIRST\r\nMODIFIED lines"))
+    assert target.read_bytes() == b"FIRST\r\r\nMODIFIED lines\r\nlast\r\n"
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
 def test_relaxed_match_uses_its_actual_span(tmp_path: Path, tool: str):
     target = tmp_path / "target.txt"
     target.write_bytes(b"start\r\n \nx\r\nx\nend\r\n")

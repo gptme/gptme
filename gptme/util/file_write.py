@@ -160,6 +160,22 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     A terminating ending outside the span is never touched (e.g. a CSV record's
     CRLF after an edited multiline cell). Callers must write with ``newline=""``.
     """
+    # Context supplied in ORIGINAL/UPDATED is not itself an edit. Trim identical
+    # ends inside this known span, retaining even literal CR content verbatim.
+    matched = content.replace("\r\n", "\n")[start:end]
+    common = min(len(matched), len(updated))
+    prefix = 0
+    while prefix < common and matched[prefix] == updated[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < common - prefix and matched[-1 - suffix] == updated[-1 - suffix]:
+        suffix += 1
+    start += prefix
+    end -= suffix
+    updated = updated[prefix : len(updated) - suffix]
+    matched = matched[prefix : len(matched) - suffix]
+    content_cr = [line.endswith("\r") for line in matched.split("\n")[:-1]]
+
     raw_start, raw_end = start, end
     for removed, match in enumerate(re.finditer("\r\n", content)):
         offset = match.start() - removed
@@ -184,10 +200,14 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     if endings and updated.endswith("\n") and content[raw_start:raw_end].endswith("\n"):
         # When both spans contain the closing break, keep the old block's close.
         assigned[-1] = endings[-1]
-    replacement = (
-        "".join(line + ending for line, ending in zip(lines, assigned, strict=True))
-        + tail
-    )
+    # Literal replacements can supply CRLF themselves. Do not double that CR,
+    # unless the corresponding old line had a literal CR before its ending.
+    restored = []
+    for i, (line, ending) in enumerate(zip(lines, assigned, strict=True)):
+        if line.endswith("\r") and not (i < len(content_cr) and content_cr[i]):
+            ending = "\n"
+        restored.append(line + ending)
+    replacement = "".join(restored) + tail
     return content[:raw_start] + replacement + content[raw_end:]
 
 
