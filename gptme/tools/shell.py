@@ -139,6 +139,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     set_workspace_cwd as set_workspace_cwd,
 )
+from . import shell_tty
 from .base import (
     Parameter,
     ToolSpec,
@@ -177,6 +178,7 @@ from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
 from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
+    _belongs_to_another_user,
     _child_pids,
     _command_parent_pid,
     _descendant_pids,
@@ -185,6 +187,7 @@ from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
     _proc_start_ticks,
     _process_start_marker,
     _snapshot_descendants,
+    _stop_process_tree,
 )
 from .shell_selfkill import find_self_kill
 from .shell_syntax import (  # noqa: F401 (re-exported for callers and tests)
@@ -1314,13 +1317,11 @@ class ShellSession:
                 protected_pids=protected_pids if self.process is process else None,
                 reset_errexit=reset_errexit,
             )
-            # A TTY command uses a separate Bash; wait for this call's first
-            # persistent-shell command before consuming the reset.
-            reset_errexit = reset_errexit and self._command_needs_tty(cmd)
+            reset_errexit = False
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
-            if res_code == -125:
+            if res_code == -125 and not self._command_needs_tty(cmd):
                 # Byte-cap killpg takes bash down before a cwd marker. Timeout
                 # (-124) now keeps bash alive (or restores from the snapshot
                 # on the stuck-bash fallback), so do not wipe a verified cwd.
@@ -1359,31 +1360,7 @@ class ShellSession:
         """Check whether one command is routed through the interactive TTY path."""
         if not self._can_use_tty():
             return False
-        # Check for sudo without -S (stdin password) or -n (non-interactive)
-        try:
-            parts = shlex.split(command)
-        except ValueError:
-            return False
-        # Find sudo in the command (may be preceded by env vars)
-        for i, part in enumerate(parts):
-            if "=" in part:
-                continue  # Skip env var assignments
-            if part == "sudo":
-                # Check if -S or -n flags are present (they disable TTY need)
-                # Also handle combined short flags like -Sn, -nS, -uS
-                remaining = parts[i + 1 :]
-                flags = [p for p in remaining if p.startswith("-")]
-                for flag in flags:
-                    if flag in ("--stdin", "--non-interactive"):
-                        return False
-                    # Check combined short flags (e.g. -Sn, -nS, -uS)
-                    if flag.startswith("-") and not flag.startswith("--"):
-                        chars = flag[1:]
-                        if "S" in chars or "n" in chars:
-                            return False
-                return True
-            break  # First non-env-var token is not sudo
-        return False
+        return shell_tty.asks_for_password(command)
 
     def _run_with_tty(
         self,
@@ -1392,11 +1369,13 @@ class ShellSession:
         timeout: float | None = None,
         *,
         trim_output: bool = True,
+        has_state: bool = False,
     ) -> tuple[int | None, str, str]:
         """Run a command with /dev/tty as stdin for interactive password prompts (e.g. sudo).
 
         Used for commands like sudo that need a real terminal to prompt for passwords.
-        Runs as a separate subprocess in the current working directory.
+        Runs as a separate subprocess in the current working directory. With
+        ``has_state``, the command sets all variables itself.
         """
         logger.debug(f"Shell: Running with TTY stdin: {command[:200]}")
         try:
@@ -1429,6 +1408,10 @@ class ShellSession:
                     "PYTHONUNBUFFERED": "1",
                 }
             )
+            if has_state:
+                # The state has every exported variable. One that the shell has
+                # unset must not come back from gptme's own environment.
+                session_env = {"PATH": session_env.get("PATH", os.defpath)}
             shell_cmd = ["bash", "-c", command]
             if self._memory_limit is not None:
                 shell_cmd = apply_memory_limit(shell_cmd, self._memory_limit)
@@ -1452,7 +1435,10 @@ class ShellSession:
             # /dev/tty is the child's stdin and the process produces no output
             # before exiting. Poll via `_wait_readable` (not `select.select`)
             # so descriptors >= FD_SETSIZE still work; see gptme/gptme#3715.
-            data_q: Queue[tuple[str, bytes] | None] = Queue()
+            # Bounded, so that a flood waits in the pipe and not in memory.
+            data_q: Queue[tuple[str, bytes] | None] = Queue(maxsize=64)
+            max_output_bytes = _get_max_output_bytes()
+            output_bytes = 0
 
             stop_readers = threading.Event()
 
@@ -1508,15 +1494,18 @@ class ShellSession:
                         self._echo(text, sys.stderr)
 
             def consume(item: tuple[str, bytes] | None) -> None:
-                nonlocal sentinels
+                nonlocal sentinels, output_bytes
                 if item is None:
                     sentinels += 1
                     return
 
                 tag, chunk = item
+                kept = max(0, max_output_bytes - output_bytes)
+                output_bytes += len(chunk)
+                chunk = chunk[:kept]
                 append_text(tag, decoders[tag].decode(chunk))
 
-            def finish_readers(*, stop: bool = False) -> None:
+            def finish_readers(*, stop: bool = False, killed: bool = False) -> None:
                 if stop:
                     stop_readers.set()
                     t_out.join(timeout=0.2)
@@ -1542,9 +1531,35 @@ class ShellSession:
                         break
                 for tag, decoder in decoders.items():
                     append_text(tag, decoder.decode(b"", final=True))
+                # Here, because the last drain can pass the limit too.
+                if output_bytes > max_output_bytes:
+                    cap_mib = max_output_bytes / (1024 * 1024)
+                    suffix = ", process killed" if killed else ""
+                    append_text(
+                        "out", f"\n[output truncated at {cap_mib:.0f} MiB{suffix}]\n"
+                    )
+
+            def stop_command() -> None:
+                """Stop the command, and say so if a part of it can't be stopped."""
+                left = _stop_process_tree(proc)
+                finish_readers(stop=True, killed=True)
+                # With the pipes closed, a program that still writes ends by itself.
+                deadline = time.monotonic() + 0.5
+                while left and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    left = [pid for pid in left if _belongs_to_another_user(pid)]
+                if left:
+                    pids = " ".join(map(str, left))
+                    append_text(
+                        "err",
+                        "\n[gptme] Still running, because only root can stop it: "
+                        f"process {pids}\n",
+                    )
 
             try:
                 while sentinels < 2 or exit_code is None:
+                    if output_bytes > max_output_bytes:
+                        break
                     # The caller timeout applies while the direct child is running.
                     # Once it exits, use the separate post-exit grace below: a
                     # descendant retaining the pipes must not turn success into -124.
@@ -1557,9 +1572,7 @@ class ShellSession:
                         if elapsed >= timeout:
                             polled = proc.poll()
                             if polled is None:
-                                proc.kill()
-                                proc.wait()
-                                finish_readers(stop=True)
+                                stop_command()
                                 return (
                                     -124,
                                     trim_blank_lines("".join(stdout_chunks))
@@ -1595,13 +1608,15 @@ class ShellSession:
                         break
             except KeyboardInterrupt:
                 print()
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait()
-                finish_readers(stop=True)
+                # In the TUI, Ctrl+C reaches only this thread, not the command.
+                stop_command()
                 partial_stdout = trim_blank_lines("".join(stdout_chunks))
                 partial_stderr = trim_blank_lines("".join(stderr_chunks))
                 raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
+
+            if output_bytes > max_output_bytes:
+                stop_command()
+                return -125, "".join(stdout_chunks), "".join(stderr_chunks)
 
             if exit_code is None:
                 exit_code = proc.wait()
@@ -1646,12 +1661,12 @@ class ShellSession:
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
-            # This statement runs in a separate bash, whose last argument cannot
-            # be recovered here. Clear the persistent value before running it,
-            # even if it fails or is interrupted, rather than reuse a stale path.
-            self._run_pipe("builtin : ''", output=False)
-            return self._run_with_tty(
-                command, output=output, timeout=timeout, trim_output=False
+            return self._run_with_tty_and_state(
+                command,
+                output=output,
+                timeout=timeout,
+                protected_pids=protected_pids,
+                reset_errexit=reset_errexit,
             )
         result = self._run_pipe(
             command,
@@ -1664,6 +1679,82 @@ class ShellSession:
         # Idle again: a Ctrl+C before the next statement must not kill Bash, unless
         # this was the setup of a restart inside `outer`. An interrupt skips this.
         self._statement_in_shell = outer
+        return result
+
+    def _run_with_tty_and_state(
+        self,
+        command: str,
+        *,
+        output: bool,
+        timeout: float | None,
+        protected_pids: dict[int, int | None] | None,
+        reset_errexit: bool,
+    ) -> tuple[int | None, str, str]:
+        """Run a command in a Bash with a terminal as if this shell had run it."""
+        # The last argument of this command cannot be recovered here. Clear the
+        # persistent value before running it, even if it fails or is interrupted,
+        # rather than reuse a stale path.
+        clear_last_arg = "builtin : ''"
+
+        def set_result(status: int | None) -> str:
+            # For a later `[ ${PIPESTATUS[0]} -eq 0 ]`, also in the next call.
+            code = 1 if status is None else abs(status)
+            return (
+                f"{clear_last_arg}; __gptme_rc={code}; __gptme_pipe=({code}); "
+                f"{shell_tty.RESTORE_PIPESTATUS}"
+            )
+
+        def not_run(why: str) -> tuple[int, str, str]:
+            self._run_pipe(set_result(1), output=False, reset_errexit=reset_errexit)
+            return -1, "", f"[gptme] Not run: {why}\n"
+
+        if shell_tty.needs_background_pid(command):
+            return not_run(
+                "$! can't be passed on to a line with sudo. "
+                "Save it on a line before that: pid=$!",
+            )
+        # A directory of our own: the command runs as root and may empty /tmp. A file
+        # written again after that is still private in here, or is not written at all.
+        with tempfile.TemporaryDirectory(
+            prefix="gptme-sudo-state-", ignore_cleanup_errors=True
+        ) as private_dir:
+            state = os.path.join(private_dir, "state")
+            script = os.path.join(private_dir, "script")
+            # Until there is a result, the command counts as interrupted.
+            self._run_pipe(
+                f"{shell_tty.save_state(state)}; {set_result(130)}",
+                output=False,
+                protected_pids=protected_pids,
+                reset_errexit=reset_errexit,
+            )
+            runner = None
+            if shell_tty.is_complete(state):
+                runner = shell_tty.write_script(command, state, script)
+            if runner is None:
+                # With its variables empty, the command could mean something else.
+                return not_run("could not pass on the shell's variables.")
+            result = self._run_with_tty(
+                runner,
+                output=output,
+                timeout=timeout,
+                trim_output=False,
+                has_state=True,
+            )
+            if shell_tty.is_complete(state):
+                self._run_pipe(
+                    f"{shell_tty.load_state(state)}; {clear_last_arg}; "
+                    f"{shell_tty.RESTORE_PIPESTATUS}",
+                    output=False,
+                    reset_errexit=False,
+                )
+            else:
+                status, stdout, stderr = result
+                self._run_pipe(set_result(status), output=False, reset_errexit=False)
+                notice = (
+                    "[gptme] The command ran, but what it changed in the shell "
+                    "(variables, directory) is lost.\n"
+                )
+                result = status, stdout, stderr + notice
         return result
 
     def _run_pipe(
@@ -1800,7 +1891,7 @@ class ShellSession:
         # `set -v` prints every line that is read after it.
         full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
         if "PIPESTATUS" in command:
-            full_command += f"; {_RESTORE_PIPESTATUS}"
+            full_command += f"; {shell_tty.RESTORE_PIPESTATUS}"
         full_command += f"\n{command}\n"
         full_command += (
             '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
@@ -3504,29 +3595,6 @@ _FAST_BASH_BUILTINS = (
     "ulimit",
     "umask",
     "getopts",
-)
-
-
-# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
-# Bash ignores assignments to it, so only a pipeline of the same length, with the
-# saved exit codes, brings it back.
-_PIPELINE = (
-    "{ case ${#__gptme_pipe[@]} in "
-    + " ".join(
-        f"{n}) "
-        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
-        + " ;;"
-        for n in range(1, 17)
-    )
-    + " esac; }"
-)
-# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
-# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
-# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
-# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
-_RESTORE_PIPESTATUS = (
-    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
-    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
 )
 
 
