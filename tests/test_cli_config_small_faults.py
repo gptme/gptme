@@ -206,13 +206,16 @@ def test_mcp_remove_falls_back_when_lines_mislead(tmp_path: Path, config: str):
     assert data["env"] == {"A": "1"}
 
 
+@pytest.mark.parametrize("prefix", ["", "mcp.enabled = true\n"])
 @pytest.mark.parametrize(
     "header",
     ["[[mcp.servers]]", '[["mcp"."servers"]]'],
 )
-def test_mcp_remove_ignores_headers_inside_strings(tmp_path: Path, header: str):
+def test_mcp_remove_ignores_headers_inside_strings(
+    tmp_path: Path, header: str, prefix: str
+):
     config = (
-        f'{header}\nname = "a"\ncommand = "true"\n'
+        prefix + f'{header}\nname = "a"\ncommand = "true"\n'
         'args = ["""\n[[mcp.servers]]\n[mcp.servers.env]\n"""]\n'
         '\n# Keep this environment note\n[env]\nA = "1"\n'
     )

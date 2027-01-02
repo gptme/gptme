@@ -79,14 +79,15 @@ def cut_mcp_servers(text: str, indexes: list[int], expected: str) -> str | None:
         wanted = tomlkit.parse(expected).unwrap()
         if wanted.get("mcp", {}).get("servers") == []:
             # Insert before the existing table's values, not after its trailing
-            # comments (which can introduce the next section). An implicit mcp
-            # table can instead be declared explicitly at the end of the file.
+            # comments (which can introduce the next section). Without an
+            # explicit table, use a root dotted key, compatible with other
+            # dotted mcp settings as well as implicit tables.
             for i, path, aot in _headers(lines):
                 if path == ("mcp",) and not aot:
                     lines.insert(i + 1, "servers = []\n")
                     break
             else:
-                lines.append("\n[mcp]\nservers = []\n")
+                lines.insert(0, "mcp.servers = []\n")
             result = "".join(lines)
             doc = tomlkit.parse(result)
         if doc.unwrap() == wanted:
