@@ -587,6 +587,8 @@ def main(
     )
     if not workspace_path.is_dir():
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
+    # Restore terminal input before the resume picker checks for a TTY.
+    piped = _take_piped_input()
     logdir = _select_logdir(name, resume)
 
     parsed_tool_allowlist = tool_allowlist
@@ -606,7 +608,6 @@ def main(
             raise click.UsageError(str(e)) from e
 
     click.get_current_context().call_on_close(undo_unfinished_model_switch)
-    piped = _take_piped_input()
     try:
         config = setup_config_from_cli(
             workspace=workspace_path,

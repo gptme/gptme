@@ -2,8 +2,10 @@
 
 import io
 import os
+import select
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +14,7 @@ pytest.importorskip("textual")
 
 from rich.console import Console
 from textual import events
+from textual.widgets import Input
 
 from gptme.hooks.elicitation import ElicitationRequest
 from gptme.logmanager import LogManager
@@ -116,6 +119,11 @@ async def test_up_moves_inside_a_wrapped_draft(tmp_path):
         ("\nafter a blank line", "after a blank line"),
         ("one line", "one line"),
         ("\n", ""),
+        (
+            "a\u2028b\u2029c\x85d\x0be\x0cf\x1cg\x1dh\x1ei",
+            "a\u2028b\u2029c\x85d\x0be\x0cf\x1cg\x1dh\x1ei",
+        ),
+        ("literal ␤ and\nactual newline", "literal ␤ and\nactual newline"),
     ],
 )
 async def test_pasted_answer_keeps_its_lines(tmp_path, kind, pasted, answer):
@@ -132,24 +140,58 @@ async def test_pasted_answer_keeps_its_lines(tmp_path, kind, pasted, answer):
     assert [response.value for response in answers] == [answer]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix terminal")
-@pytest.mark.parametrize("piped", ["Traceback: boom\n", ""])
-def test_piped_input_is_read_and_keys_still_work(piped):
+@pytest.mark.asyncio
+async def test_typed_newline_symbol_is_not_an_empty_answer(tmp_path):
+    app = _app(tmp_path)
+    async with app.run_test() as pilot:
+        answers: list = []
+        screen = ElicitScreen(
+            ElicitationRequest(type="text", prompt="Value?", default="fallback")
+        )
+        app.push_screen(screen, answers.append)
+        await pilot.pause()
+        # Pilot.press cannot encode this Unicode key name; a terminal Key carries
+        # both its name and its literal character.
+        screen.query_one("#elicit-input").post_message(
+            events.Key("symbol_for_newline", "␤")
+        )
+        await pilot.pause()
+        assert screen.query_one("#elicit-input", Input).value == "␤"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert [response.value for response in answers] == ["␤"]
+
+
+@pytest.mark.asyncio
+async def test_editing_pasted_newline_uses_its_visible_cell(tmp_path):
+    app = _app(tmp_path)
+    async with app.run_test() as pilot:
+        answers: list = []
+        screen = ElicitScreen(ElicitationRequest(type="text", prompt="Value?"))
+        app.push_screen(screen, answers.append)
+        await pilot.pause()
+        field = screen.query_one("#elicit-input", Input)
+        field.post_message(events.Paste("ab\ncd"))
+        await pilot.pause()
+        assert field._value.plain == "ab␤cd"
+        assert field._position_to_cell(4) == 4
+        assert field._cell_offset_to_index(4) == 4
+        await pilot.press("left", "left", "backspace", "enter")
+        await pilot.pause()
+    assert [response.value for response in answers] == ["abcd"]
+
+
+def _with_piped_stdin(code: str, piped: str) -> str:
     import fcntl
     import pty
     import termios
 
-    code = (
-        "import sys; from gptme.tui.main import _take_piped_input as take;"
-        "print([take(), sys.__stdin__.fileno(), sys.__stdin__.isatty()], flush=True);"
-        "print('key', input())"
-    )
     master, slave = pty.openpty()
     process = subprocess.Popen(
         [sys.executable, "-c", code],
         stdin=subprocess.PIPE,
         stdout=slave,
-        stderr=subprocess.DEVNULL,
+        stderr=slave,
         start_new_session=True,
         preexec_fn=lambda: fcntl.ioctl(1, termios.TIOCSCTTY, 0),
     )
@@ -160,15 +202,60 @@ def test_piped_input_is_read_and_keys_still_work(piped):
     process.stdin.close()
     output = b""
     try:
+        deadline = time.monotonic() + 30
         while b"key k" not in output:
-            output += os.read(master, 4096)
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], (
+                f"child stalled: {output!r}"
+            )
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            output += chunk
     except OSError:
         pass  # the process ended
     finally:
-        os.close(master)
-        process.wait(timeout=30)
-    assert repr([piped, 0, True]) in output.decode()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        finally:
+            os.close(master)
+    assert process.returncode == 0, output
     assert b"key k" in output
+    return output.decode()
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix terminal")
+@pytest.mark.parametrize("piped", ["Traceback: boom\n", ""])
+def test_piped_input_is_read_and_keys_still_work(piped):
+    code = (
+        "import sys; from gptme.tui.main import _take_piped_input as take;"
+        "print([take(), sys.__stdin__.fileno(), sys.__stdin__.isatty()], flush=True);"
+        "print('key', input())"
+    )
+    assert repr([piped, 0, True]) in _with_piped_stdin(code, piped)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix terminal")
+@pytest.mark.parametrize("args", [["--resume"], ["-r"], ["--inline", "-r"]])
+def test_piped_resume_reaches_the_picker(args):
+    code = f"""
+import click
+from unittest.mock import patch
+from gptme.tui.main import main
+
+def pick():
+    print('key', input(), flush=True)
+    raise click.exceptions.Exit(0)
+
+with patch('gptme.cli.main.pick_log', pick):
+    main.main(args={args!r}, prog_name='gptme-tui')
+"""
+    _with_piped_stdin(code, "Traceback: boom\n")
 
 
 def test_piped_input_follows_the_first_prompt():

@@ -34,6 +34,7 @@ from uuid import uuid4
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
+from rich.cells import get_character_cell_size
 from rich.console import Console as RichConsole
 from rich.control import Control
 from rich.markdown import Markdown as RichMarkdown
@@ -3128,15 +3129,36 @@ class AnswerInput(Input):
 
     submitted_at = 0.0
 
-    # The field is one line high. A pasted line break shows as this sign in it, and
-    # is one again in the answer.
-    LINE_BREAK = "\N{SYMBOL FOR NEWLINE}"
+    @property
+    def _value(self) -> Text:
+        # Keep real newlines in the value; only their display is one-line. A
+        # literal ␤ in an answer must not be decoded as a pasted line break.
+        text = super()._value
+        if not self.password:
+            text.plain = text.plain.replace("\n", "\N{SYMBOL FOR NEWLINE}")
+        return text
+
+    def _position_to_cell(self, position: int) -> int:
+        text = self._value[:position]
+        text.expand_tabs(4)
+        return text.cell_len
+
+    def _cell_offset_to_index(self, offset: int) -> int:
+        # Mouse selection must count the displayed newline sign, too.
+        offset += self.scroll_offset.x
+        cell = 0
+        for index, char in enumerate(self._value.plain):
+            width = get_character_cell_size(char)
+            if cell <= offset < cell + width:
+                return index
+            cell += width
+        return max(0, min(offset, len(self.value)))
 
     def _on_paste(self, event: events.Paste) -> None:
-        lines = event.text.strip("\r\n").splitlines()
+        text = re.sub(r"\r\n?", "\n", event.text.strip("\r\n"))
         # prevent_default: else Input's own handler pastes the first line as well
         event.prevent_default()
-        super()._on_paste(events.Paste(self.LINE_BREAK.join(lines)))
+        self.replace(text, *self.selection)
         event.stop()
 
     async def action_submit(self) -> None:
@@ -3382,7 +3404,7 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         enter_at = cast(AnswerInput, event.input).submitted_at
         if untouched and self._is_pressed_again(enter_at=enter_at):
             return
-        value = event.value.replace(AnswerInput.LINE_BREAK, "\n")
+        value = event.value
         if self.request.type != "secret":
             value = value.strip()
         if not value and self.request.default is not None:
