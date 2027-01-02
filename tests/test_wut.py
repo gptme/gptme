@@ -41,6 +41,39 @@ def test_lines_must_be_positive(value: str) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="needs tmux")
 def test_starts_this_installs_gptme(run: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["gptme-wut", "-l", "1"])
-    wut.main()
+    with pytest.raises(SystemExit) as exit_info:
+        wut.main()
+    assert exit_info.value.code == 0
     assert run.call_args.args[0][:4] == [sys.executable, "-P", "-m", "gptme"]
     assert run.call_args.kwargs["input"] == "error: two\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs tmux")
+@pytest.mark.parametrize(
+    ("argv", "passed_on"),
+    [
+        (["-m", "local/x", "why?"], ["-m", "local/x", "why?"]),
+        (["why?", "--name", "a", "-l", "1", "-n"], ["why?", "--name", "a", "-n"]),
+        (["-l", "1", "--", "-m", "local/x"], ["-m", "local/x"]),
+        ([], []),
+    ],
+)
+def test_other_arguments_reach_gptme_in_order(
+    run: Mock, monkeypatch: pytest.MonkeyPatch, argv: list[str], passed_on: list[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gptme-wut", *argv])
+    with pytest.raises(SystemExit):
+        wut.main()
+    assert run.call_args.args[0][5:] == passed_on
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs tmux")
+def test_returns_the_exit_status_of_gptme(
+    run: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gptme-wut"])
+    pane = run.return_value
+    run.side_effect = [pane, subprocess.CompletedProcess([], 3)]
+    with pytest.raises(SystemExit) as exit_info:
+        wut.main()
+    assert exit_info.value.code == 3

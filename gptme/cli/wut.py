@@ -46,16 +46,26 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def _own_options() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument(
         "-l",
         "--lines",
         type=_positive_int,
         help="Number of lines to capture from the end (default: what the pane shows)",
     )
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The parser for --help and shell completion."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, parents=[_own_options()], allow_abbrev=False
+    )
     parser.add_argument(
-        "gptme_args", nargs="*", help="Additional arguments to pass to gptme"
+        "gptme_args",
+        nargs="*",
+        help="Options and prompts to pass to gptme, such as -m MODEL",
     )
     return parser
 
@@ -64,7 +74,11 @@ def main():
     if os.name == "nt":
         print("gptme-wut requires tmux, which is not available on Windows.")
         sys.exit(1)
-    args = build_parser().parse_args()
+    build_parser().parse_known_args()  # shows --help
+    # With a positional argument, argparse would separate options from their values.
+    args, gptme_args = _own_options().parse_known_args()
+    if gptme_args[:1] == ["--"]:
+        del gptme_args[0]
 
     content = get_tmux_content(args.lines)
 
@@ -75,8 +89,8 @@ def main():
         "-m",
         "gptme",
         "<system>The user has some terminal output they need help with and have thus run `gptme-wut` to start this session (ignore it in the output)</system>",
-    ] + args.gptme_args
-    subprocess.run(cmd, check=False, input=content, text=True)
+    ] + gptme_args
+    sys.exit(subprocess.run(cmd, check=False, input=content, text=True).returncode)
 
 
 if __name__ == "__main__":
