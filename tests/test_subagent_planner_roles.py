@@ -482,3 +482,75 @@ def test_new_planner_child_drops_prior_attempt_result(
 
     backend = "subprocess_spawn" if role == "verify" else "create_thread"
     planner_env[backend].assert_called_once()
+
+
+def test_verify_role_subprocess_max_time_times_out(planner_env) -> None:
+    """Planner max_time stops a slow role=verify subprocess executor."""
+    import threading
+
+    from gptme.tools.subagent import subagent_status, subagent_wait
+
+    release = threading.Event()
+    before_threads = set(threading.enumerate())
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.pid = 999999
+    proc.terminate.side_effect = release.set
+    planner_env["subprocess_spawn"].return_value = proc
+    planner_env["monitor"].side_effect = lambda _sa: release.wait(10)
+
+    try:
+        subagent(
+            "slow-verify-planner",
+            "ctx",
+            max_time=0.15,
+            mode="planner",
+            subtasks=[_subtask("v1", role="verify")],
+        )
+        assert subagent_wait("slow-verify-planner", timeout=3)["status"] == "timeout"
+        planner = next(s for s in _registered() if s.agent_id == "slow-verify-planner")
+        assert planner.thread is not None
+        planner.thread.join(timeout=5)
+        assert subagent_status("slow-verify-planner-v1")["status"] == "cancelled"
+        assert proc.terminate.called
+    finally:
+        release.set()
+        for sa in _registered():
+            if sa.thread is not None:
+                sa.thread.join(timeout=5)
+        for t in set(threading.enumerate()) - before_threads:
+            if t.is_alive():
+                t.join(timeout=5)
+
+
+def test_verify_role_subprocess_max_time_cancels_on_completion(planner_env) -> None:
+    """A fast role=verify subprocess executor cancels its planner watchdog timer."""
+    import threading
+
+    from gptme.tools.subagent import subagent_wait
+
+    before_threads = set(threading.enumerate())
+    planner_env["monitor"].side_effect = lambda sa: set_subagent_result_if_absent(
+        sa.agent_id, ReturnType("success", "verified"), attempt=sa
+    )
+    try:
+        subagent(
+            "fast-verify-planner",
+            "ctx",
+            max_time=30.0,
+            mode="planner",
+            execution_mode="sequential",
+            subtasks=[_subtask("v1", role="verify")],
+        )
+        assert subagent_wait("fast-verify-planner", timeout=3)["status"] == "success"
+        planner = next(s for s in _registered() if s.agent_id == "fast-verify-planner")
+        assert planner.thread is not None
+        planner.thread.join(timeout=5)
+        for t in set(threading.enumerate()) - before_threads:
+            if t.is_alive():
+                t.join(timeout=1)
+            assert not t.is_alive()
+    finally:
+        for t in set(threading.enumerate()) - before_threads:
+            if t.is_alive():
+                t.join(timeout=5)
