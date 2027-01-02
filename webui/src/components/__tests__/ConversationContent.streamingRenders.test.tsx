@@ -88,6 +88,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => jest.fn(),
+  useLocation: () => ({ pathname: '/', search: '', hash: '', state: null, key: 'test' }),
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
 }));
 jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));

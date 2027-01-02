@@ -156,7 +156,7 @@ def _is_multi_frame(path: Path) -> bool:
 def _para_to_md(para: DocxParagraph) -> str:
     """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
-    Headings become ``#``, list paragraphs ``-``, bold and italic runs
+    Headings become ``#``, bullets ``-``, numbers literal labels, bold and italic runs
     ``**text**`` and ``*text*``; every other character stays literal. Links
     contribute their label, not their target. A paragraph without text becomes
     an empty line.
@@ -177,8 +177,13 @@ def _para_to_md(para: DocxParagraph) -> str:
         inline,
         flags=re.MULTILINE,
     )
+    # Keep all numbers literal: Markdown renumbers adjacent restarted/sublevel lists.
+    number = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", para.number)
     if para.heading:
-        return "#" * para.heading + " " + inline
+        return "#" * para.heading + " " + (number + " " if number else "") + inline
+
+    if number:
+        return number + " " + inline
     if para.is_list:
         # Structural indentation keeps every continuation block in this item;
         # the character references above preserve its literal Word whitespace.
@@ -960,7 +965,8 @@ def _docx_to_text(src: Path, *, markdown: bool) -> str:
         if markdown and lines:
             lines.append("")
         if isinstance(block, DocxParagraph):
-            lines.append(_para_to_md(block) if markdown else block.text)
+            number = f"{block.number} " if block.number and block.text.strip() else ""
+            lines.append(_para_to_md(block) if markdown else number + block.text)
         elif markdown and block:
             rows = [_markdown_table_row(row) for row in block]
             separator = "| " + " | ".join(["---"] * len(block[0])) + " |"

@@ -16,6 +16,72 @@ const marked = new Marked(
   })
 );
 
+// A message that says "add a <title>" or quotes `File "<stdin>"` means those
+// characters. Read as HTML, the sanitizer drops them, and for <title> or <textarea>
+// also all text after them. So tags are text, apart from a collapsible section.
+// For marked, `undefined` means "no token here"; `false` would run its own rule.
+marked.use({
+  extensions: [
+    {
+      // <think>...</think> on a line of its own folds up. In code it is just text.
+      name: "thinking",
+      level: "block",
+      start(src) {
+        // `src` lacks the first character of the block, so its start is no line start.
+        const index = src.search(/\n {0,3}<think(?:ing)?>/);
+        return index < 0 ? undefined : index + 1;
+      },
+      tokenizer(src) {
+        const open = /^ {0,3}<(think|thinking)>/.exec(src);
+        if (!open) return undefined;
+        // The first closing tag that isn't quoted in code ends it. If all are, a code
+        // block in there may be cut off: then the first one that starts a line does.
+        const tag = `</${open[1]}>`;
+        const next = new RegExp(
+          `^ {0,3}(\`{3,}|~{3,})[^]*?^ {0,3}\\1|(?<!\`)(\`+)(?!\`).*?[^\`\\n]\\2(?!\`)|${tag}`,
+          "gm"
+        );
+        next.lastIndex = open[0].length;
+        let close = next.exec(src);
+        while (close && close[0] !== tag) close = next.exec(src);
+        close ??= new RegExp(`(?<=^ {0,3})${tag}`, "m").exec(src);
+        const end = close ? close.index : -1;
+        if (end < 0) return undefined;
+        const { state } = this.lexer;
+        const { inThinking } = state;
+        state.inThinking = true;
+        const tokens = this.lexer.blockTokens(src.slice(open[0].length, end).trim());
+        state.inThinking = inThinking;
+        return { type: "thinking", raw: src.slice(0, end + tag.length), tokens };
+      },
+      renderer(token) {
+        const body = this.parser.parse(token.tokens);
+        return `<details><summary>Thinking</summary>${body}</details>`;
+      },
+    },
+  ],
+  tokenizer: {
+    html(src) {
+      const { state } = this.lexer;
+      // A stray </details> in there would end the section early.
+      if (state.inThinking) return undefined;
+      const raw = /^ {0,3}(?:<details>\s*<summary>[^<]*<\/summary>|<\/details>)/i.exec(
+        src
+      )?.[0];
+      if (!raw) return undefined;
+      // Without a section that it closes, the browser would drop it.
+      const open = state.openDetails || 0;
+      if (/<summary>/i.test(raw)) state.openDetails = open + 1;
+      else if (open) state.openDetails = open - 1;
+      else return undefined;
+      return { type: "html", block: true, pre: false, raw, text: raw };
+    },
+    tag() {
+      return undefined;
+    },
+  },
+});
+
 new Vue({
   el: "#app",
   data: {
@@ -532,7 +598,6 @@ new Vue({
         textarea.innerHTML = match;
         return textarea.value;
       });
-      md = this.wrapThinkingInDetails(md);
       let html = marked.parse(md);
       html = this.wrapBlockInDetails(html);
       // Sanitize HTML to prevent XSS from message content
@@ -551,14 +616,6 @@ new Vue({
           ""
         );
         return `<details><summary>${langtag}</summary><pre><code class="${classes}">${code}</code></pre></details>`;
-      });
-    },
-
-    wrapThinkingInDetails(text) {
-      // replaces <thinking>...</thinking> with <details><summary>Thinking</summary>...</details>
-      const thinkingBlockRegex = /<thinking>([\s\S]*?)<\/thinking>/g;
-      return text.replace(thinkingBlockRegex, function (match, content) {
-        return `<details><summary>Thinking</summary>\n\n${content}\n\n</details>`;
       });
     },
 

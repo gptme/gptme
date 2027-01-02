@@ -691,6 +691,59 @@ describe('useConversation', () => {
     expect(resync).toHaveBeenCalledWith('chat-placeholder');
   });
 
+  it('loads enough older messages to reach a search hit', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(242);
+    conv$.hasMoreBefore.set(true);
+    (primaryClient.getConversation as jest.Mock).mockResolvedValueOnce({
+      log: [],
+      has_more: false,
+    });
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.loadOlderMessages(0);
+    });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith('chat-placeholder', {
+      limit: 242,
+      before: 242,
+    });
+  });
+
+  it('lets a second caller wait for the older page already on its way', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.loadOlderMessages();
+      second = result.current.loadOlderMessages(0);
+    });
+    let secondDone = false;
+    void second.then(() => (secondDone = true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Not "done" while the page is still loading: a caller that counts it as an
+    // attempt would otherwise run out of retries.
+    expect(secondDone).toBe(false);
+    expect(primaryClient.getConversation).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePage({
+        log: [{ role: 'user', content: 'older', timestamp: '2026-06-06T00:00:00.000Z' }],
+        has_more: false,
+      });
+      await Promise.all([first, second]);
+    });
+    expect(secondDone).toBe(true);
+    expect(conv$.logOffset.get()).toBe(0);
+  });
+
   it('keeps an older page fetched while a provider error saves the streamed reply', async () => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.logOffset.set(10);

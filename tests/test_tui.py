@@ -3803,6 +3803,42 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("while_generating", [False, True])
+@pytest.mark.parametrize(
+    ("key", "expected"), [("enter", []), ("y", ["https://example.com/cancel"])]
+)
+async def test_enter_skips_the_links_of_a_pasted_email(
+    tmp_path, monkeypatch, key, expected, while_generating
+):
+    from gptme.tui.app import UrlConfirmScreen
+
+    answered: list[list[str] | None] = []
+    monkeypatch.setattr(
+        GptmeApp, "_send", lambda self, msg, confirmed: answered.append(confirmed)
+    )
+    monkeypatch.setattr(
+        GptmeApp,
+        "_enqueue_confirmed",
+        lambda self, text, confirmed: answered.append(confirmed),
+    )
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.generating = while_generating
+        app.query_one(
+            "#input", ChatInput
+        ).text = "Reply to this.\n\nTo cancel: https://example.com/cancel"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, UrlConfirmScreen)
+        assert "[n/enter/esc] skip" in app.screen._hint()
+        await pilot.press(key)
+        await pilot.pause()
+        app.generating = False
+    assert answered == [expected]
+
+
+@pytest.mark.asyncio
 async def test_approved_url_fetch_keeps_event_loop_responsive(tmp_path, monkeypatch):
     """Approved URLs are fetched off the event loop (#4771).
 

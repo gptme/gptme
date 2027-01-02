@@ -143,7 +143,7 @@ def test_urls_keep_separate_consent_without_directory_scan(monkeypatch):
         msg = Message("user", f"Read ./ordinary.txt and {url}")
         assert context.extract_urls(msg.content) == [url]
         assert context._include_paths(msg) is msg
-        confirm.assert_called_once_with([url])
+        confirm.assert_called_once_with([url], default=True)
         read.assert_not_called()
         result = context._include_paths(msg, pre_confirmed_urls=[url])
         assert result.content.endswith("fetched")
@@ -173,7 +173,7 @@ def test_mixed_case_url_preserves_interactive_consent(
     ):
         assert context.extract_urls(msg.content) == [url]
         result = context._include_paths(msg)
-        confirm.assert_called_once_with([url])
+        confirm.assert_called_once_with([url], default=True)
         if accepted:
             assert result.content.endswith("fetched")
             read.assert_called_once_with(url, confirmed_urls=[url])
@@ -413,7 +413,7 @@ def test_quoted_prose_url_respects_interactive_consent(
         ) as read,
     ):
         assert context._include_paths(msg) is msg
-    confirm.assert_called_once_with([url])
+    confirm.assert_called_once_with([url], default=True)
     read.assert_not_called()
 
 
@@ -755,3 +755,61 @@ def test_cli_directory_completion_before_prose_closes_reference(
         assert "keep trailing prose" in result.content
     finally:
         prompt.clear_path_cache()
+
+
+PASTED_EMAIL = """Write a friendly reply. From: Marta <bookings@example.com>
+
+Hi Sam, thanks for booking with us!
+
+To cancel with one click: https://example.com/cancel?booking=4471&token=9f31c
+"""
+
+
+@pytest.mark.parametrize(
+    ("content", "pasted"),
+    [
+        (PASTED_EMAIL, True),
+        (PASTED_EMAIL.replace("\n", "\r\n"), True),
+        ("Compare https://example.com/a with\n\nhttps://example.com/b", True),
+        ("Reply:\n> Hi Sam!\n>\n> Cancel: https://example.com/a", True),
+        ("Reply:\n> Cancel: https://example.com/a", True),
+        ("> Cancel: https://example.com/a\n\nWrite a reply.", True),
+        ("Is a > b?  See https://example.com/a", False),
+        ("Summarize https://example.com/a", False),
+        ("Summarize this page:\nhttps://example.com/a", False),
+        ("\n\nSummarize https://example.com/a\n\nKeep it short.", False),
+        ("Is https://example.com/a down?\n\nGET https://example.com/a gave 503", False),
+        ("No link here.\n\nNor here.", False),
+    ],
+)
+def test_links_below_the_first_paragraph_count_as_pasted(content, pasted):
+    assert context.has_pasted_urls(content) is pasted
+
+
+@pytest.mark.parametrize(
+    ("answer", "opened"), [("", False), ("n", False), ("y", True), ("1", True)]
+)
+def test_enter_does_not_open_the_links_of_a_pasted_email(
+    monkeypatch, capsys, answer, opened
+):
+    """A one-click link in the email cancelled the booking."""
+    monkeypatch.setattr(context, "_is_interactive_mode", lambda: True)
+    with (
+        patch("gptme.util.prompt.prompt_alert", return_value=answer) as ask,
+        patch.object(context, "_resource_to_codeblock", return_value="fetched") as read,
+    ):
+        context._include_paths(Message("user", PASTED_EMAIL))
+    ask.assert_called_once_with("Read URL(s)? [y/N/select numbers]")
+    assert "confirm or cancel something" in capsys.readouterr().out
+    assert read.called is opened
+
+
+def test_enter_opens_a_link_in_the_request(monkeypatch):
+    monkeypatch.setattr(context, "_is_interactive_mode", lambda: True)
+    with (
+        patch("gptme.util.prompt.prompt_alert", return_value="") as ask,
+        patch.object(context, "_resource_to_codeblock", return_value="fetched") as read,
+    ):
+        context._include_paths(Message("user", "Summarize https://example.com/a"))
+    ask.assert_called_once_with("Read URL(s)? [Y/n/select numbers]")
+    read.assert_called_once()

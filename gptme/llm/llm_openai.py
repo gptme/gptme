@@ -70,7 +70,9 @@ from .openai_responses import (
     _ResponseFunctionCall,
     _stream_responses_events,
     _tool_spec_to_responses_tool,
+    clamp_responses_instructions,
     served_model_from,
+    text_tool_format_note,
 )
 from .provider_plugins import is_plugin_provider
 from .request_cancel import RequestAborted, owned_provider_client, request_aborted
@@ -776,6 +778,8 @@ def _prepare_messages_for_responses_api(
     typed_messages = _transform_msgs_for_special_provider(messages_dicts, model_meta)
     messages_list = list(typed_messages)
     instructions, input_items = _messages_dicts_to_responses_input(messages_list)
+    if note := text_tool_format_note(tools, instructions):
+        instructions = clamp_responses_instructions(f"{instructions}\n\n{note}")
     responses_tools = (
         [_tool_spec_to_responses_tool(tool) for tool in tools] if tools else None
     )
@@ -4287,6 +4291,15 @@ def _prepare_messages_for_api(
         if model_meta.provider == "gemini"
         else None
     )
+
+    # The Responses route sends this note too. Only measured on GPT-5 and later.
+    if _GPT5_PLUS_RE.match(model_meta.model.rpartition("/")[2]):
+        leading = list(takewhile(lambda m: m.role == "system", messages))
+        prompt = "\n\n".join(m.content for m in leading)
+        if note := text_tool_format_note(tools, prompt):
+            # Last, next to the request: in the first message it helped less (9 of 20
+            # evals passed, against 29 of 40).
+            messages = [*leading, Message("system", note), *messages[len(leading) :]]
 
     # o1 models need _prep_o1 applied to ALL messages (including first), but no merging
     if any(
