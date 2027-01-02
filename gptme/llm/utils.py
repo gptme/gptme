@@ -225,7 +225,7 @@ def _shrink_image(
         if out.mode.startswith("I"):
             # 16-bit greyscale (scans): convert() would clip it to plain white.
             out = out.point(lambda value: value * (1 / 256)).convert("L")
-        transparent = "A" in out.getbands() or "transparency" in out.info
+        transparent = out.has_transparency_data
         # Before scaling: Pillow scales palette images coarsely.
         out = out.convert("RGBA" if transparent else "RGB")
 
