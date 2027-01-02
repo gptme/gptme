@@ -2016,28 +2016,41 @@ def test_hashline_mixed_endings(
     assert lookup_snapshot(key, new_tag) == (True, read_text_lf(path))
 
 
-@pytest.mark.parametrize(
-    "mode", ["stale", "edit", "concurrent", "literal-cr", "uniform-cr"]
-)
-def test_hashline_ambiguous_endings(
+@pytest.mark.parametrize("original", [b"a\nb\r\r\nc\n", b"a\r\nb\r\r\nc\r\n"])
+def test_hashline_rejects_ambiguous_content_cr(
+    tmp_path: Path, monkeypatch, original: bytes
+):
+    from unittest.mock import Mock
+
+    path = tmp_path / "file.txt"
+    path.write_bytes(original)
+    key = str(path.resolve())
+    tag = store_snapshot(key, read_text_lf(path))
+    confirm = Mock()
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    block = f"[{key}#{tag}]\nPUT 1.=3:\n+A\n+new\n+b\n+C\n"
+    msgs = _msgs(execute_hashline_edit(block, [str(path)], None))
+    assert "ambiguous content CR" in msgs[-1], msgs
+    confirm.assert_not_called()
+    assert get_stored_tag(key) == tag
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("mode", ["stale", "edit", "concurrent"])
+def test_hashline_mixed_ending_snapshot_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ):
     from gptme.hooks import ConfirmationResult
 
     path = tmp_path / "file.txt"
     original = b"a\nb\r\r\nc\n"
-    if mode == "uniform-cr":
-        original = b"a\r\nb\r\r\nc\r\n"
     path.write_bytes(original)
     list(execute_read(None, [str(path)], None))
     key = str(path.resolve())
     tag = get_stored_tag(key)
     assert tag is not None
-    ops = "PUT 1.=1:\n+A"
     if mode == "stale":
         path.write_bytes(b"changed\nb\r\r\nc\n")
-    if mode in ("literal-cr", "uniform-cr"):
-        ops = "PUT 1.=3:\n+A\n+new\n+b\n+C"
 
     def confirm(*, preview: str, default_confirm: bool) -> ConfirmationResult:
         assert mode in ("edit", "concurrent")
@@ -2048,9 +2061,9 @@ def test_hashline_ambiguous_endings(
         return ConfirmationResult.confirm()
 
     monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
-    block = f"[{key}#{tag}]\n{ops}\n"
+    block = f"[{key}#{tag}]\nPUT 1.=1:\n+A\n"
     msgs = _msgs(execute_hashline_edit(block, [str(path)], None))
-    assert "changed" in msgs[-1] or "ambiguous" in msgs[-1], msgs
+    assert ("ambiguous" if mode == "edit" else "changed") in msgs[-1], msgs
     assert get_stored_tag(key) == tag
     expected = {"stale": b"changed\nb\r\r\nc\n", "concurrent": b"a\r\nb\r\r\nc\n"}
     assert path.read_bytes() == expected.get(mode, original)

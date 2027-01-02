@@ -703,6 +703,10 @@ def test_cut_off_morph_response_is_not_applied(tmp_path: Path):
     [
         (b"start\nx\nx\r\nend\n", "START\nx\nEND\n", None),
         (b"a\r\nb\nc\r\nd", "A\nb\nc\nD", b"A\r\nb\nc\r\nD"),
+        (b"a\r\n\nc\r\n", "a\nb\nc\n", b"a\r\nb\nc\r\n"),
+        (b"a\r\nb\nc\r\n", "a\n\nc\n", b"a\r\n\nc\r\n"),
+        (b"a\r\n\nc", "a\nb\nc", b"a\r\nb\nc"),
+        (b"a\r\n\nb\r\n\n", "a\nb\n\n\n", None),
         (b'id,name\r\n1,"a\nb"\r\n2,c\n', 'id,name\n1,"ab"\n2,c\n', None),
         (b"id,name\r\n1,a\n2,c\r\n", 'id,name\n1,"a\nb"\n2,c\n', None),
         (b"a\nb\r\r\nc\n", "A\nnew\nb\r\nC\n", None),

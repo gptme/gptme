@@ -240,8 +240,8 @@ def _mixed_ending_output(raw: str, source: str, text: str) -> str | None:
     # A trailing empty split field is a terminator, not an extra line.
     if source.endswith("\n") != text.endswith("\n"):
         return None
-    before = source.split("\n")
-    after = text.split("\n")
+    before = source.removesuffix("\n").split("\n")
+    after = text.removesuffix("\n").split("\n")
     if len(before) != len(after) or "\r" in source or "\r" in text:
         return None
     old_lines, new_lines = set(before), set(after)
@@ -250,6 +250,8 @@ def _mixed_ending_output(raw: str, source: str, text: str) -> str | None:
             return None
 
     physical = raw.split("\n")
+    if text.endswith("\n"):
+        after.append("")
     for i in range(len(after) - 1):
         if physical[i].endswith("\r"):
             after[i] += "\r"
@@ -293,8 +295,6 @@ def execute_morph_impl(
             )
             return
 
-        output = text
-        newline = detect_newline(data)
         if 0 < data.count(b"\r\n") < data.count(b"\n"):
             preserved = _mixed_ending_output(raw, current_content, text)
             if preserved is None:
@@ -306,6 +306,9 @@ def execute_morph_impl(
                 return
             output = preserved
             newline = ""
+        else:
+            output = text
+            newline = detect_newline(data)
 
         # Generate diff for feedback
         diff_lines = list(
