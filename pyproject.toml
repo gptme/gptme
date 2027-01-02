@@ -1,6 +1,6 @@
 [project]
 name = "gptme"
-version = "0.41.2"
+version = "0.41.3"
 description = "Powerful AI agent for coding and general tasks. Terminal-first with shell, code execution, file editing, web browsing, vision, computer use. Unconstrained."
 authors = [
     { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
@@ -58,7 +58,7 @@ dependencies = [
     # evals
 
     # datascience essentials
-    "pillow",  # non-optional, needed for image scaling in vision
+    "pillow>=10.1",  # non-optional, needed for image scaling in vision
 
     # server (also imported at module scope by the Anthropic provider)
     "pydantic>=2.13.4,<3",
@@ -110,7 +110,7 @@ telemetry = [
     "opentelemetry-instrumentation-threading>=0.66b1,<0.67",
 ]
 dspy = [
-    "dspy>=3.2.1,<4; python_full_version <= '3.13.0'",
+    "dspy>=3.2.1,<4; python_version < '3.15'",
     "sentence-transformers>=5.6.1,<6; python_version < '3.15'",
 ]
 swebench = [  # narrow install for the SWE-bench public benchmark lane
@@ -118,7 +118,7 @@ swebench = [  # narrow install for the SWE-bench public benchmark lane
     "swebench>=1.0",  # for SWE-bench eval harness
 ]
 eval = [
-    "dspy>=3.2.1,<4; python_full_version <= '3.13.0'",
+    "dspy>=3.2.1,<4; python_version < '3.15'",
     "sentence-transformers>=5.6.1,<6; python_version < '3.15'",
     "datasets>=5.0.0",
     "swebench>=1.0",
@@ -140,7 +140,7 @@ all = [
     "numpy",
     "sounddevice",
     "scipy",
-    "dspy>=3.2.1,<4; python_full_version <= '3.13.0'",
+    "dspy>=3.2.1,<4; python_version < '3.15'",
     "sentence-transformers>=5.6.1,<6; python_version < '3.15'",
     "opentelemetry-api>=1.45.1,<2",
     "opentelemetry-sdk>=1.45.1,<2",

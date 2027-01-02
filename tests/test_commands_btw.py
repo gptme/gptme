@@ -83,7 +83,7 @@ def test_btw_sends_prior_conversation_plus_question(manager: LogManager):
     assert "which file are we editing?" in sent[-1].content
     assert not any(m.content.startswith("/btw") for m in sent)
     # No tool schemas are offered for the side call.
-    assert mock_reply.call_args.kwargs.get("tools") is None
+    assert mock_reply.call_args.kwargs.get("tools") == []
 
 
 def test_btw_never_executes_tools(manager: LogManager):
@@ -153,7 +153,7 @@ def test_btw_streams_through_real_reply_without_saving(
         assert _run_btw(manager, "/btw what pattern are we using?")
 
     assert len(calls) == 1
-    assert calls[0]["tools"] is None
+    assert calls[0]["tools"] == []
     assert "what pattern are we using?" in calls[0]["messages"][-1].content
     assert "state machine" in capsys.readouterr().out
     mock_execute.assert_not_called()

@@ -625,6 +625,82 @@ class TestExecuteCmd:
         rename.assert_called_once_with(mock_manager, "my long day")
 
 
+@pytest.mark.parametrize(
+    ("provider", "context", "room"),
+    [("openai", 128_000, 128_000), ("openai", 2_000, 2_000)]
+    # OpenRouter is asked for an answer of up to 16,000 tokens.
+    + [("openrouter", 20_000, 4_000)],
+)
+def test_summarize_reads_the_whole_conversation(
+    tmp_path, capsys, monkeypatch, provider, context, room
+):
+    """It read the first and last 400 words, and said nothing about the rest."""
+    from gptme.llm.models import ModelMeta
+    from gptme.util.tokens import len_tokens
+
+    monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+    turns = [
+        Message(role, f"{role}{i} " + "a few more words " * 20)
+        for i in range(60)
+        for role in ("user", "assistant")
+    ]
+    command = Message("user", "/summarize")
+    manager = LogManager([*turns, command], logdir=tmp_path, lock=False)
+    model = ModelMeta(provider, "gpt-4o-mini", context=context)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._chat_complete", return_value=("- done", None)) as complete,
+    ):
+        execute_cmd(command, manager)
+    asked = complete.call_args.args[0][-1].content
+    assert "user0 " in asked
+    assert "assistant59 " in asked
+    whole = context == 128_000
+    assert all(f"user{i} " in asked for i in range(60)) == whole
+    assert len_tokens(asked, model.model) < room
+    assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
+
+
+def test_summarize_asks_for_a_shorter_answer_when_the_default_leaves_no_room(
+    tmp_path, monkeypatch
+):
+    """A 16,384 token OpenRouter model is asked for 16,000 tokens of answer by default."""
+    from gptme.llm.models import ModelMeta
+    from gptme.util.tokens import len_tokens
+
+    monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+    turns = [
+        Message("user", f"user{i} " + "a few more words " * 20) for i in range(300)
+    ]
+    command = Message("user", "/summarize")
+    manager = LogManager([*turns, command], logdir=tmp_path, lock=False)
+    model = ModelMeta("openrouter", "vendor/model", context=16_384)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._openrouter_default_max_tokens", return_value=16_000),
+        patch("gptme.llm._chat_complete", return_value=("- done", None)) as complete,
+    ):
+        execute_cmd(command, manager)
+    asked = complete.call_args.args[0]
+    answer = complete.call_args.kwargs["max_tokens"]
+    assert len_tokens(asked, model.model) + answer < model.context
+
+
+@pytest.mark.parametrize("context", [0, 30, 100, 400])
+def test_summarize_ends_for_a_tiny_context(context):
+    """Shortening stopped making progress once the marker was most of the text."""
+    from gptme.llm import _summarize_whole
+    from gptme.llm.models import ModelMeta
+
+    model = ModelMeta("openai", "gpt-4o-mini", context=context)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._summarize_str", side_effect=lambda s, max_tokens=None: s),
+    ):
+        for text in ("🙂" * 200, "日本語" * 100, "word " * 200):
+            assert "[...]" in _summarize_whole(text)
+
+
 # ── Built-in Commands Smoke Tests ──
 
 

@@ -4,7 +4,7 @@ Authentication command for gptme providers.
 Usage:
     gptme-auth login               # Login to gptme cloud (RFC 8628 Device Flow)
     gptme-auth login --url URL     # Login to a custom gptme instance
-    gptme-auth logout              # Remove stored gptme credentials
+    gptme-auth logout              # End the sign-in and remove it from this computer
     gptme-auth status              # Show current login status
     gptme-auth openai-subscription # Authenticate for OpenAI subscription
     gptme-auth grok-subscription   # Authenticate for SuperGrok subscription
@@ -19,6 +19,8 @@ import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
 import click
@@ -64,10 +66,11 @@ def _should_open_browser(no_browser: bool) -> bool:
     return not no_browser and not _is_headless()
 
 
-def _print_callback_hint(port: int) -> None:
+def _print_callback_hint(port: int, callback_url: str | None = None) -> None:
     """Explain how a browser on another machine can reach the local callback."""
+    address = callback_url or f"http://localhost:{port}"
     console.print(
-        f"  Sign-in finishes by redirecting to http://localhost:{port}, which must reach"
+        f"  Sign-in finishes by redirecting to {address}, which must reach"
         " this machine.\n"
         "  From another computer, forward the port before opening the URL:\n"
         f"    [cyan]ssh -L {port}:localhost:{port} <this host>[/cyan]\n"
@@ -357,6 +360,7 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         "access_token": access_token,
         "expires_at": time.time() + token_data.get("expires_in", 86400),
         "server_url": base_url,
+        "auth_url": auth_base,  # where `logout` ends it
         "sub": sub,
     }
     # Only store base_url for the default Supabase service.
@@ -372,6 +376,96 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     console.print("\n  You can now use: [cyan]gptme -m gptme[/cyan]")
 
 
+def _revoke_stored_token(token_path: Path, service_url: str) -> str | None:
+    """End a stored sign-in on the server that issued it.
+
+    Returns None when a copy of the token is of no use any more, else a sentence
+    for the user that says why it may still be.
+    """
+    import requests  # lazy, like in login
+
+    from ..llm.llm_gptme import (
+        _LEGACY_SERVICE_URLS,
+        DEFAULT_DEVICE_AUTH_URL,
+    )
+
+    try:
+        data = json.loads(token_path.read_bytes())
+        token = data["access_token"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return None  # not a sign-in gptme could have used
+    if not isinstance(token, str) or not token:
+        return None
+
+    until = ""
+    expires_at = data.get("expires_at")
+    if isinstance(expires_at, int | float) and expires_at:
+        try:
+            expiry = datetime.fromtimestamp(expires_at, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            pass
+        else:
+            if expiry <= datetime.now(tz=timezone.utc):
+                return None
+            until = f" until {expiry:%Y-%m-%d %H:%M} UTC"
+
+    managed = is_supabase_service_url(service_url) or (
+        service_url in _LEGACY_SERVICE_URLS
+    )
+    auth_url = data.get("auth_url")
+    if not isinstance(auth_url, str) or not auth_url:
+        # Saved before `login` noted it. Only gptme.ai's own is known: another
+        # service's token must not be sent there.
+        auth_url = DEFAULT_DEVICE_AUTH_URL if managed else None
+
+    if auth_url is None:
+        reason = "gptme doesn't know where to end it on the server"
+    else:
+        try:
+            resp = requests.post(
+                f"{auth_url.rstrip('/')}/revoke",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                allow_redirects=False,
+            )
+        except (requests.exceptions.RequestException, UnicodeError) as e:
+            logger.debug("Could not revoke the token: %s", type(e).__name__)
+            reason = "The server could not be reached"
+        else:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            if (
+                resp.status_code == 200
+                and isinstance(body, dict)
+                and body.get("revoked") is True
+            ):
+                return None
+            reason = f"The server did not end it (HTTP {resp.status_code})"
+
+    warning = f"{reason}, so a copy of it may still work{until}."
+    if managed:
+        warning += " You can revoke it at https://gptme.ai/account/settings"
+    return warning
+
+
+def _sign_out(token_path: Path, service_url: str) -> None:
+    """End the sign-in on the server and remove it from this computer."""
+    try:
+        warning = _revoke_stored_token(token_path, service_url)
+    finally:
+        # Also after Ctrl+C while the server is slow.
+        token_path.unlink(missing_ok=True)
+    if warning is None:
+        console.print(f"[green]✓ Logged out from {escape(service_url)}[/green]")
+        return
+    console.print(
+        f"[green]✓ Removed the sign-in to {escape(service_url)} from this computer[/green]"
+    )
+    console.print(f"[yellow]  {escape(warning)}[/yellow]")
+
+
 @main.command("logout")
 @click.option(
     "--url",
@@ -380,7 +474,11 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
     help="gptme service URL to log out from.",
 )
 def auth_logout(url: str):
-    """Remove stored credentials for gptme cloud."""
+    """Log out of gptme cloud.
+
+    Ends the sign-in on the server and removes it from this computer. If the
+    server can't be reached, it is still removed here, and you are told so.
+    """
     from ..llm.llm_gptme import (
         _LEGACY_SERVICE_URLS,
         DEFAULT_SERVICE_URL,
@@ -390,18 +488,14 @@ def auth_logout(url: str):
     base_url = url.rstrip("/")
     token_path = _get_token_path(base_url)
     if token_path.exists():
-        token_path.unlink()
-        console.print(f"[green]✓ Logged out from {escape(base_url)}[/green]")
+        _sign_out(token_path, base_url)
     elif base_url == DEFAULT_SERVICE_URL:
         # Migration fallback: check legacy service URL paths so users authenticated
         # before the Supabase migration can actually log out.
         for legacy_url in _LEGACY_SERVICE_URLS:
             legacy_path = _get_token_path(legacy_url)
             if legacy_path.exists():
-                legacy_path.unlink()
-                console.print(
-                    f"[green]✓ Logged out (removed legacy token from {escape(legacy_url)})[/green]"
-                )
+                _sign_out(legacy_path, legacy_url)
                 return
         console.print(f"[yellow]No credentials stored for {escape(base_url)}[/yellow]")
     else:
@@ -444,8 +538,6 @@ def auth_status(url: str):
     sub = token_data.get("sub", "unknown")
     expires_at = token_data.get("expires_at")
     if expires_at:
-        from datetime import datetime, timezone
-
         dt = datetime.fromtimestamp(expires_at, tz=timezone.utc)
         expiry = f" (expires {dt.strftime('%Y-%m-%d %H:%M UTC')})"
     else:
@@ -617,6 +709,7 @@ def auth_grok_subscription(no_browser: bool):
         _load_grok_cli_tokens,
         _save_tokens,
         callback_handler,
+        oauth_callback_url,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -658,7 +751,7 @@ def auth_grok_subscription(no_browser: bool):
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
 
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
@@ -700,7 +793,7 @@ def auth_grok_subscription(no_browser: bool):
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        _print_callback_hint(OAUTH_CALLBACK_PORT)
+        _print_callback_hint(OAUTH_CALLBACK_PORT, callback_url)
         console.print("   Open this URL to authenticate:")
         console.print(f"   {auth_url}", markup=False, highlight=False, soft_wrap=True)
     console.print(f"   Waiting for callback on port {OAUTH_CALLBACK_PORT}...")

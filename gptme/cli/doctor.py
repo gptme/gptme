@@ -803,11 +803,13 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                 )
             )
         else:
+            note_missing = extra.missing_note
+            status = f"Missing {note_missing}" if note_missing else "Not installed"
             results.append(
                 CheckResult(
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
-                    message=f"Not installed - {extra.description}",
+                    message=f"{status} - {extra.description}",
                     fix_hint=get_extras_install_command(extra.name) + note,
                 )
             )

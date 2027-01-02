@@ -17,7 +17,12 @@ from .commands import init_commands
 from .config import ChatConfig, Config, get_config, resolve_model_source
 from .hooks import init_hooks
 from .lessons.skill_commands import register_skill_commands
-from .llm import guess_provider_from_config, init_llm, is_custom_provider
+from .llm import (
+    guess_provider_from_config,
+    init_llm,
+    is_custom_provider,
+    is_plugin_provider,
+)
 from .llm.llm_gptme import GptmeAuthError
 from .llm.models import (
     MODEL_ALIASES,
@@ -270,8 +275,8 @@ def init_model(
         # Check if it's a built-in provider or custom provider
         if provider_part in PROVIDERS:
             provider, model_name = cast(tuple[Provider, str], model.split("/", 1))
-        elif is_custom_provider(provider_part):
-            # Custom provider - use full model string, provider is extracted
+        elif is_custom_provider(provider_part) or is_plugin_provider(provider_part):
+            # Custom or plugin provider - use full model string, provider is extracted
             provider = CustomProvider(provider_part)
             model_name = "/".join(model.split("/")[1:])  # Rest after provider
         else:
@@ -350,20 +355,7 @@ def init_model(
     else:
         resolved_model = model_full
 
-    # Apply GPTME_CONTEXT_LENGTH override (useful for local models with non-standard context)
-    context_length_str = os.environ.get("GPTME_CONTEXT_LENGTH")
-    if context_length_str:
-        try:
-            context_length = int(context_length_str)
-        except ValueError:
-            context_length = 0
-        if context_length <= 0:
-            logger.warning(
-                f"Invalid GPTME_CONTEXT_LENGTH value: {context_length_str!r}, ignoring"
-            )
-        else:
-            model_meta = replace(model_meta, context=context_length)
-            logger.info(f"Context length overridden to {context_length} tokens")
+    model_meta = with_context_length(model_meta)
 
     # Record model selection provenance trace (Phase 0).
     _record_selection_trace(
@@ -373,6 +365,22 @@ def init_model(
     set_default_model(model_meta)
     if detected:
         _save_detected_model(config, model_full)
+
+
+def with_context_length(model: ModelMeta) -> ModelMeta:
+    """Apply GPTME_CONTEXT_LENGTH, for local models with a non-standard window."""
+    value = os.environ.get("GPTME_CONTEXT_LENGTH")
+    if not value:
+        return model
+    try:
+        context_length = int(value)
+    except ValueError:
+        context_length = 0
+    if context_length <= 0:
+        logger.warning(f"Invalid GPTME_CONTEXT_LENGTH value: {value!r}, ignoring")
+        return model
+    logger.info(f"Context length overridden to {context_length} tokens")
+    return replace(model, context=context_length)
 
 
 def _save_detected_model(config: Config, model: str) -> None:

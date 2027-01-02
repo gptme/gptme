@@ -15,18 +15,19 @@ import tempfile
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import click
 from click.core import ParameterSource
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import create_logs_dir, get_logs_dir
+from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
-from .conversation_picker import pick_log
+from .conversation_picker import pick_log as pick_log  # used by gptme-tui
+from .conversation_picker import pick_log_or_question
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
@@ -40,6 +41,14 @@ from .fatal_error import (
 )
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
+)
+from .logdir import (
+    _cleanup_aborted_new_logdir,
+    _format_resume_hint,
+    _has_conversation_turn,
+    _should_print_resume_hint,
+    get_logdir,
+    get_logdir_resume,
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
@@ -874,7 +883,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
         metavar="TOOL",
         tool_allowlist_semantics=True,
     ),
-    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
+    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). If TOOL_ALLOWLIST is set, both start from it instead; on a resume, from the tools chosen for the conversation. Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )
 @click.option(
     "--agent-profile",
@@ -1048,12 +1057,21 @@ def main(
             if util_exec := _same_env_executable("gptme-util"):
                 env = {**os.environ, "GPTME_PARENT_PROG": "gptme"}
                 returncode = subprocess.call([util_exec, *prompts], env=env)
-                if len(prompts) == 1 and piped_text_left():
+                # `cat err.log | gptme explain` ran the command and lost the log.
+                # Fail, so a script doesn't take the command's output for an
+                # answer. Only warn where a parent that shares stdin may own
+                # the text: a shell loop, or a program that reads it next.
+                left = piped_text_left() if len(prompts) == 1 else False
+                if left is not False:
+                    lost = left and returncode == 0
                     print(
-                        f"Note: '{prompts[0]}' is a gptme command, and it did not read "
-                        f"the piped text. To send it as a prompt: gptme -- {prompts[0]}",
+                        f"{'Error' if lost else 'Note'}: '{prompts[0]}' is a gptme "
+                        "command, and it did not read the piped text. "
+                        f"To send it as a prompt: gptme -- {prompts[0]}",
                         file=sys.stderr,
                     )
+                    if lost:
+                        returncode = 2
                 sys.exit(returncode)
             else:
                 print(
@@ -1136,6 +1154,7 @@ def main(
     # Apply agent profile if specified. profile_tool_spec: how the tools came
     # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
     selected_profile, profile_tool_spec = None, None
+    tools_from_profile = False
     if agent_profile:
         from ..profiles import get_profile
 
@@ -1157,13 +1176,13 @@ def main(
         ):
             # An empty list allows no tools, it does not mean "use the defaults"
             tool_allowlist = tuple(selected_profile.tools) or ("none",)
+            tools_from_profile = True
             profile_tool_spec = ""
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
 
     tool_allowlist_str: str | None
-    tools_from_profile = False
     if (
         ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
         and not selected_profile
@@ -1453,6 +1472,8 @@ def main(
                     logdir=stats_logdir,
                     model=model,
                     tool_allowlist=tool_allowlist_str,
+                    tools_for_this_run=tools_for_this_run,
+                    tools_from_profile=tools_from_profile,
                     profile_tool_spec=profile_tool_spec,
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
@@ -1546,7 +1567,9 @@ def main(
         and not was_piped
         and sys.stdin.isatty()
     ):
-        logdir = pick_log()
+        logdir, question = pick_log_or_question()
+        if question:
+            prompt_msgs = [Message("user", question)]
         # the menu lists only conversations that have a file, even an empty one
         logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
@@ -1634,6 +1657,7 @@ def main(
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
             tools_for_this_run=tools_for_this_run,
+            tools_from_profile=tools_from_profile,
             stop_on_answer=stop_on_answer,
         )
     except ValueError as e:
@@ -1883,101 +1907,3 @@ def main(
                 print_exit_stats()
             except Exception:
                 pass
-
-
-def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
-    from ..logmanager import conversation_name_error
-    from ..util.auto_naming import generate_conversation_id
-
-    logs_dir = get_logs_dir()
-    if logdir == "random":
-        logdir = logs_dir / generate_conversation_id(name="random", logs_dir=logs_dir)
-    elif isinstance(logdir, str):
-        error = conversation_name_error(logdir)
-        if error:
-            raise ValueError(error)
-        logdir = logs_dir / logdir
-
-    create_logs_dir(logdir)
-    return logdir
-
-
-def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Path:
-    from ..logmanager import get_user_conversations
-
-    if name != "random":
-        logdir = get_logs_dir() / name
-        if (logdir / "conversation.jsonl").exists():
-            return logdir
-        raise ValueError(f"No conversation named '{name}' to resume")
-
-    conversations = get_user_conversations(detail=False)
-    if workspace is not None:
-        workspace = workspace.resolve()
-        conversations = (
-            conv
-            for conv in conversations
-            if Path(conv.workspace).resolve() == workspace
-        )
-
-    for conv in conversations:
-        if _has_conversation_turn(Path(conv.path)):
-            return Path(conv.path).parent
-
-    if workspace is not None:
-        raise ValueError(
-            f"No previous conversations to resume for workspace '{workspace}'"
-        )
-    raise ValueError("No previous conversations to resume")
-
-
-def _has_conversation_turn(log_file: Path) -> bool:
-    """Keep startup-only logs out of automatic resume without deleting them."""
-    import json
-
-    try:
-        with log_file.open("rb") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
-                    return True
-    except OSError:
-        # A conversation may disappear or become unreadable during the scan.
-        pass
-    return False
-
-
-def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:
-    if output_format == "json":
-        return False
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        return log_file.stat().st_size > 0
-    except OSError:
-        return False
-
-
-def _format_resume_hint(name: str) -> str:
-    return f"gptme --name {shlex.quote(name)}"
-
-
-def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
-    """Remove logdirs created for a conversation that never actually started."""
-    if preexisting:
-        return
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        if log_file.exists() and log_file.stat().st_size > 0:
-            return
-    except OSError:
-        return
-
-    try:
-        shutil.rmtree(logdir)
-    except OSError:
-        pass

@@ -37,6 +37,7 @@ from ..hooks.confirm import ConfirmationResult, confirmation_waived
 from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..llm.credential_errors import describe_provider_failure, tag_provider
+from ..llm.dsml import new_dsml_call_lines, normalize_dsml_tool_calls
 from ..llm.recovery import (
     RetryNotice,
     describe_failed_attempt,
@@ -2817,6 +2818,17 @@ def step(
 
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
+
+            normalized = normalize_dsml_tool_calls(output, tool_format, model=model)
+            if normalized != output:
+                added = new_dsml_call_lines(output, normalized)
+                output = normalized
+                if added:
+                    sse_token_batch.append(f"\n{added}\n")
+                    _flush_sse_batch()
+                tooluses = list(
+                    ToolUse.iter_from_content(output, tool_format_override=tool_format)
+                )
 
             if not invented and (
                 cut := cut_invented_result(output, generation_msgs, tool_format)

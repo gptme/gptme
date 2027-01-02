@@ -1,6 +1,7 @@
 """Tests for external agent session search (Cursor, Codex)."""
 
 import json
+import os
 
 from click.testing import CliRunner
 
@@ -399,6 +400,35 @@ def test_search_external_chats_early_exit(tmp_path, capsys):
     assert session_count <= 3, (
         f"Expected ≤3 Cursor sessions in output, got {session_count}"
     )
+
+
+def test_search_external_chats_shows_newest_sessions(tmp_path, capsys):
+    """With more hits than max_results, the newest of both agents are shown."""
+    day = tmp_path / "codex" / "2026" / "03" / "27"
+    day.mkdir(parents=True)
+    for age, name in ((40, "codex-old"), (30, "codex-older-hit"), (10, "codex-new")):
+        f = day / f"rollout-{100 - age}-{name}.jsonl"
+        f.write_text(_codex_message("user", "CORS in codex"))
+        os.utime(f, (1_000_000 - age, 1_000_000 - age))
+    for age, name in ((50, "cursor-old"), (20, "cursor-new")):
+        f = tmp_path / "cursor" / name / "conversation.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(
+            json.dumps(
+                {"title": name, "messages": [{"role": "user", "content": "CORS"}]}
+            )
+        )
+        os.utime(f, (1_000_000 - age, 1_000_000 - age))
+
+    search_external_chats(
+        "CORS",
+        max_results=2,
+        cursor_dir=tmp_path / "cursor",
+        codex_dir=tmp_path / "codex",
+    )
+    out = capsys.readouterr().out
+    assert 0 < out.index("codex-new") < out.index("cursor-new")
+    assert "old" not in out
 
 
 # ---------------------------------------------------------------------------

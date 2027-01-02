@@ -70,7 +70,9 @@ from .openai_responses import (
     _ResponseFunctionCall,
     _stream_responses_events,
     _tool_spec_to_responses_tool,
+    clamp_responses_instructions,
     served_model_from,
+    text_tool_format_note,
 )
 from .provider_plugins import is_plugin_provider
 from .request_cancel import RequestAborted, owned_provider_client, request_aborted
@@ -98,11 +100,13 @@ from .subagent_deadline import (
     subagent_request_timeout,
 )
 from .utils import (
+    ThinkDelimiterSanitizer,
     apply_cache_control,
     encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
+    sanitize_think_delimiters,
 )
 
 if TYPE_CHECKING:
@@ -776,6 +780,8 @@ def _prepare_messages_for_responses_api(
     typed_messages = _transform_msgs_for_special_provider(messages_dicts, model_meta)
     messages_list = list(typed_messages)
     instructions, input_items = _messages_dicts_to_responses_input(messages_list)
+    if note := text_tool_format_note(tools, instructions):
+        instructions = clamp_responses_instructions(f"{instructions}\n\n{note}")
     responses_tools = (
         [_tool_spec_to_responses_tool(tool) for tool in tools] if tools else None
     )
@@ -1878,7 +1884,10 @@ def chat(
                 if reasoning_text := _extract_responses_reasoning(item):
                     logger.debug("Reasoning content: %s", reasoning_text)
                     output_chunks.append(
-                        (f"<think>\n{reasoning_text}\n</think>", False)
+                        (
+                            f"<think>\n{sanitize_think_delimiters(reasoning_text)}\n</think>",
+                            False,
+                        )
                     )
             elif item_type == "function_call":
                 call = _ResponseFunctionCall(
@@ -2059,7 +2068,9 @@ def chat(
         or getattr(choice.message, "reasoning", None)
     ):
         logger.debug("Reasoning content: %s", reasoning_content)
-        result.append(f"<think>\n{reasoning_content}\n</think>\n")
+        result.append(
+            f"<think>\n{sanitize_think_delimiters(reasoning_content)}\n</think>\n"
+        )
     if choice.message.content:
         result.append(choice.message.content)
     refusal = getattr(choice.message, "refusal", None)
@@ -2856,6 +2867,7 @@ def _stream_with_client(
     for _degen_attempt in range(3):
         _is_degen_retry = _degen_attempt > 0
         in_reasoning_block = False
+        reasoning_sanitizer = ThinkDelimiterSanitizer()
         stop_reason = None
         _degen_detected = False
         last_usage = None
@@ -3073,7 +3085,8 @@ def _stream_with_client(
                     if not in_reasoning_block:
                         yield from _emit("<think>\n")
                         in_reasoning_block = True
-                    yield from _emit(reasoning_content)
+                    if cleaned := reasoning_sanitizer.feed(reasoning_content):
+                        yield from _emit(cleaned)
 
                 # Some backends (e.g. vLLM-served DeepSeek behind OpenCode Go)
                 # send a transition delta carrying the reasoning tail together
@@ -3090,8 +3103,11 @@ def _stream_with_client(
                 if in_reasoning_block and (
                     delta.content or refusal or delta.tool_calls
                 ):
+                    if pending := reasoning_sanitizer.flush():
+                        yield from _emit(pending)
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
+                    reasoning_sanitizer = ThinkDelimiterSanitizer()
 
                 if delta.content:
                     if detector and detector.feed(delta.content):
@@ -3201,7 +3217,10 @@ def _stream_with_client(
             yield from _emit(completed_native)
 
         if in_reasoning_block:
+            if pending := reasoning_sanitizer.flush():
+                yield from _emit(pending)
             yield from _emit("\n</think>\n")
+            reasoning_sanitizer = ThinkDelimiterSanitizer()
 
         logger.debug(f"Stop reason: {stop_reason}")
 
@@ -4287,6 +4306,15 @@ def _prepare_messages_for_api(
         if model_meta.provider == "gemini"
         else None
     )
+
+    # The Responses route sends this note too. Only measured on GPT-5 and later.
+    if _GPT5_PLUS_RE.match(model_meta.model.rpartition("/")[2]):
+        leading = list(takewhile(lambda m: m.role == "system", messages))
+        prompt = "\n\n".join(m.content for m in leading)
+        if note := text_tool_format_note(tools, prompt):
+            # Last, next to the request: in the first message it helped less (9 of 20
+            # evals passed, against 29 of 40).
+            messages = [*leading, Message("system", note), *messages[len(leading) :]]
 
     # o1 models need _prep_o1 applied to ALL messages (including first), but no merging
     if any(

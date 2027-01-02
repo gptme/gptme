@@ -12,6 +12,7 @@ import pytest
 from gptme import llm
 from gptme.acp.agent import GptmeAgent, _import_acp
 from gptme.llm import recovery
+from gptme.logmanager import Log
 from gptme.message import Message, MessageMetadata
 from gptme.tools import init_tools
 
@@ -44,7 +45,8 @@ def test_acp_provider_failure_does_not_replay(
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = "openai/gpt-4o"
     log = MagicMock()
-    log.log = [Message("user", "hello")]
+    log.log = Log([Message("user", "hello")])
+    log.current_view = None
     log.workspace = None
     log.logdir = None
     agent._registry.create("s1", log=log)

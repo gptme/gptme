@@ -13,7 +13,8 @@ Rules
 -----
 
 The table says which commands a rule matches. Inside gptme a match only gives a
-warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
+warning, unless you set ``GPTME_GUARDRAILS=enforce``. The exception is
+``wide-search``, which refuses by default (see `Inside gptme`_).
 
 .. list-table::
    :header-rows: 1
@@ -64,6 +65,14 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
        Commands whose ``gh`` calls all only read are allowed in any syntax.
+   * - ``wide-search``
+     - Searches that read far more than they need to: ``find``, ``fd``, ``rg``,
+       ``grep -r``, ``du``, ``ls -R`` and ``tree`` over the whole disk or a home
+       folder, also over ``ssh`` and inside ``bash -c '...'``, and ``grep -r`` from the
+       top of a large git repository. Any folder further down is allowed, and so are
+       ``find``, ``fd``, ``rg`` and ``tree`` with a depth limit of 3 or less, and ``du``
+       under ``timeout 30`` or less (it reads everything whatever its depth). This is
+       about slow commands, not safety, so what the rule cannot read it allows.
 
 Inside gptme
 ------------
@@ -72,6 +81,12 @@ These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
+
+``wide-search`` is about slow commands, not dangerous ones, and works like the
+refusal of ``sleep N; check``. It refuses in ``shadow`` mode too, for the ``shell``,
+``watch`` and ``tmux`` tools, and tells the model how to search instead. A command
+you typed yourself (``/shell``) or approved in the web UI runs.
+``GPTME_GUARDRAILS=off`` turns it off, with the other rules.
 
 .. _reading-tool-calls:
 

@@ -315,11 +315,6 @@ def execute_memory(
     ) -> Path:
         return target_path
 
-    # Retain the destination in the transcript as well as confirmation metadata.
-    # Native calls buffer this message, so it cannot substitute for preview_header.
-    prompt = _save_prompt(name, root.scope, target_path)
-    yield Message("system", prompt)
-
     def _do_save(
         save_content: str, path: Path | None
     ) -> Generator[Message, None, None]:
@@ -340,7 +335,8 @@ def execute_memory(
         kwargs,
         execute_fn=_do_save,
         get_path_fn=_get_path,
-        preview_header=prompt,
+        # The question belongs to the confirmation; the result names the path again.
+        preview_header=_save_prompt(name, root.scope, target_path),
         preview_lang="markdown",
     )
 

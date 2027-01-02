@@ -49,6 +49,7 @@ from .base import (
 )
 
 if TYPE_CHECKING:
+    from ..lessons.matcher import MatchResult
     from ..logmanager import LogManager
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,7 @@ class LessonSessionStats:
     lesson_titles: dict[str, str] = field(default_factory=dict)  # path -> title
     turn_prompt: Message | None = None
     turn_lessons: set[str] = field(default_factory=set)
+    total_bytes: int = 0  # UTF-8 size of the lesson text included so far
 
 
 # Context-local storage for session statistics
@@ -230,6 +232,7 @@ def replace_lesson_index(index: LessonIndex) -> None:
     _lesson_index_gen_var.set(_lesson_index_generation)
 
 
+_LESSONS_HEADER = "# Relevant Lessons\n"
 _LESSON_PATH_RE = re.compile(r"^\*Path:\s+(.+)\*$")
 
 
@@ -254,6 +257,23 @@ def _get_included_lessons_from_log(log: list[Message]) -> set[str]:
                     included.add(m.group(1))
 
     return included
+
+
+def _included_lesson_bytes(log: list[Message]) -> int:
+    """UTF-8 size of the lesson messages already in the conversation."""
+    return sum(
+        len(msg.content.encode("utf-8"))
+        for msg in log
+        if msg.role == "system" and msg.content.startswith(_LESSONS_HEADER)
+    )
+
+
+def _int_setting(name: str, default: int) -> int:
+    """Integer setting, with ``default`` for unset, empty and invalid values."""
+    try:
+        return int(get_config().get_env(name) or default)
+    except (ValueError, TypeError):
+        return default
 
 
 def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
@@ -363,6 +383,22 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     )
 
     return combined
+
+
+def _unanswered_user_prompt(log: list[Message]) -> str:
+    """What the user just wrote, or "" once the agent has started on it.
+
+    STEP_PRE repeats after every tool call. Matching one message again each time
+    would add the lessons the step limit left out, until the session limit.
+    """
+    from .complete import _is_harness_user_message
+
+    for msg in reversed(log):
+        if msg.role == "assistant":
+            return ""
+        if msg.role == "user" and not _is_harness_user_message(msg):
+            return _matchable_content(msg)
+    return ""
 
 
 def handle_lesson_command(ctx: CommandContext) -> Generator[Message, None, None]:
@@ -543,18 +579,18 @@ def _auto_include_lessons(
     use_hybrid = config.get_env_bool("GPTME_LESSONS_USE_HYBRID", False)
 
     # Session-wide limit (higher default, applies across entire session)
-    try:
-        max_lessons = int(config.get_env("GPTME_LESSONS_MAX_SESSION") or "20")
-    except (ValueError, TypeError):
-        max_lessons = 20
+    max_lessons = _int_setting("GPTME_LESSONS_MAX_SESSION", 20)
 
     # Optional per-turn limit. Unset keeps the old behavior, where a long first
     # prompt can match enough lessons to spend the whole session budget at once
     # and leave nothing for lessons matched later (e.g. by tool errors).
-    try:
-        max_per_turn = int(config.get_env("GPTME_LESSONS_MAX_PER_TURN") or "0")
-    except (ValueError, TypeError):
-        max_per_turn = 0
+    max_per_turn = _int_setting("GPTME_LESSONS_MAX_PER_TURN", 0)
+
+    # Optional size limits. Lesson count says little about context use: lessons
+    # range from a few hundred bytes to over 10 KB, and each one is sent again
+    # with every later request.
+    max_step_bytes = _int_setting("GPTME_LESSONS_MAX_STEP_BYTES", 0)
+    max_session_bytes = _int_setting("GPTME_LESSONS_MAX_SESSION_BYTES", 0)
 
     # Get session stats and check if we've hit the limit
     stats = _get_session_stats()
@@ -569,6 +605,7 @@ def _auto_include_lessons(
     if not stats.unique_lessons and included_lessons:
         stats.unique_lessons.update(included_lessons)
         stats.total_matched = len(included_lessons)
+        stats.total_bytes = _included_lesson_bytes(messages)
         logger.debug(
             f"Initialized session stats from log: {len(included_lessons)} lessons"
         )
@@ -577,6 +614,11 @@ def _auto_include_lessons(
         logger.debug(
             f"Session lesson limit reached ({len(stats.unique_lessons)}/{max_lessons})"
         )
+        return
+
+    # Stop before matching: the selector can cost a provider call.
+    if 0 < max_session_bytes <= stats.total_bytes + len(_LESSONS_HEADER):
+        logger.debug(f"Session lesson bytes used up ({stats.total_bytes} B)")
         return
 
     if max_per_turn > 0:
@@ -603,9 +645,14 @@ def _auto_include_lessons(
             logger.debug("Per-turn lesson limit reached")
             return
 
-    # Extract message content from recent user and assistant messages
-    message_content = _extract_message_content(messages)
-    tools = _extract_recent_tools(messages)
+    # By default the agent's own messages trigger lessons too, which also finds
+    # lessons for what it ran into, but most of those matches are incidental.
+    if config.get_env_bool("GPTME_LESSONS_MATCH_USER_ONLY", False):
+        message_content = _unanswered_user_prompt(messages)
+        tools = []
+    else:
+        message_content = _extract_message_content(messages)
+        tools = _extract_recent_tools(messages)
 
     if not message_content and not tools:
         logger.debug("No message content or tools to match, skipping lesson inclusion")
@@ -650,30 +697,26 @@ def _auto_include_lessons(
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
 
-    # Limit to remaining session budget
-    remaining_budget = max_lessons - len(stats.unique_lessons)
-    if len(new_matches) > remaining_budget:
-        logger.debug(
-            f"Limiting lessons from {len(new_matches)} to {remaining_budget} "
-            f"(session: {len(stats.unique_lessons)}/{max_lessons})"
-        )
-        new_matches = new_matches[:remaining_budget]
+    # Take matches in rank order until a count limit is reached. A lesson that
+    # does not fit the remaining bytes is skipped whole, never cut, so a smaller
+    # one further down can still be included.
+    max_new = max_lessons - len(stats.unique_lessons)
+    if max_per_turn > 0:
+        max_new = min(max_new, remaining_turn_budget)
+    byte_limits = []
+    if max_step_bytes > 0:
+        byte_limits.append(max_step_bytes)
+    if max_session_bytes > 0:
+        byte_limits.append(max_session_bytes - stats.total_bytes)
+    max_bytes = min(byte_limits, default=None)
 
-    if max_per_turn > 0 and len(new_matches) > remaining_turn_budget:
-        logger.debug(
-            f"Limiting lessons from {len(new_matches)} to {remaining_turn_budget} "
-            f"(per-turn limit)"
-        )
-        new_matches = new_matches[:remaining_turn_budget]
-
-    if not new_matches:
-        logger.debug("No new lessons to include")
-        return
-
-    # Format lessons as system message
-    content_parts = ["# Relevant Lessons\n"]
+    content_parts = [_LESSONS_HEADER]
+    content_bytes = len(_LESSONS_HEADER)
+    selected: list[MatchResult] = []
     rendered_items: list[dict[str, Any]] = []
     for match in new_matches:
+        if len(selected) >= max_new:
+            break
         lesson = match.lesson
         n_keywords = sum(not m.startswith("bm25:") for m in match.matched_by)
         reasons = [f"{n_keywords} keyword(s)"] if n_keywords else []
@@ -686,7 +729,13 @@ def _auto_include_lessons(
             f"\n*Matched by: {' + '.join(reasons) or '0 keyword(s)'}*\n"
             f"\n{lesson.body}\n"
         )
+        text_bytes = len(text.encode("utf-8"))
+        if max_bytes is not None and content_bytes + text_bytes > max_bytes:
+            logger.debug(f"Lesson over the byte limit: {lesson.path} ({text_bytes} B)")
+            continue
+        selected.append(match)
         content_parts.append(text)
+        content_bytes += text_bytes
         if evidence is not None:
             rendered_items.append(
                 {
@@ -696,6 +745,13 @@ def _auto_include_lessons(
                     "advisory": not is_protected_lesson(lesson, _is_holdout_lesson),
                 }
             )
+
+    if len(selected) < len(new_matches):
+        logger.debug(f"Limits kept {len(selected)} of {len(new_matches)} lessons")
+    new_matches = selected
+    if not new_matches:
+        logger.debug("No new lessons to include")
+        return
 
     lesson_msg = Message(
         role="system",
@@ -710,6 +766,7 @@ def _auto_include_lessons(
         stats.turn_lessons.add(path_str)
         stats.lesson_titles[path_str] = match.lesson.title
     stats.total_matched += len(new_matches)
+    stats.total_bytes += content_bytes
 
     titles = [str(match.lesson.title) for match in new_matches]
     titles_list = "\n".join(f"- {title}" for title in titles)

@@ -12,7 +12,11 @@ from typing_extensions import NotRequired
 
 from ..tools.base import _codeblock_char_ranges, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
-from .utils import extract_tool_uses_from_assistant_message, parameters2dict
+from .utils import (
+    ThinkDelimiterSanitizer,
+    extract_tool_uses_from_assistant_message,
+    parameters2dict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
@@ -26,6 +30,44 @@ logger = logging.getLogger(__name__)
 # Responses API rejects `instructions` longer than 1,048,576 characters.
 _RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576
 _RESPONSES_INSTRUCTIONS_TRUNCATION_MARKER = "\n\n[... middle of instructions truncated to fit the Responses API character cap ...]\n\n"
+
+
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# OpenAI's models are trained to treat that list as the whole truth about their
+# tools: with it empty they say "no tool is available", make up the output, or
+# announce a step and stop, though the prompt describes the tools. Measured with
+# gptme's five basic evals on gpt-6-luna; the wording matters, so measure a change.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned. Start your reply with the call itself: a reply "
+    "that only says what you will do ends your turn and nothing happens. The result "
+    "comes back in the next message, never within the same reply."
+)
+
+
+def text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded. A request
+    that must not call tools, but sends the conversation, passes ``tools=[]``.
+    """
+    if tools is not None:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
 
 
 def clamp_responses_instructions(
@@ -896,6 +938,7 @@ def _stream_responses_event_chunks(
     seen_reasoning_delta = False
     in_duplicate_thinking_block = False
     pending = ""
+    reasoning_sanitizer = ThinkDelimiterSanitizer()
     if calls is None:
         calls = _ResponseFunctionCalls()
 
@@ -925,12 +968,16 @@ def _stream_responses_event_chunks(
                     yield "<think>\n"
                     in_reasoning_block = True
                     seen_reasoning_delta = True
-                yield delta
+                if cleaned := reasoning_sanitizer.feed(delta):
+                    yield cleaned
 
         elif event_type == "response.output_text.delta":
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
 
             delta = _obj_get(event, "delta", "")
             if delta:
@@ -960,8 +1007,11 @@ def _stream_responses_event_chunks(
             # A refusal replaces the message text; render it like chat() does
             # instead of ending the turn with an empty reply.
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             delta = _obj_get(event, "delta", "")
             if delta:
                 # Flush text held back as a possible partial tag before the
@@ -976,8 +1026,11 @@ def _stream_responses_event_chunks(
 
         elif event_type in ("response.output_item.added", "response.output_item.done"):
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             if pending and not in_duplicate_thinking_block:
                 yield pending.replace("<thinking>", "<think>").replace(
                     "</thinking>", "</think>"
@@ -1056,6 +1109,8 @@ def _stream_responses_event_chunks(
         )
 
     if in_reasoning_block:
+        if held := reasoning_sanitizer.flush():
+            yield held
         yield "\n</think>\n"
     if pending and not in_duplicate_thinking_block:
         yield pending.replace("<thinking>", "<think>").replace(

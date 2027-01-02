@@ -7,15 +7,16 @@ and runtime environment. Used by both `--version` and `gptme-doctor`.
 
 import importlib
 import importlib.metadata
-import importlib.util
 import json
 import platform
 import re
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.request import url2pathname
+
+from packaging.requirements import InvalidRequirement, Requirement
 
 from .__version__ import __version__
 from .dirs import get_logs_dir
@@ -29,6 +30,13 @@ class ExtraInfo:
     installed: bool
     description: str
     packages: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def missing_note(self) -> str:
+        """The missing packages, or "" if that is simply the whole extra."""
+        partly = len(self.missing) < len(self.packages)
+        return ", ".join(self.missing) if partly else ""
 
 
 @dataclass
@@ -48,9 +56,13 @@ _EXTRA_DESCRIPTIONS = {
     "datascience": "Data science tools (numpy, pandas, matplotlib)",
     "dspy": "DSPy & embeddings for RAG/lessons",
     "telemetry": "OpenTelemetry instrumentation",
-    "acp": "Agent Communication Protocol support",
-    "computer": "Computer use (system tools)",
+    "acp": "Agent Client Protocol support",
     "sounds": "Tool sound notifications (sounddevice + scipy)",
+    "docs": "PDF and better HTML reading",
+    "kernel": "Python tool in a separate Jupyter kernel",
+    "sandbox": "Sandboxed code execution with Wasmtime",
+    "swebench": "SWE-bench evals",
+    "tui": "Terminal UI",
 }
 
 # Internal/build extras that aren't useful to show in --version
@@ -97,6 +109,25 @@ def _requirement_package_name(requirement: str) -> str | None:
     return match.group(1)
 
 
+def _add_package(extra: ExtraInfo, requirement: str) -> None:
+    """Add a requirement to an extra, if pip installs it on this Python and platform."""
+    name = _requirement_package_name(requirement)
+    if not name or name in extra.packages:
+        return
+    try:
+        marker = Requirement(requirement).marker
+    except InvalidRequirement:
+        marker = None
+    if marker is None or marker.evaluate({"extra": extra.name}):
+        extra.packages.append(name)
+
+
+def _new_extra(name: str) -> ExtraInfo:
+    """An extra without packages yet. get_installed_extras() sets `installed`."""
+    description = _EXTRA_DESCRIPTIONS.get(name, name.replace("_", " ").title())
+    return ExtraInfo(name=name, installed=False, description=description)
+
+
 def _parse_extras_from_pyproject(pyproject_path: Path) -> list[ExtraInfo]:
     """Parse extras from pyproject.toml as a fallback for editable installs.
 
@@ -117,23 +148,11 @@ def _parse_extras_from_pyproject(pyproject_path: Path) -> list[ExtraInfo]:
     for name, packages in sorted(extras_dict.items()):
         if name in _INTERNAL_EXTRAS:
             continue
-        normalized_packages = []
+        extra = _new_extra(name)
         for package in packages:
-            if not isinstance(package, str):
-                continue
-            package_name = _requirement_package_name(package)
-            if package_name and package_name not in normalized_packages:
-                normalized_packages.append(package_name)
-        result.append(
-            ExtraInfo(
-                name=name,
-                installed=False,
-                description=_EXTRA_DESCRIPTIONS.get(
-                    name, name.replace("_", " ").title()
-                ),
-                packages=normalized_packages,
-            )
-        )
+            if isinstance(package, str):
+                _add_package(extra, package)
+        result.append(extra)
     return result
 
 
@@ -175,7 +194,7 @@ def _parse_extras_from_metadata() -> list[ExtraInfo]:
 
     # Parse dependencies for each extra from Requires-Dist
     requires = dist.requires or []
-    extra_deps: dict[str, list[str]] = {e: [] for e in extras}
+    result = {name: _new_extra(name) for name in sorted(extras)}
 
     # Pattern to match extra markers like: extra == "name" or extra == 'name'
     extra_pattern = re.compile(r'extra\s*==\s*["\'](\w+)["\']')
@@ -184,35 +203,13 @@ def _parse_extras_from_metadata() -> list[ExtraInfo]:
         if "extra ==" not in req and "extra==" not in req:
             continue
 
-        # Examples: "flask (>=3.0,<4.0)", "textual<9,>=8; extra == 'tui'", "playwright"
-        pkg_name = _requirement_package_name(req)
-        if not pkg_name:
-            continue
-
         # Find all extras this requirement belongs to
         for match in extra_pattern.finditer(req):
             extra_name = match.group(1)
-            if extra_name in extra_deps:
-                # Keep original package name - _is_package_installed handles normalization
-                if pkg_name not in extra_deps[extra_name]:
-                    extra_deps[extra_name].append(pkg_name)
+            if extra_name in result:
+                _add_package(result[extra_name], req)
 
-    # Build ExtraInfo list
-    result = []
-    for extra in sorted(extras):
-        deps = extra_deps.get(extra, [])
-        result.append(
-            ExtraInfo(
-                name=extra,
-                installed=False,  # Will be set by get_installed_extras()
-                description=_EXTRA_DESCRIPTIONS.get(
-                    extra, extra.replace("_", " ").title()
-                ),
-                packages=deps,
-            )
-        )
-
-    return result
+    return list(result.values())
 
 
 def _get_extras() -> list[ExtraInfo]:
@@ -224,34 +221,15 @@ def _get_extras() -> list[ExtraInfo]:
 
 
 def _is_package_installed(name: str) -> bool:
-    """Check if a package is installed.
+    """Check if a package is installed, by its name on PyPI.
 
-    Handles namespace packages (e.g., opentelemetry-api -> opentelemetry)
-    by trying multiple import names.
+    Not by import name: that can be anything (agent-client-protocol is `acp`).
     """
-    # Names to try: original, with underscores, and base name for namespace packages
-    names_to_try = [name]
-
-    # Add underscore variant (only if it differs from the original name)
-    if "-" in name:
-        normalized = name.replace("-", "_")
-        if normalized not in names_to_try:
-            names_to_try.append(normalized)
-
-    # For namespace packages (e.g., "opentelemetry-api"), try bare namespace
-    if "-" in name:
-        base_name = name.split("-")[0]
-        if base_name not in names_to_try:
-            names_to_try.append(base_name)
-
-    for n in names_to_try:
-        try:
-            if importlib.util.find_spec(n) is not None:
-                return True
-        except (ModuleNotFoundError, ValueError):
-            continue
-
-    return False
+    try:
+        importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
 
 
 def get_install_info() -> InstallInfo:
@@ -299,46 +277,23 @@ def get_install_info() -> InstallInfo:
 
 
 def get_installed_extras() -> list[ExtraInfo]:
-    """Get list of extras with their installation status."""
+    """Get list of extras with their installation status.
+
+    An extra needs all its packages: one may be there for another reason, like
+    pydantic, which is in `server` but which gptme always has.
+    """
     result = []
     for extra in _get_extras():
-        # Check if any of the indicator packages are installed
-        # Handle extras with no Python deps (e.g., "computer" uses system tools)
-        installed = (
-            any(_is_package_installed(pkg) for pkg in extra.packages)
-            if extra.packages
-            else False
-        )
-        result.append(
-            ExtraInfo(
-                name=extra.name,
-                installed=installed,
-                description=extra.description,
-                packages=extra.packages,
-            )
-        )
+        if not extra.packages:
+            continue  # nothing to install, so always "not installed" (computer, minimal)
+        missing = [p for p in extra.packages if not _is_package_installed(p)]
+        result.append(replace(extra, installed=not missing, missing=missing))
     return result
 
 
 def get_complete_extras() -> list[str]:
-    """Names of the extras whose packages are all installed.
-
-    Stricter than `get_installed_extras`, where one package is enough: that one may
-    be there for another reason.
-    """
-
-    def is_installed(package: str) -> bool:
-        try:
-            importlib.metadata.distribution(package)
-        except importlib.metadata.PackageNotFoundError:
-            return False
-        return True
-
-    return [
-        extra.name
-        for extra in _get_extras()
-        if extra.packages and all(is_installed(p) for p in extra.packages)
-    ]
+    """Names of the installed extras."""
+    return [extra.name for extra in get_installed_extras() if extra.installed]
 
 
 def get_available_providers() -> list[str]:
@@ -466,6 +421,10 @@ def format_version_info(verbose: bool = False, output_json: bool = False) -> str
     tool_count = get_tool_count()
     ok, warnings, errors = get_quick_health()
 
+    def describe(extra: ExtraInfo) -> str:
+        note = extra.missing_note
+        return f"{extra.description}; missing: {note}" if note else extra.description
+
     installed_extras = [e.name for e in extras if e.installed]
     not_installed_extras = [e.name for e in extras if not e.installed]
 
@@ -520,7 +479,7 @@ def format_version_info(verbose: bool = False, output_json: bool = False) -> str
         lines.extend(f"  ✓ {extra}" for extra in sorted(installed_extras))
         if verbose:
             lines.extend(
-                f"  ✗ {e.name} ({e.description})"
+                f"  ✗ {e.name} ({describe(e)})"
                 for e in sorted(
                     [e for e in extras if not e.installed], key=lambda e: e.name
                 )

@@ -32,6 +32,21 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
+from .docx_numbers import (
+    _DOCX_LEVEL,
+    _DOCX_NUMBER,
+    _DOCX_SKIP,
+    _attr,
+    _docx_int,
+    _docx_live,
+    _docx_num_pr,
+    _docx_number_paragraphs,
+    _docx_on,
+    _docx_prop,
+    _local,
+    _one_line,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
@@ -173,7 +188,13 @@ class _ZipReader:
         data = self.raw(name)
         try:
             _refuse_doctype(data)
-            return ET.fromstring(data)
+            root = ET.fromstring(data)
+            # These annotations belong to this reader, never to the saved file.
+            # Clear on ingestion, including notes, headers and damaged-list fallbacks.
+            for element in root.iter():
+                for key in (_DOCX_NUMBER, _DOCX_LEVEL, _DOCX_NOTE_MARK):
+                    element.attrib.pop(key, None)
+            return root
         except (ET.ParseError, expat.ExpatError) as e:
             raise DocumentError(f"The document is damaged ({name}: {e}).") from None
 
@@ -201,17 +222,6 @@ def _refuse_doctype(data: bytes) -> None:
         parser.Parse(data, True)
     except _Root:
         pass
-
-
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
-
-
-def _attr(el: ET.Element, name: str) -> str | None:
-    for k, v in el.attrib.items():
-        if _local(k) == name:
-            return v
-    return None
 
 
 def _texts(el: ET.Element) -> str:
@@ -510,6 +520,8 @@ class DocxParagraph:
     runs: list[tuple[str, bool, bool]]  # text, bold, italic
     heading: int = 0  # 1-6
     is_list: bool = False
+    number: str = ""  # what Word counts and draws itself: "2.", "a)", "§ 4.1"
+    level: int = 0  # how deep in the list, from 0
 
     @property
     def text(self) -> str:
@@ -522,7 +534,8 @@ DocxTable = list[list[str]]
 def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
     """The paragraphs and tables of a Word file, in the order of the document.
 
-    Page headers come first, notes and page footers last.
+    Page headers come first, notes and page footers last. Comments, link targets
+    and struck-out text are not marked: this is the text for a converted file.
     """
 
     def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
@@ -544,7 +557,7 @@ def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
 def _docx(r: _ZipReader) -> DocumentText:
     out = _Out()
     paragraphs = tables = 0
-    for block, in_body in _docx_blocks(r):
+    for block, in_body in _docx_blocks(r, marks=True):
         if isinstance(block, list):
             tables += in_body
         elif block.text.strip():
@@ -568,16 +581,16 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
         out.add("")
     elif block.text.strip():
         prefix = "#" * block.heading + " " if block.heading else ""
-        if block.is_list and not prefix:
-            prefix = "- "
+        if block.number:
+            prefix += block.number + " "
+        elif block.is_list and not prefix:
+            prefix = "  " * block.level + "- "
         out.add(prefix + block.text + "\n")
 
 
 # Wrappers that Word puts around ordinary content: content controls (form fields,
 # table of contents, cover page), custom XML, and accepted insertions.
 _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
-# Properties, deleted text, and the second copy of a text box for old versions.
-_DOCX_SKIP = {"pPr", "rPr", "sdtPr", "del", "moveFrom", "Fallback"}
 # Where a reference to a note keeps the number that is shown for it.
 _DOCX_NOTE_MARK = "gptme-note-mark"
 
@@ -600,18 +613,23 @@ def _docx_main_part(r: _ZipReader) -> str:
     return "word/document.xml"
 
 
-def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, bool]]:
+def _docx_blocks(
+    r: _ZipReader, *, marks: bool = False
+) -> Iterator[tuple[DocxParagraph | DocxTable, bool]]:
     """Page headers, the body, foot- and endnotes, then page footers.
 
-    With each block, whether it belongs to the body.
+    With each block, whether it belongs to the body. ``marks`` adds the reviewers'
+    comments, the targets of links, and ``~~`` around struck-out text.
     """
     main = _docx_main_part(r)
     root = r.xml(main)
     body = next((c for c in root if _local(c.tag) == "body"), root)
     # Style ids are translated ("berschrift1"); the names in styles.xml are not.
     styles: dict[str, str] = {}
+    style_root = None
     if r.has("word/styles.xml"):
-        for style in r.xml("word/styles.xml"):
+        style_root = r.xml("word/styles.xml")
+        for style in style_root:
             name = next((e for e in style if _local(e.tag) == "name"), None)
             if name is not None:
                 styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
@@ -620,6 +638,21 @@ def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, boo
         *_docx_notes(r, body, rels, "footnote", ""),
         *_docx_notes(r, body, rels, "endnote", "e"),
     ]
+    numbering = next((t for kind, t in rels.values() if kind == "numbering"), None)
+    if numbering is not None:
+        try:
+            _docx_number_paragraphs(body, r.xml(numbering), style_root)
+        except DocumentError:
+            pass  # damaged: the text is still worth reading, as a list without numbers
+    if marks:
+        try:
+            notes += _docx_comments(r, body, rels)
+        except DocumentError:
+            note = ET.Element("comment")
+            notes.append(("[The comments of this document could not be read]", note))
+        _docx_mark_struck(body)
+        # After the strikes: the address is ours, not part of the crossed-out text.
+        _docx_mark_links(body, _docx_link_targets(r, main))
     headers, footers = _docx_headers_footers(r, body, rels, styles)
     yield from ((block, False) for block in headers)
     yield from ((block, True) for block in _docx_content(body, styles))
@@ -658,14 +691,6 @@ def _docx_rels(r: _ZipReader, part: str) -> dict[str, tuple[str, str]]:
     return rels
 
 
-def _docx_live(el: ET.Element) -> Iterator[ET.Element]:
-    """Everything below ``el`` that is shown: not deleted, not a second copy."""
-    for child in el:
-        if _local(child.tag) not in _DOCX_SKIP:
-            yield child
-            yield from _docx_live(child)
-
-
 def _docx_notes(
     r: _ZipReader,
     body: ET.Element,
@@ -689,11 +714,123 @@ def _docx_notes(
     return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
 
 
+def _docx_comments(
+    r: _ZipReader, body: ET.Element, rels: dict[str, tuple[str, str]]
+) -> list[tuple[str, ET.Element]]:
+    """What reviewers wrote in the margin, marked where the commented text ends."""
+    found = _docx_notes(r, body, rels, "comment", "c")
+    resolved: set[str | None] = set()
+    part = next((t for kind, t in rels.values() if kind == "commentsExtended"), None)
+    if found and part is not None:
+        try:
+            resolved = {
+                _attr(e, "paraId")
+                for e in r.xml(part)
+                if _attr(e, "done") in ("1", "true", "on")
+            }
+        except DocumentError:
+            pass  # Optional status metadata must not discard readable comments.
+    comments = []
+    for mark, comment in found:
+        author = _one_line(_attr(comment, "author") or "unknown")
+        label = f"{mark}: Comment by {author[:200]}"
+        # Word ties the state to the last paragraph of a comment.
+        ids = [_attr(p, "paraId") for p in comment if _local(p.tag) == "p"]
+        if ids and ids[-1] is not None and ids[-1] in resolved:
+            label += " (resolved)"
+        comments.append((label, comment))
+    return comments
+
+
+def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
+    """Relationship id -> address, for links that lead out of the document."""
+    folder, _, name = part.rpartition("/")
+    rels_part = f"{folder}/_rels/{name}.rels".lstrip("/")
+    if not r.has(rels_part):
+        return {}
+    return {
+        rel.get("Id", ""): _one_line(rel.get("Target", ""))
+        for rel in r.xml(rels_part)
+        if rel.get("TargetMode") == "External"
+        and rel.get("Type", "").endswith("/hyperlink")
+    }
+
+
+# Enough to see where a link leads. An endless one must not use up the room for
+# the addresses of the links after it.
+MAX_LINK_CHARS = 2000
+
+
+def _bare_address(text: str) -> str:
+    """An address without the parts that people leave out when they write it."""
+    return re.sub(r"^(mailto:|https?://)?(www\.)?", "", text).rstrip("/")
+
+
+def _docx_shows_address(shown: str, target: str) -> bool:
+    """Whether the link text has the whole address, not one that only contains it.
+
+    ``https://a.example.evil.test`` does not show that a link leads to ``a.example``.
+    """
+    words = (word.strip("()[]<>\"',;:.~") for word in shown.split())
+    return _bare_address(target) in map(_bare_address, (shown, *words))
+
+
+def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
+    """Write the address behind the text of each link that does not show it."""
+    room = MAX_CHARS  # one long address can be used by any number of links
+    for link in _docx_live(body):
+        if _local(link.tag) != "hyperlink":
+            continue
+        target = targets.get(_attr(link, "id") or "", "")
+        texts = [e for e in _docx_live(link) if _local(e.tag) == "t" and e.text]
+        shown = "".join(e.text or "" for e in texts).strip()
+        if not shown or not target or _docx_shows_address(shown, target):
+            continue
+        if len(target) > MAX_LINK_CHARS:
+            target = target[:MAX_LINK_CHARS] + "..."
+        room -= len(target)
+        if room < 0:  # the addresses alone already fill the output
+            return
+        texts[-1].text = f"{texts[-1].text} ({target})"
+
+
+# Marks between two runs that do not interrupt the text.
+_DOCX_POINTS = {"proofErr", "bookmarkStart", "bookmarkEnd"}
+_DOCX_POINTS |= {"commentRangeStart", "commentRangeEnd"}
+
+
+def _docx_mark_struck(body: ET.Element) -> None:
+    """Put ``~~`` around text that is crossed out but still in the document."""
+    for parent in [body, *_docx_live(body)]:
+        struck: list[ET.Element] = []
+        for child in [*parent, None]:
+            if child is not None and _local(child.tag) in _DOCX_POINTS:
+                continue
+            if (
+                child is not None
+                and _local(child.tag) == "r"
+                and (_docx_flag(child, "strike") or _docx_flag(child, "dstrike"))
+            ):
+                struck += [e for e in child if _local(e.tag) == "t" and e.text]
+                continue
+            # Spaces stay outside: "~~ 30 days~~" is not crossed out in Markdown.
+            words = [e for e in struck if (e.text or "").strip()]
+            if words:
+                first, last = words[0], words[-1]
+                text = first.text or ""
+                start = len(text) - len(text.lstrip())
+                first.text = f"{text[:start]}~~{text[start:]}"
+                text = last.text or ""
+                end = len(text.rstrip())
+                last.text = f"{text[:end]}~~{text[end:]}"
+            struck = []
+
+
 def _docx_note_blocks(
     mark: str, note: ET.Element, styles: dict[str, str]
 ) -> Iterator[DocxParagraph | DocxTable]:
     blocks = _docx_content(note, styles)
-    label = DocxParagraph([(f"{mark}: ", False, False)])
+    label = DocxParagraph([(f"{mark}: " if len(note) else mark, False, False)])
     first = next(blocks, None)
     if isinstance(first, DocxParagraph):
         # Word puts a space between the number and the text.
@@ -835,7 +972,7 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("\n")
         elif tag == "noBreakHyphen":
             parts.append("-")
-        elif tag in ("footnoteReference", "endnoteReference"):
+        elif tag in ("footnoteReference", "endnoteReference", "commentReference"):
             parts.append(child.get(_DOCX_NOTE_MARK, ""))
         elif tag == "fldChar":
             parts.append(_docx_form_field(child))
@@ -848,6 +985,8 @@ def _ooxml_text(el: ET.Element) -> str:
             )
         elif tag not in _DOCX_SKIP:
             text = _ooxml_text(child)
+            if text and (number := child.get(_DOCX_NUMBER)):
+                text = f"{number} {text}"
             # A paragraph of a text box starts on its own line.
             parts.append("\n" + text if tag == "p" and text else text)
     return "".join(parts)
@@ -877,20 +1016,6 @@ def _docx_runs(el: ET.Element) -> list[tuple[str, bool, bool]]:
 def _docx_flag(run: ET.Element, name: str) -> bool:
     prop = _docx_prop(run, "rPr", name)
     return prop is not None and _docx_on(prop)
-
-
-def _docx_on(switch: ET.Element) -> bool:
-    return _attr(switch, "val") not in ("0", "false", "off")
-
-
-def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
-    """The ``<w:name>`` inside ``el``'s own ``<w:parent>`` (tcPr, trPr), if any."""
-    for child in el:
-        if _local(child.tag) == parent:
-            for prop in child:
-                if _local(prop.tag) == name:
-                    return prop
-    return None
 
 
 def _docx_form_field(field: ET.Element) -> str:
@@ -931,15 +1056,6 @@ def _docx_clear_fields_with_text(root: ET.Element) -> None:
             for field in without_text:
                 field.clear()
             without_text.clear()
-
-
-def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
-    if el is None:
-        return 0
-    try:
-        return max(0, min(int(_attr(el, "val") or 1), cap))
-    except ValueError:
-        return 1
 
 
 def _ooxml_table_rows(tbl: ET.Element, nested: bool = False) -> list[list[str]]:
@@ -1011,7 +1127,20 @@ def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
         para.heading = min(max(int(m.group(1)), 1), 6)
     elif style == "title":
         para.heading = 1
-    para.is_list = "list" in style or _docx_prop(p, "pPr", "numPr") is not None
+    num_id, _ = _docx_num_pr(p)
+    para.number = p.get(_DOCX_NUMBER, "")
+    para.level = int(p.get(_DOCX_LEVEL, "0"))
+    # numId 0 takes the paragraph out of the list its style puts it in. A level
+    # that draws an empty number shows no marker in Word, so it gets no bullet.
+    para.is_list = (
+        num_id != "0"
+        and p.get(_DOCX_NUMBER) != ""
+        and (
+            "list" in style
+            or _DOCX_LEVEL in p.attrib
+            or _docx_prop(p, "pPr", "numPr") is not None
+        )
+    )
     return para
 
 

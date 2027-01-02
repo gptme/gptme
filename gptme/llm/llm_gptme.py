@@ -545,6 +545,7 @@ def device_flow_authenticate(
                 "access_token": access_token,
                 "expires_at": expires_at,
                 "server_url": service_base,
+                "auth_url": auth_base,  # where `gptme-auth logout` ends it
             }
             if is_supabase_service_url(service_base):
                 result["base_url"] = f"{service_base}/functions/v1/messages"

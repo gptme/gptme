@@ -1,5 +1,6 @@
 """Tests for gptme-agent doctor command."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from gptme.agent.doctor import (
     check_gptme_toml,
     check_lessons,
     check_python_env,
+    check_submodules,
     check_tools,
     run_doctor,
 )
@@ -210,9 +212,18 @@ class TestCheckDirectories:
     def test_fix_creates_dirs(self, workspace: Path):
         report = DoctorReport()
         check_directories(workspace, report, fix=True)
-        # Dirs should now exist
+        # Dirs should now exist, and not be reported as missing
         for d in ["tasks", "journal", "knowledge", "lessons"]:
             assert (workspace / d).is_dir()
+        assert report.errors == 0
+        assert sum("created it" in r.message for r in report.results) == 4
+
+    def test_missing_dirs_fix_blocked_by_a_file(self, workspace: Path):
+        (workspace / "tasks").write_text("not a directory")
+        report = DoctorReport()
+        check_directories(workspace, report, fix=True)
+        assert report.errors == 1
+        assert "could not be created" in report.results[0].message
 
     def test_optional_missing(self, workspace: Path):
         for d in ["tasks", "journal", "knowledge", "lessons"]:
@@ -497,3 +508,45 @@ class TestDoctorCLI:
         assert not any("could not be read" in r.message for r in report.results), [
             r.message for r in report.results
         ]
+
+    def test_every_line_names_its_check(self, full_workspace: Path):
+        """Messages like "configured" or "not installed" mean nothing alone."""
+        result = CliRunner().invoke(main, ["doctor", str(full_workspace)])
+        report = run_doctor(full_workspace)
+        assert report.results
+        for check in report.results:
+            assert f"{check.emoji} {check.name}: {check.message}" in result.output
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_submodule_fix_reports_what_happened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reachable: bool
+):
+    """--fix says the submodule was initialized, or why it could not be."""
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+
+    def git(cwd: Path, *args: str) -> None:
+        ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", *ident, *args], cwd=cwd, check=True, capture_output=True)
+
+    lib, origin, clone = (tmp_path / n for n in ("lib", "origin", "clone"))
+    for repo in (lib, origin):
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    git(origin, "submodule", "add", "-q", str(lib), "sub")
+    git(origin, "commit", "-q", "-m", "add submodule")
+    git(tmp_path, "clone", "-q", str(origin), str(clone))
+    if not reachable:
+        lib.rename(tmp_path / "gone")
+
+    report = DoctorReport()
+    check_submodules(clone, report, fix=True)
+
+    (result,) = report.results
+    if reachable:
+        assert (result.status, result.message) == ("pass", "initialized sub")
+        assert (clone / "sub" / ".git").exists()
+    else:
+        assert result.status == "warn"
+        assert "could not initialize" in result.message

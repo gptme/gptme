@@ -101,6 +101,7 @@ development.
 
 ## 📢 News
 
+- **2026-12-31** - [v0.41.3](https://github.com/gptme/gptme/releases/tag/v0.41.3): the web UI shows which lines change before gptme saves over a file, an "n" in the terminal makes gptme stop and wait for you, text files from Excel and banks in Windows-1252 or UTF-16 can be read, and gptme asks before a shell command reads more kinds of login files
 - **2026-12-29** - [v0.41.2](https://github.com/gptme/gptme/releases/tag/v0.41.2): pictures and scanned documents reach the model when you are signed in with ChatGPT, text piped into gptme is no longer cut off at a pause, and in `gptme-tui` the message you are writing no longer answers an open question
 - **2026-12-26** - [v0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1): typing ahead in `gptme-tui` no longer approves a command by accident, the `read` tool is on in new chats, the web UI counts the cost of a whole chat, and gptme stops choosing the OpenAI models that are switched off on 14 January
 - **2026-12-26** - [v0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0): Stop and Ctrl+C really end a running command, a restart or a lost connection no longer loses what you wrote, files that gptme changed can be taken back, and gptme reads PDF, Word, Excel and PowerPoint files

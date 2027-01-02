@@ -192,14 +192,30 @@ class TestViewImageModes:
                     actual = attached.getpixel(point)
                     assert isinstance(actual, tuple)
                     assert all(abs(a - b) <= 3 for a, b in zip(actual, expected))
-            elif transparency is not None:
-                assert attached.info["transparency"] == transparency
+            else:
+                assert attached.has_transparency_data == (transparency is not None)
 
         assert source.read_bytes() == original
         assert vision._temp_files == ([output] if large else [])
         assert set(tmp_path.iterdir()) == {source, output}
         vision._cleanup_temp_files()
         assert set(tmp_path.iterdir()) == {source}
+
+    def test_palette_alpha_survives_normalizing(self, tmp_path: Path) -> None:
+        """A misnamed palette PNG is re-encoded and must stay see-through."""
+        img = Image.new("P", (20, 10))
+        img.putpalette([255, 0, 0, 0, 0, 255] + [0] * 762)
+        img.paste(1, (10, 0, 20, 10))
+        source = tmp_path / "palette.bmp"
+        img.save(source, format="PNG", transparency=bytes([0, 128]))
+
+        output = view_image(source).files[0]
+
+        assert isinstance(output, Path)
+        with Image.open(output) as attached:
+            assert attached.mode == "RGBA"
+            assert attached.getpixel((2, 5)) == (255, 0, 0, 0)
+            assert attached.getpixel((15, 5)) == (0, 0, 255, 128)
 
     @pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "1", "LA"])
     def test_large_ordinary_modes(self, tmp_path: Path, mode: str) -> None:
