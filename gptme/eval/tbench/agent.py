@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 
 from ...llm import PROVIDER_API_KEYS
-from . import DEFAULT_MODEL
+from . import DEFAULT_MODEL, INSTALL_COMMANDS
 
 try:
     from terminal_bench.agents.installed_agents.abstract_installed_agent import (
@@ -24,7 +24,7 @@ try:
 except ImportError as e:
     raise ImportError(
         "terminal-bench is required for tbench evaluation. "
-        "Install it with: pip install 'gptme[eval]'"
+        "In a new environment, run:\n  " + "\n  ".join(INSTALL_COMMANDS)
     ) from e
 
 

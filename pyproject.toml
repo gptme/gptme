@@ -122,7 +122,6 @@ eval = [
     "sentence-transformers>=5.6.1,<6; python_version < '3.15'",
     "datasets>=5.0.0",
     "swebench>=1.0",
-    "terminal-bench>=0.1; python_version >= '3.12' and python_version < '3.15'",
 ]
 all = [
     "flask>=3.1,<4",
@@ -288,10 +287,7 @@ ignore = ["E741", "E402", "E501", "B905", "PERF203"]  # PERF203: try-except-in-l
 # them and requires Python>=3.11, matching our own floor.
 # Soup Sieve <4 is vulnerable to GHSA-mmhr-3c5m-f64f (selector DoS).
 # Fixed releases require Python>=3.11.5, matching our patched Python floor.
-# supabase comes in through terminal-bench only. Its stable 2.x needs httpx<0.29,
-# so pinning httpx 0.29 (as Dependabot does) resolved to the 3.0.0a1 alphas.
-# Remove when a stable supabase accepts httpx 0.29.
-constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4", "supabase<3"]
+constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4"]
 # Sphinx 8 caps docutils below 0.22, but docutils <0.23.1 has GHSA-c3cf-rq9c-2hg9
 # and GHSA-v94f-35v7-v735. Sphinx 9.1+ accepts 0.23 but needs Python 3.12, so it
 # can't cover our 3.11 floor. Docs-only (dev group); `make docs` (-W) checks the

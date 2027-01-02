@@ -14,7 +14,7 @@ import sys
 
 import click
 
-from . import DEFAULT_DATASET, DEFAULT_MODEL
+from . import DEFAULT_DATASET, DEFAULT_MODEL, INSTALL_COMMANDS
 
 
 @click.command()
@@ -53,8 +53,10 @@ def main(
     """Run Terminal-Bench evaluation with gptme.
 
     \b
-    Requires gptme with eval extras (installs terminal-bench in the same env):
-        pip install 'gptme[eval]'
+    Needs Docker, and terminal-bench installed next to gptme. Use a new
+    environment with Python 3.12 or later:
+        pip install gptme terminal-bench==0.2.18
+        pip install --no-deps litellm==1.102.0
 
     \b
     Example:
@@ -64,8 +66,8 @@ def main(
     # Only check that it is there: terminal-bench has no ``tb --version``.
     if shutil.which("tb") is None:
         click.echo(
-            "terminal-bench is not installed. Install gptme with eval extras:\n"
-            "  pip install 'gptme[eval]'",
+            "terminal-bench is not installed. In a new environment with Python 3.12 "
+            "or later, run:\n  " + "\n  ".join(INSTALL_COMMANDS),
             err=True,
         )
         sys.exit(1)

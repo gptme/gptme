@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from gptme.eval.tbench import INSTALL_COMMANDS
 from gptme.eval.tbench.run import main
 
 ARGS = [
@@ -57,7 +58,14 @@ def test_missing_tb_prints_the_install_hint():
     with patch("gptme.eval.tbench.run.shutil.which", return_value=None):
         result = CliRunner().invoke(main, ["--task", "hello-world"])
     assert result.exit_code == 1
-    assert "pip install 'gptme[eval]'" in result.output
+    for command in INSTALL_COMMANDS:
+        assert command in result.output
+
+
+def test_help_gives_the_same_install_commands():
+    result = CliRunner().invoke(main, ["--help"])
+    for command in INSTALL_COMMANDS:
+        assert command in result.output
 
 
 @pytest.mark.slow
