@@ -178,6 +178,7 @@ from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
 from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
+    _belongs_to_another_user,
     _child_pids,
     _command_parent_pid,
     _descendant_pids,
@@ -186,6 +187,7 @@ from .shell_process import (  # noqa: F401 (re-exported for callers and tests)
     _proc_start_ticks,
     _process_start_marker,
     _snapshot_descendants,
+    _stop_process_tree,
 )
 from .shell_selfkill import find_self_kill
 from .shell_syntax import (  # noqa: F401 (re-exported for callers and tests)
@@ -1531,6 +1533,23 @@ class ShellSession:
                 for tag, decoder in decoders.items():
                     append_text(tag, decoder.decode(b"", final=True))
 
+            def stop_command() -> None:
+                """Stop the command, and say so if a part of it can't be stopped."""
+                left = _stop_process_tree(proc)
+                finish_readers(stop=True)
+                # With the pipes closed, a program that still writes ends by itself.
+                deadline = time.monotonic() + 0.5
+                while left and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    left = [pid for pid in left if _belongs_to_another_user(pid)]
+                if left:
+                    pids = " ".join(map(str, left))
+                    append_text(
+                        "err",
+                        "\n[gptme] Still running, because only root can stop it: "
+                        f"process {pids}\n",
+                    )
+
             try:
                 while sentinels < 2 or exit_code is None:
                     if output_bytes > max_output_bytes:
@@ -1547,9 +1566,7 @@ class ShellSession:
                         if elapsed >= timeout:
                             polled = proc.poll()
                             if polled is None:
-                                proc.kill()
-                                proc.wait()
-                                finish_readers(stop=True)
+                                stop_command()
                                 return (
                                     -124,
                                     trim_blank_lines("".join(stdout_chunks))
@@ -1594,11 +1611,7 @@ class ShellSession:
                 raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
 
             if output_bytes > max_output_bytes:
-                # Only Bash can be killed: sudo's program belongs to root. It
-                # ends on its next write, once finish_readers closed the pipes.
-                proc.kill()
-                proc.wait()
-                finish_readers(stop=True)
+                stop_command()
                 cap_mib = max_output_bytes / (1024 * 1024)
                 append_text(
                     "out",

@@ -66,7 +66,7 @@ def asks_for_password(command: str) -> bool:
 
 
 def save_state(path: str, *, removals: bool = False) -> str:
-    """Bash that writes folder, variables, functions and options to ``path``.
+    """Bash that writes all state of the shell that a command can depend on to ``path``.
 
     Every variable is in there, secrets too, so the file must stay private: the
     caller makes it readable for its owner only and deletes it after the command.
@@ -75,6 +75,9 @@ def save_state(path: str, *, removals: bool = False) -> str:
     return (
         f"{{ {gone if removals else ''}"
         "builtin printf 'builtin cd -- %q\\n' \"$(builtin pwd -P)\"; "
+        "builtin printf 'builtin set --'; "
+        "if [ $# -gt 0 ]; then builtin printf ' %q' \"$@\"; fi; builtin echo; "
+        "builtin umask -p; "
         "builtin declare -p; builtin declare -f; builtin shopt -p; builtin set +o; "
         f"builtin echo '{_COMPLETE}'; }} >| {shlex.quote(path)} 2>/dev/null"
     )
@@ -94,25 +97,37 @@ def is_complete(path: str) -> bool:
     return Path(path).read_bytes().endswith(_COMPLETE.encode() + b"\n")
 
 
-# The names of all variables (v) and functions (f) that are set.
+# Sets __gptme_d to the attributes of variable $__gptme_n, such as ``-ax``, with a
+# ``=`` if it has a value. Fails if there is no such variable.
+_ATTRIBUTES = (
+    '__gptme_d=$(builtin declare -p "$__gptme_n" 2>/dev/null) && '
+    "{ __gptme_d=${__gptme_d#declare }; "
+    'case "$__gptme_d" in *=*) __gptme_d="${__gptme_d%% *}=";; '
+    '*) __gptme_d="${__gptme_d%% *}";; esac; }'
+)
+
+# All variables (v), with their attributes, and functions (f) that are set.
 _NAMES = (
     "$(builtin compgen -v | while IFS= read -r __gptme_n; do "
-    'if builtin declare -p "$__gptme_n" >/dev/null 2>&1; then '
-    'builtin echo "v $__gptme_n"; fi; done; '
+    f"if {_ATTRIBUTES}; then "
+    'builtin echo "v $__gptme_n $__gptme_d"; fi; done; '
     "builtin compgen -A function | while IFS= read -r __gptme_n; do "
     'builtin echo "f $__gptme_n"; done; builtin :)'
 )
 
-# For each name in $__gptme_before: what removes it if it is gone, or else its
-# export mark, which ``declare -p`` can set but not take away.
+# Removes each name in $__gptme_before that is gone or has other attributes now.
+# ``declare -p`` can add attributes, but not take one away, nor turn a list into an
+# associative array, so such a variable is made anew. The others stay: Bash's own,
+# like FUNCNAME, would lose their meaning.
 _REMOVALS = (
-    'while IFS=" " read -r __gptme_k __gptme_n; do '
+    'while IFS=" " read -r __gptme_k __gptme_n __gptme_a; do '
     'if [ "$__gptme_k" = f ]; then '
     'builtin declare -F "$__gptme_n" >/dev/null || '
     "builtin printf 'builtin unset -f %q\\n' \"$__gptme_n\"; "
-    'elif builtin declare -p "$__gptme_n" >/dev/null 2>&1; then '
-    "builtin printf 'builtin export -n %q\\n' \"$__gptme_n\"; "
-    "else builtin printf 'builtin unset -v %q\\n' \"$__gptme_n\"; fi; "
+    'elif [ "$__gptme_n" != _ ] && '
+    f'! {{ {_ATTRIBUTES} && [ "$__gptme_d" = "$__gptme_a" ]; }}; then '
+    'case "$__gptme_a" in *n*) __gptme_k=n;; esac; '
+    'builtin printf \'builtin unset -%s %q\\n\' "$__gptme_k" "$__gptme_n"; fi; '
     'done <<< "$__gptme_before"'
 )
 

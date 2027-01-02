@@ -1,5 +1,7 @@
 """``sudo`` lines run in a second Bash with a terminal, as if the shell ran them."""
 
+import os
+import time
 from collections.abc import Generator
 from pathlib import Path
 
@@ -223,3 +225,106 @@ def test_output_is_capped(
     assert 100_000 <= len(stdout) < 101_000
     assert shell.run('echo "$V"', output=False)[1] == "3"
     assert shell.get_cwd() == tmp_path.resolve()
+
+
+def test_arguments_reach_sudo_and_come_back(shell: ShellSession) -> None:
+    """An empty ``$1`` is as dangerous as an empty ``$DIR``."""
+    shell.run("set -- '/opt/my app' b", output=False)
+
+    in_sudo = shell.run('sudo echo "$1/cache" $#', output=False)[1]
+    shell.run("shift; sudo true", output=False)
+    after = shell.run('echo "$1" $#', output=False)[1]
+    shell.run("set --; sudo true", output=False)
+
+    assert (in_sudo, after) == ("/opt/my app/cache 2", "b 1")
+    assert shell.run("echo $#", output=False)[1] == "0"
+
+
+def test_umask_reaches_the_line_and_comes_back(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    shell.run("umask 077", output=False)
+    shell.run("sudo true && touch private", output=False)
+    shell.run("umask 027 && sudo true && touch group", output=False)
+
+    assert (tmp_path / "private").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "group").stat().st_mode & 0o777 == 0o640
+    assert shell.run("umask", output=False)[1] == "0027"
+
+
+@pytest.mark.parametrize(
+    ("before", "line", "show", "expected"),
+    [
+        ("A=(old)", "declare -A A=([key]=new)", 'echo "${!A[@]} ${A[key]}"', "key new"),
+        ("declare -A A=([key]=old)", "A=(new)", 'echo "${!A[@]} ${A[0]}"', "0 new"),
+        ("A=(old x)", "A=new", 'echo "${#A[@]} $A"', "1 new"),
+        ("declare -i A=4", "A=new", 'echo "$A"', "new"),
+        ("A=old", "export A", 'echo "${A-unset}"', "unset"),
+    ],
+)
+def test_variable_of_another_type_comes_back(
+    shell: ShellSession, before: str, line: str, show: str, expected: str
+) -> None:
+    shell.run(before, output=False)
+
+    shell.run(f"unset A; {line}; sudo true", output=False)
+
+    assert shell.run(show, output=False)[1] == expected
+
+
+def test_bash_keeps_its_own_variables(shell: ShellSession) -> None:
+    shell.run("sudo true", output=False)
+
+    _, stdout, _ = shell.run(
+        'f() { echo "$FUNCNAME"; }; f; [ "$RANDOM" != "$RANDOM" ] && echo random',
+        output=False,
+    )
+
+    assert stdout == "f\nrandom"
+
+
+@pytest.mark.parametrize(
+    ("write", "timeout", "status"),
+    [("yes | head -c 200000", 30, -125), (":", 0.5, -124)],
+)
+def test_stopped_line_does_not_go_on(
+    shell: ShellSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write: str,
+    timeout: float,
+    status: int,
+) -> None:
+    monkeypatch.setenv("GPTME_SHELL_MAX_OUTPUT_BYTES", "100000")
+
+    result = shell.run(
+        f"sudo sh -c '{write}; sleep 1.5; touch inner'; touch outer",
+        output=False,
+        timeout=timeout,
+    )
+    time.sleep(2)
+
+    assert result[0] == status
+    assert "Still running" not in result[2]
+    assert not (tmp_path / "inner").exists()
+    assert not (tmp_path / "outer").exists()
+
+
+@pytest.mark.skipif(not Path("/proc/self/comm").exists(), reason="needs /proc")
+def test_says_when_roots_program_goes_on(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stand-in sudo runs as us, so refuse the signals as the kernel would."""
+    kill = os.kill
+
+    def refuse(pid: int, sig: int) -> None:
+        if Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip() == "sleep":
+            raise PermissionError
+        kill(pid, sig)
+
+    monkeypatch.setattr(os, "kill", refuse)
+
+    status, _, stderr = shell.run("sudo sleep 3", output=False, timeout=0.5)
+
+    assert status == -124
+    assert "Still running, because only root can stop it: process " in stderr

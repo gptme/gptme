@@ -147,6 +147,33 @@ def _kill_descendants(
             time.sleep(0.1)
 
 
+def _stop_process_tree(proc: subprocess.Popen[bytes]) -> list[int]:
+    """Kill ``proc`` and its descendants; return those that belong to another user.
+
+    Only root can stop what ``sudo`` started. ``proc`` is suspended first, so that a
+    Bash doesn't go on to its next command when the current one is killed.
+    """
+    try:
+        proc.send_signal(signal.SIGSTOP)
+        descendants = _descendant_pids(proc.pid)
+        _kill_descendants(proc.pid)
+    finally:
+        proc.kill()
+        proc.wait()
+    return [pid for pid in descendants if _belongs_to_another_user(pid)]
+
+
+def _belongs_to_another_user(pid: int) -> bool:
+    """Whether ``pid`` is running, and we may not send it signals."""
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        pass
+    return False
+
+
 def _proc_start_ticks(pid: int) -> int | None:
     """Field 22 of ``/proc/<pid>/stat``, or None without procfs."""
     try:
