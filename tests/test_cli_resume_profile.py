@@ -1206,7 +1206,14 @@ def test_config_lock_without_fcntl_waits_and_times_out(tmp_path, monkeypatch):
 
 
 def test_excluding_complete_from_the_saved_profiles_list_lasts(tmp_path):
-    ws, logdir = _start(tmp_path, ANTHROPIC, agent_profile="explorer")
+    # As the CLI starts it: the profile's list saved, marked as the profile's.
+    ws, logdir = _start(
+        tmp_path,
+        ANTHROPIC,
+        agent_profile="explorer",
+        tool_allowlist="read,chats",
+        profile_tool_spec="",
+    )
     for tools in ("-complete", None):
         cfg = setup_config_from_cli(
             workspace=ws, logdir=logdir, tool_allowlist=tools, interactive=False
@@ -1283,3 +1290,28 @@ def test_a_change_to_the_profiles_list_applies_to_the_tools_before_it(
         setup_config_from_cli(workspace=ws, logdir=logdir, tool_allowlist=change)
     setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
     assert _saved(logdir)["tools"] == expected
+
+
+@pytest.mark.parametrize(
+    ("typed", "change"),
+    [("read", "+todo"), ("read,save,shell", "-shell")],
+)
+def test_cli_resume_relative_change_is_not_applied_to_the_profile_for_a_typed_list(
+    tmp_path, typed, change
+):
+    """A list typed with the profile is the user's, not the profile's own.
+
+    ``+todo`` must not bring back the profile's ``chats``, and ``-shell`` must not
+    be refused because the profile's list has no ``shell``.
+    """
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=typed
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert "profile_tool_spec" not in _saved(logdir)
+
+    resumed = _run_cli(tmp_path, "again", tools=change)
+    assert resumed.returncode == 0, resumed.stderr
+    assert _saved(logdir)["tools"] == [change]
+    assert "profile_tool_spec" not in _saved(logdir)

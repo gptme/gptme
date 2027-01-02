@@ -447,6 +447,9 @@ def setup_config_from_cli(
             and existing_chat_config.agent_profile
             and agent_profile is None
             and profile_tool_spec is None
+            # Only tools that came from the profile are its list plus a change;
+            # a typed list, or one saved without provenance, is the user's own.
+            and existing_chat_config.profile_tool_spec is not None
             and tool_allowlist.startswith(("+", "-"))
         ):
             own = get_profile(existing_chat_config.agent_profile)
