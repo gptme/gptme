@@ -264,3 +264,24 @@ def test_normalize_dsml_content_call_after_reasoning():
     assert "@shell(call_dsml_" in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert [t.kwargs for t in tooluses] == [{"command": "echo hi"}]
+
+
+def test_normalize_dsml_does_not_swallow_next_invoke_after_abandoned():
+    abandoned = f'<{MARK}DSML{MARK} invoke name="shell">'
+    complete_params = _param("path", "x.py", "true") + _param(
+        "content", "print(1)", "true"
+    )
+    complete = _block("save", complete_params)
+    content = f"<think>\n{abandoned}\n{complete}\n</think>\n"
+    out = normalize_dsml_tool_calls(content, "tool")
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [(t.tool, t.kwargs) for t in tooluses] == [
+        ("save", {"path": "x.py", "content": "print(1)"})
+    ]
+
+
+def test_normalize_dsml_preserves_blank_lines_elsewhere():
+    code = "```python\ndef a():\n    pass\n\n\ndef b():\n    pass\n```\n"
+    block = _block("shell", _param("command", "echo hi", "true"))
+    out = normalize_dsml_tool_calls(code + "\n" + block, "tool")
+    assert "def a():\n    pass\n\n\ndef b():" in out

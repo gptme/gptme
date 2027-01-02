@@ -12,7 +12,11 @@ from typing_extensions import NotRequired
 
 from ..tools.base import _codeblock_char_ranges, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
-from .utils import extract_tool_uses_from_assistant_message, parameters2dict
+from .utils import (
+    ThinkDelimiterSanitizer,
+    extract_tool_uses_from_assistant_message,
+    parameters2dict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
@@ -896,6 +900,7 @@ def _stream_responses_event_chunks(
     seen_reasoning_delta = False
     in_duplicate_thinking_block = False
     pending = ""
+    reasoning_sanitizer = ThinkDelimiterSanitizer()
     if calls is None:
         calls = _ResponseFunctionCalls()
 
@@ -925,12 +930,16 @@ def _stream_responses_event_chunks(
                     yield "<think>\n"
                     in_reasoning_block = True
                     seen_reasoning_delta = True
-                yield delta
+                if cleaned := reasoning_sanitizer.feed(delta):
+                    yield cleaned
 
         elif event_type == "response.output_text.delta":
             if in_reasoning_block:
+                if pending := reasoning_sanitizer.flush():
+                    yield pending
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
 
             delta = _obj_get(event, "delta", "")
             if delta:
@@ -960,8 +969,11 @@ def _stream_responses_event_chunks(
             # A refusal replaces the message text; render it like chat() does
             # instead of ending the turn with an empty reply.
             if in_reasoning_block:
+                if pending := reasoning_sanitizer.flush():
+                    yield pending
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             delta = _obj_get(event, "delta", "")
             if delta:
                 # Flush text held back as a possible partial tag before the
@@ -976,8 +988,11 @@ def _stream_responses_event_chunks(
 
         elif event_type in ("response.output_item.added", "response.output_item.done"):
             if in_reasoning_block:
+                if pending := reasoning_sanitizer.flush():
+                    yield pending
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             if pending and not in_duplicate_thinking_block:
                 yield pending.replace("<thinking>", "<think>").replace(
                     "</thinking>", "</think>"
@@ -1056,6 +1071,8 @@ def _stream_responses_event_chunks(
         )
 
     if in_reasoning_block:
+        if pending := reasoning_sanitizer.flush():
+            yield pending
         yield "\n</think>\n"
     if pending and not in_duplicate_thinking_block:
         yield pending.replace("<thinking>", "<think>").replace(

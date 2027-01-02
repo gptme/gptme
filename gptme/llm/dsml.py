@@ -24,7 +24,9 @@ _CALLS_RE = re.compile(
     r"<\uff5cDSML\uff5c\s*calls>(.*?)</\uff5cDSML\uff5c\s*calls>", re.DOTALL
 )
 _INVOKE_RE = re.compile(
-    r'<\uff5cDSML\uff5c\s*invoke\s+name="([^"]+)"\s*>(.*?)</\uff5cDSML\uff5c\s*invoke>',
+    r'<\uff5cDSML\uff5c\s*invoke\s+name="([^"]+)"\s*>'
+    r"((?:(?!<\uff5cDSML\uff5c\s*invoke\b).)*?)"
+    r"</\uff5cDSML\uff5c\s*invoke>",
     re.DOTALL,
 )
 _PARAM_RE = re.compile(
@@ -160,7 +162,7 @@ def normalize_dsml_tool_calls(
         pieces.append(content[last:start])
         last = end
     pieces.append(content[last:])
-    stripped = "".join(pieces).strip()
+    stripped = "".join(pieces)
 
     rendered: list[str] = []
     for _, calls in trailing:
@@ -168,11 +170,11 @@ def normalize_dsml_tool_calls(
             call_id = f"call_dsml_{uuid.uuid4().hex[:16]}"
             rendered.append(f"@{name}({call_id}): {json.dumps(kwargs)}")
 
-    # Drop dangling blank lines left by removing the block.
-    stripped = re.sub(r"\n{3,}", "\n\n", stripped)
     if not rendered:
         return stripped
-    return (stripped + "\n\n" if stripped else "") + "\n".join(rendered)
+    return (stripped.rstrip() + "\n\n" if stripped.strip() else "") + "\n".join(
+        rendered
+    )
 
 
 def new_dsml_call_lines(before: str, after: str) -> str:
