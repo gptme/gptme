@@ -148,6 +148,8 @@ export interface ConversationState {
   // Incremented whenever the displayed log is replaced wholesale without a
   // necessarily observable count/offset change (edit, branch switch, reload).
   logRevision: number;
+  // Regroup an in-place reply update without invalidating fetched history or row identities.
+  stepGroupingRevision?: number;
   // A late attachment POST saved, but server order has not yet been confirmed.
   // Independent of Retry persistence: reposting a saved message is not recovery.
   historyOrderUncertain?: boolean;

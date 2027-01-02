@@ -224,7 +224,13 @@ export function buildStepRoles(
     const marked =
       lastReply >= 0 &&
       visibleIndices.slice(lastReply + 1).some((idx) => messages[idx].metadata?.tool_call != null);
-    while (marked && isRequestError(messages[visibleIndices[visibleIndices.length - 1]])) {
+    // A reply that broke off is saved without its tool calls, so the error is not a tool's.
+    const brokeOff =
+      lastReply >= 0 && messages[visibleIndices[lastReply]].content.endsWith(' [INTERRUPTED]');
+    while (
+      (marked || brokeOff) &&
+      isRequestError(messages[visibleIndices[visibleIndices.length - 1]])
+    ) {
       visibleIndices.pop();
     }
     // So is a command that a restart ended.

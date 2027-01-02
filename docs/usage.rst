@@ -136,7 +136,12 @@ another profile: its instructions go, and so do the tools it brought. A list you
 typed with ``--tools`` stays, even one identical to the profile's. A change you
 made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
 default tools from then on. Conversations saved by older versions don't record
-where their tools came from and keep them.
+where their tools came from and keep them. So do conversations whose tools no
+longer match the profile (it was edited, a tool file it names is gone, or
+``/tools load`` changed the list): gptme warns and keeps them, and you choose
+others with an explicit list such as ``--tools shell,read,save,patch``.
+An older gptme (checked with 0.41.3) resumes these conversations too: it warns
+that it ignores ``profile_tool_spec`` in ``config.toml`` and keeps the saved tools.
 
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the

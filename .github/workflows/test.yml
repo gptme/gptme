@@ -620,7 +620,7 @@ jobs:
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
   # Runs nightly and on dispatch. On PRs it runs only when dependencies or the
   # interpreter setup change: for a code-only PR it mostly repeats the full
-  # suite (3.11) at ~18 runner-minutes, the second-largest job in this workflow.
+  # suite (3.11) at 20 or more runner-minutes, the second-largest job in this workflow.
   # A 3.15-only regression from a code PR surfaces on the nightly instead, and
   # release.yml's pre-flight check reads that result before releasing.
   test-py315:
@@ -632,6 +632,8 @@ jobs:
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
+      # This job never uploads coverage, and on 3.15 measuring it doubles a test's time.
+      NO_COVERAGE: '1'
       RELEASE: false
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''
@@ -663,11 +665,13 @@ jobs:
 
     # Slow-marked tests are skipped on PRs, so the nightly and dispatch runs are
     # where 3.15/no-extras exercises them (SLOW=true).
+    # Four workers on the runner's 4 vCPUs: with two, PR runs took 21 to 29 minutes of
+    # the 30 they have, and one was cut off at 98%.
     - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
+      run: make test PYTEST_WORKERS=4 ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
   # Windows smoke tests: a narrow, no-API slice covering the areas that actually
   # bit users (filesystem paths, config loading, CLI entrypoints). Deliberately
