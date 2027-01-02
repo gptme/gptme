@@ -532,6 +532,8 @@ class TestNoProvider:
         assert confirm.called == (answer is not None)
         assert len(saved) == saves
         assert all(m.startswith("openrouter/") for m in saved)
+        # Keeping another provider's default: say how to use the new one.
+        assert ("gptme -m openrouter/" in out) == (confirm.called and not saves)
 
     @pytest.mark.parametrize(
         ("error", "failure"),

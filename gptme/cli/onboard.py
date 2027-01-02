@@ -540,7 +540,7 @@ def _connect_provider() -> bool:
             model = get_model(provider).model
             if not model.startswith(f"{provider}/"):
                 model = f"{provider}/{model}"
-            # The current default may work: custom providers are not detected.
+            # Ask first: the user chose the current default.
             try:
                 replace = not current or Confirm.ask(
                     f"Your default model is {escape(current)}. "
@@ -553,8 +553,14 @@ def _connect_provider() -> bool:
             if replace:
                 # Writes to the file that sets the default, local or main.
                 save_default_model(model)
-            elif current:
-                model = current
+            else:
+                console.print(
+                    f"[green]✅ Connected to {escape(provider)}.[/green]\n"
+                    f"Your default model is still {escape(str(current))}. To use "
+                    f"{escape(provider)}, start with:\n"
+                    f"  gptme -m {escape(model)}"
+                )
+                return True
     except Exception as e:
         # The credentials are saved: don't send the user through sign-in again.
         console.print(
