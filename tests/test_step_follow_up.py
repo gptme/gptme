@@ -27,7 +27,7 @@ CALL = "```shell\necho hi\n```"
 
 @pytest.fixture
 def make_manager(tmp_path, monkeypatch):
-    monkeypatch.setattr("gptme.chat.try_auto_name", lambda *args, **kwargs: None)
+    monkeypatch.setattr(chat, "try_auto_name", lambda *args, **kwargs: None)
     init(
         "mock/echo", interactive=True, tool_allowlist=["shell"], tool_format="markdown"
     )
@@ -54,7 +54,7 @@ def _checkpoint_request(pending: bool) -> Message:
 
 @pytest.mark.parametrize(("reply", "expected"), [("done", False), (CALL, True)])
 def test_goes_on_while_a_tool_was_called(make_manager, monkeypatch, reply, expected):
-    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", lambda m: False)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda m: False)
     manager = make_manager([Message("user", "hi"), Message("assistant", reply)])
     follow_up = StepFollowUp()
     follow_up.before_step(manager)
@@ -73,7 +73,7 @@ def test_compaction_keeps_the_decision_from_before_it(
         manager.switch_view("short")
         return True
 
-    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", compact)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", compact)
     msgs = [Message("user", "hi"), Message("assistant", CALL if pending else "done")]
     if pending:
         msgs.append(Message("system", "hi"))  # the result the model has yet to see
@@ -93,7 +93,7 @@ def test_checkpoint_turn_resumes_only_unfinished_work(
         manager.append(_checkpoint_request(pending))
         return False
 
-    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", request)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", request)
     manager = make_manager([Message("user", "hi"), Message("assistant", "done")])
     follow_up = StepFollowUp()
     follow_up.after_step(manager)
@@ -104,7 +104,7 @@ def test_checkpoint_turn_resumes_only_unfinished_work(
         follow_up = StepFollowUp()
     follow_up.before_step(manager)
     manager.append(Message("assistant", "the checkpoint"))
-    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", lambda m: True)
+    monkeypatch.setattr(chat, "_run_post_tool_compaction", lambda m: True)
     follow_up.after_step(manager)
     assert follow_up.goes_on(manager) is pending
 

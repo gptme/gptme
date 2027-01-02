@@ -183,7 +183,9 @@ async def test_ctrl_c_in_a_step_hook_skips_compaction(make_app, hook, monkeypatc
         compacted.append(1)
         return False
 
-    monkeypatch.setattr("gptme.chat._run_post_tool_compaction", compact)
+    monkeypatch.setattr(
+        importlib.import_module("gptme.chat"), "_run_post_tool_compaction", compact
+    )
     app = make_app()
     async with app.run_test(size=(100, 40)) as pilot:
         await _send(app, pilot, "hello")
