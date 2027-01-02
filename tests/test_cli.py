@@ -609,9 +609,13 @@ def test_says_when_questions_go_into_a_file(tmp_path, stdin, stdout, options, to
     """`gptme '...' > out.txt` used to wait for an answer without a word."""
     controller, terminal = os.openpty()
     read_fd, write_fd = os.pipe()
-    env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "PYTEST_CURRENT_TEST" and not k.startswith("GPTME_")
+    }
     # Ends right after the notice, before gptme needs a provider.
-    args = [*options, "./no-such-file.txt"]
+    args = [*options, "--new", "--resume", "hello"]
     try:
         with (
             open(os.devnull, "rb") as null,
@@ -632,7 +636,7 @@ def test_says_when_questions_go_into_a_file(tmp_path, stdin, stdout, options, to
     finally:
         for fd in (controller, terminal, read_fd, write_fd):
             os.close(fd)
-    assert "does not exist" in result.stderr
+    assert "cannot be combined" in result.stderr
     assert ("so do its questions" in result.stderr) is told
 
 

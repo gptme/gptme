@@ -1396,8 +1396,6 @@ def main(
                 auto_switched_noninteractive = True
                 # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
-    elif interactive and asks_into_a_file():
-        say_questions_go_into_the_file()
 
     if stop_on_answer and interactive:
         raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
@@ -1551,6 +1549,9 @@ def main(
             shutil.rmtree(stats_root, ignore_errors=True)
 
     logdir_preexisting = True
+
+    if interactive and asks_into_a_file():
+        say_questions_go_into_the_file()
 
     if resume and new:
         raise click.UsageError("--new cannot be combined with --resume.")
