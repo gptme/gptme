@@ -541,13 +541,19 @@ def _connect_provider() -> bool:
             if not model.startswith(f"{provider}/"):
                 model = f"{provider}/{model}"
             # The current default may work: custom providers are not detected.
-            if not current or Confirm.ask(
-                f"Your default model is {escape(current)}. "
-                f"Replace it with {escape(model)}?",
-                default=True,
-            ):
+            try:
+                replace = not current or Confirm.ask(
+                    f"Your default model is {escape(current)}. "
+                    f"Replace it with {escape(model)}?",
+                    default=True,
+                )
+            except EOFError:  # Ctrl-D: keep it
+                console.print()
+                replace = False
+            if replace:
+                # Writes to the file that sets the default, local or main.
                 save_default_model(model)
-            else:
+            elif current:
                 model = current
     except Exception as e:
         # The credentials are saved: don't send the user through sign-in again.

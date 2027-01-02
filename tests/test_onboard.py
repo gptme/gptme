@@ -509,6 +509,7 @@ class TestNoProvider:
             ("openrouter/some/model", None, False),
             ("mine/model", True, True),
             ("mine/model", False, False),
+            ("mine/model", EOFError(), False),
         ],
     )
     def test_connects_and_saves_a_default_the_next_start_finds(
@@ -520,11 +521,12 @@ class TestNoProvider:
             "gptme.cli.onboard._current_default_model", lambda: (current, False)
         )
         monkeypatch.setattr("gptme.config.save_default_model", saved.append)
-        confirm = MagicMock(return_value=answer)
+        confirm = MagicMock(side_effect=[answer])
         monkeypatch.setattr("gptme.cli.onboard.Confirm.ask", confirm)
         assert run(lambda: ("openrouter", "key")) == 0
         out = capsys.readouterr().out
         assert "Connected to openrouter" in out
+        assert "Could not save" not in out
         assert "Option 1" not in out
         # Asked only when another provider's default would be replaced.
         assert confirm.called == (answer is not None)
