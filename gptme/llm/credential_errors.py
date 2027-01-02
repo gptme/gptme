@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
 from .recovery import (
+    _openrouter_upstream_reason,
     _reason_in_body,
     describe_connection_failure,
     is_out_of_memory_error,
@@ -220,6 +221,15 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     ):
         return None
     reason = _reason_in_body(body)
+    if upstream := _openrouter_upstream_reason(body):
+        # Redact each part before joining: a key cut at 400 characters is only
+        # found when the text ends with the cut mark, which the bracket would hide.
+        provider = getattr(error, PROVIDER_ATTR, "openrouter")
+        upstream = without_sent_key(upstream, provider, error)
+        if reason:
+            reason = f"{without_sent_key(reason, provider, error)} ({upstream})"
+        else:
+            reason = upstream
     return f"Error code: {status} - {reason}" if reason else None
 
 
