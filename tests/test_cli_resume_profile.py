@@ -1444,3 +1444,50 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     assert chosen.returncode == 0, chosen.stderr
     assert _saved(logdir)["tools"] == ["read", "save"]
     assert "## save" in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("changes", "absent", "restored"),
+    [
+        (("-chats", "+todo", "+watch"), "chats", ["read", "save", "todo", "watch"]),
+        (("+todo", "-todo", "+watch"), "todo", ["read", "save", "watch"]),
+        (("-chats", "+chats"), "todo", ["read", "save", "chats"]),
+    ],
+)
+def test_cli_profile_relative_edits_accumulate_on_resume(
+    tmp_path: Path, changes: tuple[str, ...], absent: str, restored: list[str]
+) -> None:
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read,save")
+    assert first.returncode == 0, first.stderr
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert entered.returncode == 0, entered.stderr
+    for change in changes:
+        run = _run_cli(tmp_path, "again", tools=change)
+        assert run.returncode == 0, run.stderr
+    assert absent not in _saved(tmp_path / "logs" / "resume-fmt")["tools"]
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == restored
+
+
+@pytest.mark.slow
+def test_cli_profile_adjustment_restores_a_missing_saved_tool(tmp_path: Path) -> None:
+    tool = tmp_path / "mine.py"
+    tool.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=f"read,{tool}")
+    assert first.returncode == 0, first.stderr
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="+todo")
+    assert entered.returncode == 0, entered.stderr
+    tool.unlink()
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == [
+            "read",
+            str(tool),
+            "todo",
+        ]

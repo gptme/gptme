@@ -194,7 +194,8 @@ def _tools_after_leaving(
     if profile_tool_spec is None:
         return False, saved
     try:
-        if saved != _saved_form_strict(profile_tools, profile_tool_spec):
+        profile_selection = _saved_form_strict(profile_tools) or []
+        if saved != _apply_to_own_tools(profile_tool_spec, profile_selection):
             return False, saved
     except ValueError:
         return False, saved
@@ -221,7 +222,26 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
             spec = "+" + ",".join(added)
         else:
             return tools
+        # Only additions are new input. Existing saved files may have vanished.
+        selection = apply_spec_to_profile_tools(spec, tools)
+        normalized_added = _normalize_tool_allowlist(list(added)) or []
+        return [
+            t for t in selection.split(",") if t and t not in added
+        ] + normalized_added
     return _saved_form_strict(tools, spec)
+
+
+def _merge_profile_adjustments(previous: str, change: str) -> str:
+    """Apply a later relative edit without forgetting earlier profile edits."""
+    added = relative_spec_additions(change)
+    excluded = relative_spec_exclusions(change)
+    out = [t for t in relative_spec_exclusions(previous) if t not in added]
+    out += [t for t in excluded if t not in out]
+    extra = [t for t in relative_spec_additions(previous) if t not in excluded]
+    extra += [t for t in added if t not in extra]
+    if out:
+        return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
+    return "+" + ",".join(extra) if extra else ""
 
 
 def _tools_before_profile(
@@ -453,10 +473,19 @@ def setup_config_from_cli(
         ):
             own = get_profile(existing_chat_config.agent_profile)
             if own and own.tools is not None:
-                profile_tool_spec = tool_allowlist
+                profile_tool_spec = _merge_profile_adjustments(
+                    existing_chat_config.profile_tool_spec, tool_allowlist
+                )
                 try:
+                    current = (
+                        existing_chat_config.tools
+                        if existing_chat_config.tools is not None
+                        else own.tools
+                    )
+                    if existing_chat_config.implicit_watch:
+                        current = [t for t in current if t != "watch"]
                     tool_allowlist = apply_spec_to_profile_tools(
-                        tool_allowlist, own.tools
+                        tool_allowlist, current
                     )
                 except ValueError as e:
                     raise ValueError(f"Profile {own.name!r}: {e}") from e
