@@ -6,6 +6,7 @@ import pytest
 
 from gptme.llm import mark_llm_reply_origin
 from gptme.llm.credential_errors import describe_provider_failure
+from gptme.llm.recovery import is_transient_provider_error
 
 BEDROCK = '{"message":"A conversation must end with a user message."}'
 
@@ -69,3 +70,11 @@ def test_nothing_to_add(metadata: object) -> None:
 def test_a_long_reason_is_cut() -> None:
     shown = _shown(_error({"raw": "x" * 5000}))
     assert len(shown) < 500
+
+
+def test_a_remote_host_out_of_memory_is_retried() -> None:
+    """It is not the user's own model server, so not for them to fix."""
+    raw = "llama runner process has terminated: signal: killed"
+    error = _error({"raw": raw, "provider_name": "Host"}, status=500)
+    assert raw in _shown(error)
+    assert is_transient_provider_error(error)

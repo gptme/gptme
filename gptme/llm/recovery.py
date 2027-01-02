@@ -497,6 +497,8 @@ _OUT_OF_MEMORY_RE = re.compile(
 
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
+    if _openrouter_upstream_reason(getattr(error, "body", None)):
+        return False  # a remote host's memory, so a retry can help
     return getattr(error, "status_code", None) == 500 and bool(
         # The text can be just the code, the reason in the body is cut when long.
         _OUT_OF_MEMORY_RE.search(
