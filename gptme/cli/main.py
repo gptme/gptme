@@ -45,6 +45,7 @@ from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
 from .piped_input import (
     piped_at_a_terminal,
+    piped_text_left,
     read_stdin,
     say_nothing_was_piped,
 )
@@ -1046,7 +1047,14 @@ def main(
         if prompts[0] in UTIL_SUBCOMMANDS and not dispatch_suppressed:
             if util_exec := _same_env_executable("gptme-util"):
                 env = {**os.environ, "GPTME_PARENT_PROG": "gptme"}
-                sys.exit(subprocess.call([util_exec, *prompts], env=env))
+                returncode = subprocess.call([util_exec, *prompts], env=env)
+                if len(prompts) == 1 and piped_text_left():
+                    print(
+                        f"Note: '{prompts[0]}' is a gptme command, and it did not read "
+                        f"the piped text. To send it as a prompt: gptme -- {prompts[0]}",
+                        file=sys.stderr,
+                    )
+                sys.exit(returncode)
             else:
                 print(
                     f"Error: '{prompts[0]}' is a gptme-util subcommand but gptme-util is not installed.\n"
