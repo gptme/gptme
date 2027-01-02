@@ -48,7 +48,8 @@ API_VERSION = 2
 # revision to tell whether tool-call turns are stored.
 # Revision 6 — optional /api/v2 "default_workspace" (server --default-workspace),
 # so clients can show where a new conversation will run before the first send.
-CONTRACT_REVISION = 6
+# Revision 7 — additive GET/POST /api/v2/user/local-models.
+CONTRACT_REVISION = 7
 
 logger = logging.getLogger(__name__)
 

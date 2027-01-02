@@ -64,12 +64,30 @@ def _by_server(monkeypatch: pytest.MonkeyPatch) -> str:
     return "openai/gpt-5"
 
 
+def _by_local_model(monkeypatch: pytest.MonkeyPatch) -> str:
+    from gptme.cli import setup
+    from gptme.llm.local_discovery import DiscoveryResult, LocalProviderCandidate
+
+    monkeypatch.setattr(setup, "context_window_problem", lambda *_a: None)
+    server = LocalProviderCandidate(
+        name="ollama",
+        display_name="Ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        hint="ollama serve",
+    )
+    assert setup._setup_local_provider(
+        DiscoveryResult(candidate=server, status="up", reason="ok", models=("m",))
+    )
+    return "ollama/m"
+
+
 OLD_DEFAULT = '[models]\ndefault = "anthropic/claude-old"\n'
 OLD_ENV = '[env]\nMODEL = "anthropic/claude-old"\n'
 
 
 @pytest.mark.parametrize(
-    "save", [_by_account_setup, _by_sign_in, _by_doctor, _by_server]
+    "save",
+    [_by_account_setup, _by_sign_in, _by_doctor, _by_server, _by_local_model],
 )
 @pytest.mark.parametrize(
     ("main", "local"),

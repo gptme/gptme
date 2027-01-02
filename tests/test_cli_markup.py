@@ -306,7 +306,8 @@ def test_setup_ask_for_api_key_escapes_provider_and_local_path(
     console, buf = _recording_console()
     monkeypatch.setattr(setup_mod, "console", console)
     local_path = tmp_path / "local[/dir]" / "config.local.toml"
-    monkeypatch.setattr(setup_mod, "_choose_first_run_auth", lambda: "5")
+    monkeypatch.setattr(setup_mod, "running_local_servers", lambda _: [])
+    monkeypatch.setattr(setup_mod, "_choose_first_run_auth", lambda _: "5")
     monkeypatch.setattr(setup_mod, "_show_api_key_sources", lambda: None)
     monkeypatch.setattr(
         setup_mod,
@@ -326,6 +327,59 @@ def test_setup_ask_for_api_key_escapes_provider_and_local_path(
     output = buf.getvalue()
     assert "prov[/z]" in output
     assert str(local_path) in output
+
+
+def test_setup_local_provider_escapes_model_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gptme.llm.local_discovery import DiscoveryResult, LocalProviderCandidate
+
+    console, buf = _recording_console()
+    monkeypatch.setattr(setup_mod, "console", console)
+    monkeypatch.setattr(setup_mod, "save_default_model", lambda _: None)
+    monkeypatch.setattr(
+        setup_mod, "save_discovered_provider", lambda _, model: f"lmstudio/{model}"
+    )
+    monkeypatch.setattr(
+        setup_mod, "context_window_problem", lambda _, model: f"{model} is too small"
+    )
+    candidate = LocalProviderCandidate("lmstudio", "LM Studio", "http://x/v1", "")
+    found = DiscoveryResult(candidate, "up", "", models=("a[/q4]", "b[bold]"))
+
+    monkeypatch.setattr(setup_mod.Prompt, "ask", lambda *_a, **_kw: "1")
+    setup_mod._choose_first_run_auth([found])
+    assert "LM Studio (local) — a[/q4], b[bold] (running" in buf.getvalue()
+
+    answers = iter(["1", "anyway"])
+    monkeypatch.setattr(setup_mod.Prompt, "ask", lambda *_a, **_kw: next(answers))
+    assert setup_mod._setup_local_provider(found) == ("lmstudio", "")
+    output = buf.getvalue()
+    assert "1. a[/q4]\n  2. b[bold]\n" in output
+    assert "a[/q4] is too small" in output
+    assert "connected (lmstudio/a[/q4])" in output
+
+
+def test_start_shows_a_custom_model_name_with_brackets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from gptme import init as init_mod
+
+    console, buf = _recording_console()
+    monkeypatch.setattr(init_mod, "console", console)
+    monkeypatch.setattr(init_mod, "is_custom_provider", lambda name: name == "lmstudio")
+    monkeypatch.setattr(init_mod, "init_llm", lambda _: None)
+    monkeypatch.setattr(
+        init_mod, "get_model", lambda name: SimpleNamespace(model=name, provider="x")
+    )
+    monkeypatch.setattr(init_mod, "_record_selection_trace", lambda *_: None)
+    monkeypatch.setattr(init_mod, "set_default_model", lambda _: None)
+    monkeypatch.delenv("GPTME_CONTEXT_LENGTH", raising=False)
+
+    init_mod.init_model("lmstudio/a[/q4]")
+
+    assert "Using model: lmstudio/a[/q4]" in buf.getvalue()
 
 
 def test_onboard_provider_status_and_select_escape_provider_and_preview(

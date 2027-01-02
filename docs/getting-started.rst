@@ -236,10 +236,10 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
 .. important::
 
    **Raise the context window.** gptme's instructions and tools take about 11,000
-   tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and cuts off the
-   rest without an error, so the model answers without having read the instructions.
-   If Ollama already runs as an app or a service, set the window
-   `there <https://docs.ollama.com/context-length>`_.
+   tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and either refuses
+   the prompt (HTTP 400) or cuts off the start without an error, so the model answers
+   without having read the instructions. If Ollama already runs as an app or a service,
+   set the window `there <https://docs.ollama.com/context-length>`_.
 
    The window needs memory too: at 32768 tokens about 4 GB, on top of the 5 GB for
    ``llama3.1:8b`` itself.

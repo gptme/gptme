@@ -29,9 +29,10 @@ Ollama's OpenAI-compatible API.
 
    Without ``OLLAMA_CONTEXT_LENGTH``, Ollama gives a model a window of 4,096 tokens on
    machines with less than 24 GB of VRAM. gptme's instructions and tools take about
-   11,000. Ollama cuts off what doesn't fit, from the start and without an error. If it
-   already runs as an app or a service, set the window
-   `there <https://docs.ollama.com/context-length>`_; ``ollama ps`` shows the one in use.
+   11,000. Ollama either refuses the prompt (HTTP 400) or cuts off what doesn't fit
+   from the start without an error. If it already runs as an app or a service, set the
+   window `there <https://docs.ollama.com/context-length>`_; ``ollama ps`` shows the
+   one in use.
 
 **Persistent config** (``~/.config/gptme/config.toml``):
 
@@ -309,6 +310,9 @@ Field              Required Description
 ``api_key``         No       API key directly in config (not recommended)
 ``api_key_env``     No       Environment variable name containing the API key
 ``default_model``   No       Default model when only provider name is specified
+``tool_format``     No       Provider-wide tool format: ``tool`` (native),
+                             ``markdown`` or ``xml``. The first-start setup sets
+                             it from the selected local model's capabilities
 ================== ======== ====================================================
 
 **API key resolution order:**

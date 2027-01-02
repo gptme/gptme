@@ -165,6 +165,13 @@ jest.mock('@/components/ui/button', () => ({
   ),
 }));
 
+// It sends a request of its own, which would shift the ordered fetch replies below.
+jest.mock('@/components/LocalModelSetup', () => ({
+  LocalModelSetup: ({ onReady }: { onReady: () => void }) => (
+    <button onClick={onReady}>local model saved</button>
+  ),
+}));
+
 jest.mock('@/components/ui/input', () => ({
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
 }));
@@ -1098,6 +1105,32 @@ describe('SetupWizard', () => {
     expect(screen.getByRole('option', { name: /gemini/i })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /deepseek/i })).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem('gptme-settings') || '{}')).not.toMatchObject({
+      hasCompletedSetup: true,
+    });
+  });
+
+  it('finishes setup once a local model is saved', async () => {
+    isConnected$.set(true);
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ provider_configured: false }),
+    });
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    fireEvent.click(screen.getByRole('button', { name: /monitor local/i }));
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'local model saved' }));
+
+    expect(
+      screen.queryByRole('heading', { name: /configure a provider/i })
+    ).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('gptme-settings') || '{}')).toMatchObject({
       hasCompletedSetup: true,
     });
   });

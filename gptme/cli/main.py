@@ -33,6 +33,7 @@ from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     ReportLogsDirError,
     _classify_fatal_error,
+    _ends_gptme_on_error,
     _format_fatal_error,
     _log_fatal_error,
     _write_terminal_error_to_log,
@@ -1295,7 +1296,7 @@ def main(
         require_workspace_exists,
         setup_config_from_cli,
     )
-    from ..init import init_logging
+    from ..init import _can_read_answers, init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
@@ -1638,6 +1639,14 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if interactive and output_format != "json" and _can_read_answers():
+        from .setup import set_up_first_provider
+
+        with _ends_gptme_on_error(
+            lambda: _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting),
+            verbose=verbose,
+        ):
+            set_up_first_provider(config, tool_format)
     assert config.chat and config.chat.tool_format
     # Checked before the log is opened: a start that can't work adds nothing to it.
     try:
