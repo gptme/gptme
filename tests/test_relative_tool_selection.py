@@ -413,12 +413,24 @@ def test_relative_config_and_flag_round_trip(
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
 
 
-def test_lone_sign_setting_means_the_defaults(tmp_path, monkeypatch):
-    monkeypatch.setenv("TOOL_ALLOWLIST", "+")
-    first = _setup(tmp_path, "-save", True)
+@pytest.mark.parametrize("configured", ["+", "-", "+,", "-,"])
+@pytest.mark.parametrize("flag", ["-save", "+save"])
+def test_lone_sign_setting_means_the_defaults(tmp_path, monkeypatch, configured, flag):
+    assert parse_tool_specs([configured]) is None
+    baseline_path = tmp_path / "baseline"
+    baseline_path.mkdir()
+    baseline = _setup(baseline_path, flag, True)
+    assert baseline.chat
+    expected = list(baseline.chat.tools or [])
+
+    clear_tools()
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, True)
     assert first.chat
-    assert "shell" in (first.chat.tools or [])
-    assert "save" not in (first.chat.tools or [])
+    assert first.chat.tools == expected
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [flag]
+    assert "shell" in expected
+    assert ("save" in expected) == flag.startswith("+")
 
 
 @pytest.mark.parametrize("flag", ["-complete", "-save"])

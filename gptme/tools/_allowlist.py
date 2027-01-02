@@ -250,15 +250,7 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
     added = relative_spec_additions(spec)
     excluded = relative_spec_exclusions(spec)
     if base.startswith(("+", "-")):
-        # The profile is relative to the defaults too; --tools wins on a conflict
-        out = [t for t in relative_spec_exclusions(base) if t not in added]
-        out += [t for t in excluded if t not in out]
-        extra = [t for t in relative_spec_additions(base) if t not in excluded]
-        extra += [t for t in added if t not in extra]
-        _reject_overlapping_profile_exclusions(extra, out)
-        if not out:
-            return "+" + ",".join(extra)
-        return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
+        return _compose_relative_tool_specs(base, spec)
     names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
     # Names only: a pattern such as "p*" in the profile would keep loading the tool
     # 'complete' is mode-added even when the profile does not name it.
@@ -273,12 +265,31 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
     return ",".join(tools)
 
 
+def _compose_relative_tool_specs(base: str, spec: str) -> str:
+    """Compose two default-relative selectors, with the CLI winning conflicts.
+
+    In the stored single-string syntax, ``-shell,save`` excludes both names;
+    only an explicit plus (``-shell,+save``) adds save. This is not the CLI
+    parser's input syntax, which requires a sign on every exclusion.
+    """
+    added = relative_spec_additions(spec)
+    excluded = relative_spec_exclusions(spec)
+    out = [t for t in relative_spec_exclusions(base) if t not in added]
+    out += [t for t in excluded if t not in out]
+    extra = [t for t in relative_spec_additions(base) if t not in excluded]
+    extra += [t for t in added if t not in extra]
+    _reject_overlapping_profile_exclusions(extra, out)
+    if not out:
+        return "+" + ",".join(extra)
+    return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
+
+
 def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
     """Resolve a ``+a``/``-a`` spec against a configured ``TOOL_ALLOWLIST`` value.
 
     Like :func:`apply_spec_to_profile_tools`, but an excluded tool that the list
     doesn't have is no error, as with an exclusion from the defaults.
-    A relative setting is composed by the profile helper's relative-base branch:
+    A relative setting is composed by the shared relative-selector helper:
     ``-shell`` with ``+save`` becomes ``-shell,+save``, the saved-selector syntax
     that ``relative_tool_selector`` and the resolver read on resume.
 
@@ -299,7 +310,7 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
         _reject_overlapping_profile_exclusions(kept, excluded)
         kept += [t for t in relative_spec_additions(spec) if t not in kept]
         return ",".join(kept)
-    return apply_spec_to_profile_tools(spec, [configured])
+    return _compose_relative_tool_specs(base, spec)
 
 
 def _reject_overlapping_profile_exclusions(
