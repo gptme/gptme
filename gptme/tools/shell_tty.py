@@ -20,6 +20,28 @@ if TYPE_CHECKING:
 
 _COMPLETE = "# gptme: complete"
 
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_PIPELINE = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
+)
+
 
 def _simple_commands(node: "Node") -> Iterator[list[str]]:
     """The words of every simple command below ``node``, without assignments."""
@@ -66,6 +88,22 @@ def asks_for_password(command: str) -> bool:
     return any(_sudo_prompts(words) for words in _simple_commands(root))
 
 
+def needs_background_pid(command: str) -> bool:
+    """Whether ``command`` uses the ``$!`` of an earlier line, which can't be set."""
+    if "!" not in command:
+        return False
+    nodes = [_parse_bash(command.encode("utf-8"))]
+    found = False
+    while nodes:
+        node = nodes.pop()
+        if node.type == "&":
+            return False  # a job of its own
+        if node.type in ("simple_expansion", "expansion"):
+            found = found or node.text in (b"$!", b"${!}")
+        nodes.extend(node.children)
+    return found
+
+
 def save_state(path: str, *, removals: bool = False) -> str:
     """Bash that writes all state of the shell that a command can depend on to ``path``.
 
@@ -81,7 +119,10 @@ def save_state(path: str, *, removals: bool = False) -> str:
         # Made here, as the umask of the command may let others read it.
         f"( builtin umask 077; builtin : >| {file} ) 2>/dev/null && "
         f"{{ {gone if removals else ''}"
-        "builtin printf 'builtin cd -- %q\\n' \"$(builtin pwd -P)\"; "
+        # After `set -a`, each variable that is read would be exported. And `cd` sets
+        # OLDPWD, which comes back below if there is one.
+        "builtin printf 'builtin set +a; builtin cd -- %q; builtin unset -v OLDPWD\\n' "
+        '"$(builtin pwd -P)"; '
         "builtin printf 'builtin set --'; "
         "if [ $# -gt 0 ]; then builtin printf ' %q' \"$@\"; fi; builtin echo; "
         "builtin umask -p; "
@@ -152,22 +193,22 @@ _REMOVALS = (
 )
 
 
-def with_state(command: str, path: str) -> str:
-    """``command`` with the state in ``path``, which it replaces by the one afterwards.
+def write_script(command: str, path: str, script: str) -> str | None:
+    """Write ``command`` to ``script``, to run with the state in ``path``.
 
-    The file is emptied in between, so if the command is stopped, :func:`is_complete`
-    doesn't take the old state for the new one.
+    Returns the Bash that runs it, or None if the file can't be written. It is a file
+    because Linux limits an argument to 128 KiB. Afterwards ``path`` has the state that
+    the command left. It is emptied in between, so if the command is stopped,
+    :func:`is_complete` doesn't take the old state for the new one.
 
-    All on one line but for ``command``: after ``set -v``, Bash prints each line that
-    it reads. ``set -x`` is paused too, or it would show the ``eval``.
+    What comes before ``command`` is on one line: after ``set -v``, Bash prints each
+    line that it reads. The one after ``command`` does show then, but PIPESTATUS is
+    gone once the ``eval`` ends. ``set -x`` is paused around the command.
     """
-    traced = (
-        '{ builtin test -z "$__gptme_trace" || builtin set "-$__gptme_trace"; '
-        f'builtin : "${{__gptme_last_arg:-}}"; }} 2>/dev/null\n{command}'
-    )
+    result = '__gptme_rc=$? __gptme_pipe=("${PIPESTATUS[@]}")'
     save = (
         f"__gptme_gone=$({_REMOVALS}); "
-        "builtin unset -v __gptme_before __gptme_k __gptme_n; "
+        "builtin unset -v __gptme_before __gptme_k __gptme_n __gptme_done; "
         # Under ``set -e``, a failure here must not replace the command's status.
         f"{{ {save_state(path, removals=True)}; }} || builtin :; "
         "builtin exit $__gptme_rc"
@@ -175,20 +216,35 @@ def with_state(command: str, path: str) -> str:
     # ``exit``, or a failure under ``set -e``, ends this Bash within the ``eval``. In a
     # function, its arguments and local variables would pass for the shell's own.
     on_exit = (
-        "{ __gptme_rc=$?; builtin trap - EXIT; "
+        f"{{ {result}; builtin trap - EXIT; "
         f'if [ "${{#FUNCNAME[@]}}" -eq 0 ]; then {save}; fi; '
         "builtin exit $__gptme_rc; } 2>/dev/null"
     )
-    return (
+    # A backslash at the end would join the next line to the command.
+    end = "\n\n" if command.endswith("\\") else "\n"
+    text = (
         # Bash keeps its whole ``-c`` text in this variable. The shell has no such one.
         "{ builtin unset -v BASH_EXECUTION_STRING; "
         f"{load_state(path)}; __gptme_trace=${{-//[!vx]/}}; builtin set +vx; "
         f"builtin : >| {shlex.quote(path)} || builtin :; "
-        f"__gptme_before={_NAMES}; builtin trap {shlex.quote(on_exit)} EXIT; }} "
-        "2>/dev/null; "
-        f"builtin eval -- {shlex.quote(traced)}; "
+        f"__gptme_before={_NAMES}; builtin trap {shlex.quote(on_exit)} EXIT; "
+        # Not for the programs that the command starts, whatever ``set -a`` says.
+        "builtin export -n __gptme_before __gptme_trace; "
+        'builtin test -z "$__gptme_trace" || builtin set "-$__gptme_trace"; '
+        f'builtin : "${{__gptme_last_arg:-}}"; }} 2>/dev/null; '
+        f"{RESTORE_PIPESTATUS}\n{command}{end}"
+        f"{{ {result} __gptme_done=1; }} 2>/dev/null"
+    )
+    try:
+        Path(script).write_bytes(os.fsencode(text))
+    except OSError:
+        return None
+    return (
+        f'builtin eval -- "$(<{shlex.quote(script)})"; '
+        # After a syntax error, the line that keeps the result didn't run.
+        '{ __gptme_n=$?; builtin test -n "${__gptme_done:-}" || '
+        "{ __gptme_rc=$__gptme_n; __gptme_pipe=($__gptme_n); }; "
         # The command may have set a trap of its own, which then runs after this.
-        f"{{ __gptme_rc=$?; "
         'case "$(builtin trap -p EXIT)" in *__gptme_rc*) builtin trap - EXIT;; esac; '
         f"{save}; }} 2>/dev/null"
     )

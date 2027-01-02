@@ -1369,13 +1369,13 @@ class ShellSession:
         timeout: float | None = None,
         *,
         trim_output: bool = True,
-        state_path: str | None = None,
+        has_state: bool = False,
     ) -> tuple[int | None, str, str]:
         """Run a command with /dev/tty as stdin for interactive password prompts (e.g. sudo).
 
         Used for commands like sudo that need a real terminal to prompt for passwords.
-        Runs as a separate subprocess in the current working directory, with the
-        shell state saved in ``state_path``, which then holds the state afterwards.
+        Runs as a separate subprocess in the current working directory. With
+        ``has_state``, the command sets all variables itself.
         """
         logger.debug(f"Shell: Running with TTY stdin: {command[:200]}")
         try:
@@ -1408,8 +1408,7 @@ class ShellSession:
                     "PYTHONUNBUFFERED": "1",
                 }
             )
-            if state_path is not None:
-                command = shell_tty.with_state(command, state_path)
+            if has_state:
                 # The state has every exported variable. One that the shell has
                 # unset must not come back from gptme's own environment.
                 session_env = {"PATH": session_env.get("PATH", os.defpath)}
@@ -1696,37 +1695,61 @@ class ShellSession:
         # persistent value before running it, even if it fails or is interrupted,
         # rather than reuse a stale path.
         clear_last_arg = "builtin : ''"
+
+        def set_result(status: int | None) -> str:
+            # For a later `[ ${PIPESTATUS[0]} -eq 0 ]`, also in the next call.
+            code = 1 if status is None else abs(status)
+            return (
+                f"{clear_last_arg}; __gptme_rc={code}; __gptme_pipe=({code}); "
+                f"{shell_tty.RESTORE_PIPESTATUS}"
+            )
+
+        def not_run(why: str) -> tuple[int, str, str]:
+            self._run_pipe(set_result(1), output=False, reset_errexit=reset_errexit)
+            return -1, "", f"[gptme] Not run: {why}\n"
+
+        if shell_tty.needs_background_pid(command):
+            return not_run(
+                "$! can't be passed on to a line with sudo. "
+                "Save it on a line before that: pid=$!",
+            )
         # A directory of our own: the command runs as root and may empty /tmp. A file
         # written again after that is still private in here, or is not written at all.
         with tempfile.TemporaryDirectory(
             prefix="gptme-sudo-state-", ignore_cleanup_errors=True
         ) as private_dir:
             state = os.path.join(private_dir, "state")
-            status, _, _ = self._run_pipe(
-                f"{shell_tty.save_state(state)}; {clear_last_arg}",
+            script = os.path.join(private_dir, "script")
+            # Until there is a result, the command counts as interrupted.
+            self._run_pipe(
+                f"{shell_tty.save_state(state)}; {set_result(130)}",
                 output=False,
                 protected_pids=protected_pids,
                 reset_errexit=reset_errexit,
             )
-            if not shell_tty.is_complete(state):
+            runner = None
+            if shell_tty.is_complete(state):
+                runner = shell_tty.write_script(command, state, script)
+            if runner is None:
                 # With its variables empty, the command could mean something else.
-                notice = "[gptme] Not run: could not pass on the shell's variables.\n"
-                return status or -1, "", notice
+                return not_run("could not pass on the shell's variables.")
             result = self._run_with_tty(
-                command,
+                runner,
                 output=output,
                 timeout=timeout,
                 trim_output=False,
-                state_path=state,
+                has_state=True,
             )
             if shell_tty.is_complete(state):
                 self._run_pipe(
-                    f"{shell_tty.load_state(state)}; {clear_last_arg}",
+                    f"{shell_tty.load_state(state)}; {clear_last_arg}; "
+                    f"{shell_tty.RESTORE_PIPESTATUS}",
                     output=False,
                     reset_errexit=False,
                 )
             else:
                 status, stdout, stderr = result
+                self._run_pipe(set_result(status), output=False, reset_errexit=False)
                 notice = (
                     "[gptme] The command ran, but what it changed in the shell "
                     "(variables, directory) is lost.\n"
@@ -1868,7 +1891,7 @@ class ShellSession:
         # `set -v` prints every line that is read after it.
         full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
         if "PIPESTATUS" in command:
-            full_command += f"; {_RESTORE_PIPESTATUS}"
+            full_command += f"; {shell_tty.RESTORE_PIPESTATUS}"
         full_command += f"\n{command}\n"
         full_command += (
             '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
@@ -3572,29 +3595,6 @@ _FAST_BASH_BUILTINS = (
     "ulimit",
     "umask",
     "getopts",
-)
-
-
-# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
-# Bash ignores assignments to it, so only a pipeline of the same length, with the
-# saved exit codes, brings it back.
-_PIPELINE = (
-    "{ case ${#__gptme_pipe[@]} in "
-    + " ".join(
-        f"{n}) "
-        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
-        + " ;;"
-        for n in range(1, 17)
-    )
-    + " esac; }"
-)
-# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
-# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
-# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
-# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
-_RESTORE_PIPESTATUS = (
-    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
-    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
 )
 
 

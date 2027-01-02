@@ -248,9 +248,12 @@ def test_tracing_shows_only_the_command(
 ) -> None:
     shell.run(f"set -{option}; : last", output=False)
 
-    result = shell.run('sudo echo "$_"', output=False)
+    status, stdout, stderr = shell.run('sudo echo "$_"', output=False)
 
-    assert result == (0, "last", expected)
+    # `set -v` also shows the line that keeps the result, as it does without sudo.
+    lines = [line for line in stderr.splitlines() if "__gptme_rc=$?" not in line]
+    assert (status, stdout, "\n".join(lines)) == (0, "last", expected)
+    assert "v" in option or "__gptme" not in stderr
     assert set(option) <= set(shell.run("echo $-", output=False)[1])
 
 
@@ -567,3 +570,121 @@ def test_state_of_another_user_is_not_used(
     monkeypatch.setattr(os, "geteuid", lambda: state.stat().st_uid + 1)
 
     assert not shell_tty.is_complete(str(state))
+
+
+@pytest.mark.parametrize("joint", ["\n", None], ids=["next line", "next call"])
+@pytest.mark.parametrize(
+    ("first", "check", "expected"),
+    [
+        # Into the sudo line: a failed build must not be installed.
+        (
+            "(exit 2) | tee log",
+            "if [ ${PIPESTATUS[0]} -eq 0 ]; then sudo echo INSTALLED; else echo no; fi",
+            "no",
+        ),
+        ("(exit 2) | true", 'sudo echo "${PIPESTATUS[*]}"', "2 0"),
+        # And back from it.
+        ("sudo sh -c 'exit 3' | true", 'echo "${PIPESTATUS[*]}"', "3 0"),
+        ("sudo sh -c 'exit 3' | true", 'sudo echo "${PIPESTATUS[*]}"', "3 0"),
+        ("set -e; sudo sh -c 'exit 3' | true", 'echo "${PIPESTATUS[*]}"', "3 0"),
+        ("sudo true | true | true", 'echo "${PIPESTATUS[*]}"', "0 0 0"),
+    ],
+)
+def test_result_of_a_pipe_is_kept(
+    shell: ShellSession, joint: str | None, first: str, check: str, expected: str
+) -> None:
+    if joint is None:
+        assert shell.run(first, output=False)[0] == 0
+        result = shell.run(check, output=False)
+    else:
+        result = shell.run(first + joint + check, output=False)
+
+    assert result == (0, expected, "")
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("sudo sh -c 'exit 3' | (exit 4)", "3 4"),
+        ("set -e; sudo sh -c 'exit 3' | (exit 4)", "3 4"),
+        ("sudo true; exec sh -c 'exit 7'", "7"),  # the state is lost
+        ("sudo kill $!", "1"),  # not run
+    ],
+)
+def test_failure_is_still_one_in_the_next_call(
+    shell: ShellSession, command: str, expected: str
+) -> None:
+    assert shell.run(command, output=False)[0] != 0
+
+    assert shell.run('echo "${PIPESTATUS[*]}"', output=False)[1] == expected
+
+
+def test_timeout_is_a_failure_in_the_next_call(shell: ShellSession) -> None:
+    assert shell.run("sudo sleep 30 | cat", output=False, timeout=0.5)[0] == -124
+
+    assert shell.run('echo "${PIPESTATUS[*]}"', output=False)[1] == "124"
+
+
+def test_long_input(shell: ShellSession, tmp_path: Path) -> None:
+    text = "it's a line\n" * 20_000
+
+    result = shell.run(
+        f"cat <<'EOF' | sudo tee out >/dev/null\n{text}EOF", output=False
+    )
+
+    assert result == (0, "", "")
+    assert (tmp_path / "out").read_text(encoding="utf-8") == text
+
+
+def test_cd_back_fails_without_an_earlier_folder(shell: ShellSession) -> None:
+    shell.run("unset OLDPWD; sudo true", output=False)
+
+    assert shell.run("cd -", output=False)[0] != 0
+
+
+def test_cd_back_after_sudo(shell: ShellSession, tmp_path: Path) -> None:
+    (tmp_path / "build").mkdir()
+    shell.run("cd build\nsudo true", output=False)
+
+    assert shell.run("cd - >/dev/null; pwd", output=False)[1] == str(tmp_path.resolve())
+
+
+def test_set_a_exports_only_what_comes_after_it(shell: ShellSession) -> None:
+    shell.run("before=1; set -a; after=1", output=False)
+
+    _, inside, _ = shell.run("sudo env", output=False)
+    _, later, _ = shell.run("new=1; env", output=False)
+
+    for names in (inside, later):
+        assert "\nafter=1" in f"\n{names}"
+        assert "\nbefore=1" not in f"\n{names}"
+    assert "__gptme_before" not in inside
+    assert "\nnew=1" in f"\n{later}"
+
+
+@pytest.mark.parametrize("pid", ["$!", "${!}", '"$!"'])
+def test_background_pid_of_an_earlier_line(shell: ShellSession, pid: str) -> None:
+    status, _, stderr = shell.run(f"sleep 0.1 &\nsudo echo {pid}", output=False)
+
+    assert status != 0
+    assert "pid=$!" in stderr
+
+
+def test_background_pid_of_the_same_line(shell: ShellSession) -> None:
+    status, stdout, _ = shell.run('sleep 0.1 & sudo echo "$!"', output=False)
+
+    assert status == 0
+    assert stdout.isdigit()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sudo sed -i '$!d' file",
+        "cat <<'EOF' | sudo tee out\nkill $!\nEOF",
+        "sudo test ! -e x",
+        "sudo echo \\$!",
+    ],
+)
+def test_not_a_background_pid(command: str) -> None:
+    assert not shell_tty.needs_background_pid(command)
