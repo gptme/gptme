@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AudioLines, PhoneOff } from 'lucide-react';
+import { AudioLines, Mic, MicOff, PhoneOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useOptionalVoiceCall } from '@/contexts/VoiceCallContext';
 import { isVoiceCallActive } from '@/hooks/useVoiceSession';
@@ -53,6 +53,18 @@ export function ActiveVoiceCallBar() {
           Open chat
         </Button>
       )}
+      <Button
+        type="button"
+        variant={call.muted ? 'secondary' : 'ghost'}
+        size="sm"
+        className="h-7 gap-1 px-2"
+        onClick={call.toggleMute}
+        aria-label={call.muted ? 'Unmute microphone' : 'Mute microphone'}
+        aria-pressed={call.muted}
+      >
+        {call.muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+        {call.muted ? 'Unmute' : 'Mute'}
+      </Button>
       <Button
         type="button"
         variant="destructive"

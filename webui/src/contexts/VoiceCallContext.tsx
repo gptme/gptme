@@ -15,6 +15,8 @@ interface VoiceCallContextValue {
   state: VoiceState;
   error: string | null;
   level: number;
+  muted: boolean;
+  toggleMute: () => void;
   /** Conversation the current (or last) call is bound to. */
   conversationId: string | null;
   /** Server owning that conversation (null = the primary server). */
@@ -45,7 +47,7 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
   // cannot re-bind the current call to its conversation.
   const callGenRef = useRef(0);
 
-  const { start: startSession, stop: stopSession, sendText } = session;
+  const { start: startSession, stop: stopSession, sendText, toggleMute } = session;
   const start = useCallback<VoiceCallContextValue['start']>(
     (target, { client, serverId: owner = null, provider: chosenProvider }) => {
       const gen = ++callGenRef.current;
@@ -77,6 +79,8 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
       state: session.state,
       error: session.error,
       level: session.level,
+      muted: session.muted,
+      toggleMute,
       conversationId,
       serverId,
       provider,
@@ -88,6 +92,8 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
       session.state,
       session.error,
       session.level,
+      session.muted,
+      toggleMute,
       conversationId,
       serverId,
       provider,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { use$ } from '@legendapp/state/react';
-import { AudioLines, AudioLinesOff, ChevronDown, Loader2 } from 'lucide-react';
+import { AudioLines, AudioLinesOff, ChevronDown, Loader2, Mic, MicOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -193,6 +193,32 @@ export function VoiceButton({ conversationId, serverId, startConversation }: Pro
           <p>{label}</p>
         </TooltipContent>
       </Tooltip>
+
+      {isActive && !isLoading && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={call.toggleMute}
+              className={[
+                'h-7 w-7 shrink-0 rounded-full transition-colors coarse:h-11 coarse:w-10',
+                call.muted
+                  ? 'text-amber-500 hover:text-amber-600'
+                  : 'text-muted-foreground hover:text-foreground',
+              ].join(' ')}
+              aria-label={call.muted ? 'Unmute microphone' : 'Mute microphone'}
+              aria-pressed={call.muted}
+            >
+              {call.muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">
+            <p>{call.muted ? 'Unmute microphone' : 'Mute microphone'}</p>
+          </TooltipContent>
+        </Tooltip>
+      )}
 
       {provider && providers.length > 1 && (
         <DropdownMenu>

@@ -4,10 +4,16 @@ import { MemoryRouter } from 'react-router-dom';
 import { ActiveVoiceCallBar } from '../ActiveVoiceCallBar';
 
 const mockStop = jest.fn();
-let mockCall: { state: string; conversationId: string | null; serverId: string | null } | null =
-  null;
+const mockToggleMute = jest.fn();
+let mockCall: {
+  state: string;
+  conversationId: string | null;
+  serverId: string | null;
+  muted?: boolean;
+} | null = null;
 jest.mock('@/contexts/VoiceCallContext', () => ({
-  useOptionalVoiceCall: () => (mockCall ? { ...mockCall, stop: mockStop } : null),
+  useOptionalVoiceCall: () =>
+    mockCall ? { muted: false, ...mockCall, stop: mockStop, toggleMute: mockToggleMute } : null,
 }));
 
 function renderAt(path: string) {
@@ -21,12 +27,15 @@ function renderAt(path: string) {
 describe('ActiveVoiceCallBar', () => {
   beforeEach(() => {
     mockStop.mockReset();
+    mockToggleMute.mockReset();
     mockCall = { state: 'recording', conversationId: 'chat-1', serverId: null };
   });
 
-  it('shows a live call on other pages and ends it', () => {
+  it('shows a live call on other pages, toggles mute, and ends it', () => {
     renderAt('/settings');
     expect(screen.getByRole('status', { name: 'Voice call active' })).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Mute microphone' }).click();
+    expect(mockToggleMute).toHaveBeenCalled();
     screen.getByRole('button', { name: 'End voice call' }).click();
     expect(mockStop).toHaveBeenCalled();
   });

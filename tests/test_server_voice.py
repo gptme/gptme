@@ -606,13 +606,14 @@ def test_start_spawns_one_loopback_sidecar_per_configured_provider(
     )
     mgr.start()
 
-    assert list(mgr.sidecars) == ["openai"]
+    assert list(mgr.sidecars) == ["openai", "gpt-live"]
     assert mgr.unavailable == {"grok": "XAI_API_KEY not set"}
     (args, env) = spawned[0]
     assert args[:1] == ["gptme-voice-server"]
     assert args[args.index("--host") + 1] == "127.0.0.1"
     assert args[args.index("--provider") + 1] == "openai"
     assert "--enable-browser-transport" in args
+    assert spawned[1][0][spawned[1][0].index("--provider") + 1] == "gpt-live"
     assert env["GPTME_VOICE_BROWSER_SECRET"] == mgr.secret
     assert env["GPTME_VOICE_GPTME_SERVER_URL"] == "http://127.0.0.1:5700"
     assert env["GPTME_VOICE_GPTME_SERVER_KEY"] == "tok"
