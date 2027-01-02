@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..logmanager import LogManager
@@ -311,23 +311,26 @@ def cmd_undo(ctx: CommandContext) -> None:
     # partly undone turn, which is named below.
     offered = (*turns, part[1]) if part else tuple(turns)
     for turn in turns:
-        for command_line in file_history.commands_in_turn(
-            messages, turn, from_index=cut
-        ):
-            print(
-                "Not taken back, this command may have changed files: "
-                f"{sanitize_for_prompt(command_line)}"
+        notes = [
+            "Not taken back, this command may have changed files: "
+            f"{sanitize_for_prompt(command_line)}"
+            for command_line in file_history.commands_in_turn(
+                messages, turn, from_index=cut
             )
-        for edit in file_history.edits_without_history(
-            ctx.manager.logdir, messages, turn, from_index=cut
-        ):
-            print(
-                "Not taken back, no earlier version was kept: "
-                f"{sanitize_for_prompt(edit)}"
+        ]
+        notes += [
+            f"Not taken back, no earlier version was kept: {sanitize_for_prompt(edit)}"
+            for edit in file_history.edits_without_history(
+                ctx.manager.logdir, messages, turn, from_index=cut
             )
+        ]
+        for note in notes:
+            print(note)
         # The messages are gone already: one unreadable record must not hide the rest.
         try:
-            _offer_take_back(ctx.manager.logdir, turn, keep=offered, ask=ctx.ask)
+            _offer_take_back(
+                ctx.manager.logdir, turn, keep=offered, ask=ctx.ask, notes=notes
+            )
         except (OSError, ValueError) as e:
             print(
                 "Could not take back all files of that turn: "
@@ -422,11 +425,13 @@ def _offer_take_back(
     turn: str,
     keep: tuple[str, ...] = (),
     ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None,
+    notes: "Sequence[str]" = (),
 ) -> None:
     """Name the files a turn changed and, with somebody at the keyboard, offer them back.
 
     ``keep`` are the turns this undo still offers; making room must not drop them.
-    ``ask`` shows a question in a dialog instead of in the terminal.
+    ``ask`` shows a question in a dialog instead of in the terminal. What was printed
+    so far may not be on the screen then, so the dialog repeats ``notes``.
     """
     from ..config.trust import can_prompt, sanitize_for_prompt
     from ..hooks.elicitation import ElicitationRequest
@@ -473,7 +478,7 @@ def _offer_take_back(
             differences = _differences(logdir, turn, offered)
         except KeyboardInterrupt:  # comparing two large files can take long
             differences = "\nStopped comparing the files."
-        details = "\n".join([*listing, differences])
+        details = "\n".join([*notes, *listing, differences])
         if not agrees_in_dialog("Take the files back too?", details):
             print("The files stay as they are.")
             return

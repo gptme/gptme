@@ -109,6 +109,32 @@ async def test_a_file_changed_since_needs_a_second_yes(
 
 
 @pytest.mark.asyncio
+async def test_the_dialog_names_what_cannot_be_taken_back(
+    app: GptmeApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Command output is shown only at the end, so the warning is in the dialog."""
+    app.manager.append(Message("assistant", "```shell\nmake install\n```"))
+    states: list[str] = []
+    take_back = file_history.take_back
+
+    def recorded(*args, **kwargs):
+        states.append(app.state)
+        return take_back(*args, **kwargs)
+
+    monkeypatch.setattr(file_history, "take_back", recorded)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        app._handle_command("/undo 3", from_user=True)
+        shown = await _question(app, pilot)
+        assert "may have changed files: make install" in shown
+        await pilot.press("y")
+        await _until(pilot, lambda: not app.generating)
+        info = "\n".join(str(w.render()) for w in app.query(InfoMessage))
+        assert "may have changed files: make install" in info
+    assert states == ["running /undo…"]
+
+
+@pytest.mark.asyncio
 async def test_ctrl_c_while_comparing_still_asks_for_every_turn(
     app: GptmeApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
