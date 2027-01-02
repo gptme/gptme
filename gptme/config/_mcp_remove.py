@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from io import StringIO
+
 import tomlkit
 import tomlkit.exceptions
 
@@ -41,7 +43,8 @@ def cut_mcp_servers(text: str, indexes: list[int], expected: str) -> str | None:
     source boundaries confirmed by its parser, and require exact data equality
     with its ordinary removal (including an explicit empty ``servers`` list).
     """
-    lines = text.splitlines(keepends=True)
+    # Unlike str.splitlines(), TOML does not end comments at U+2028/U+0085.
+    lines = StringIO(text).readlines()
     headers = _headers(lines)
     starts = [i for i, path, aot in headers if path == ("mcp", "servers") and aot]
     for index in reversed(indexes):

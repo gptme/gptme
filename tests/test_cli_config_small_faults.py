@@ -223,6 +223,26 @@ def test_mcp_remove_ignores_headers_inside_strings(tmp_path: Path, header: str):
     assert tomlkit.parse(text)["mcp"]["servers"] == []
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_mcp_remove_does_not_split_unicode_inside_comments(
+    tmp_path: Path, separator: str
+):
+    note = f"# note{separator}[not a header]\n"
+    result = _run(
+        tmp_path,
+        "gptme-util",
+        "mcp",
+        "remove",
+        "a",
+        config=note + SERVERS,
+    )
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert text.startswith(note)
+    assert "# My providers: ask Anna for the key\n[[providers]]" in text
+    assert [s["name"] for s in tomlkit.parse(text)["mcp"]["servers"]] == ["b"]
+
+
 @pytest.mark.parametrize("name", ["a", "b"])
 def test_mcp_remove_with_multiline_value_before_second_server(
     tmp_path: Path, name: str
