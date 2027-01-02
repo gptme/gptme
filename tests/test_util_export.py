@@ -597,11 +597,22 @@ def test_exported_times_keep_their_offset(tmp_path):
         ("```shell\nls\n```", ""),
         ("```inline``` code", ""),
         ("1. ```py\n   x\n   ```", ""),
+        ("<!-- note", "\n-->"),
+        ("text\n\n  <!-- note\n\n```py\nx", "\n-->"),
+        ("<PRE>\na\n\nb", "\n</pre>"),
+        ("<script>\nlet a = 1;", "\n</script>"),
+        ("<?php", "\n?>"),
+        ("<!DOCTYPE html", "\n>"),
+        ("<![CDATA[ x", "\n]]>"),
+        ("<!-- note -->", ""),
+        ("<div>\nx", ""),
+        ("say <!-- in a sentence", ""),
+        ("- <!-- in a list", ""),
         ("plain", ""),
     ],
 )
-def test_markdown_closes_a_code_block_cut_short(tmp_path, content, closing):
-    """A reply stopped in a code block must not take the later messages into it."""
+def test_markdown_closes_a_block_cut_short(tmp_path, content, closing):
+    """A message that leaves a block open must not take the later ones into it."""
     output = tmp_path / "export.md"
     log = Log([Message("assistant", content), Message("user", "next question")])
     export_chat_to_markdown("synthetic", log, output)
