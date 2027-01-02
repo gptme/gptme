@@ -381,7 +381,7 @@ class TestInterruptNonexistentConversation:
 class TestStepEndpoint:
     """Test POST /api/v2/conversations/<id>/step validation."""
 
-    @pytest.mark.slow
+    @pytest.mark.usefixtures("no_step_startup_wait")
     @pytest.mark.parametrize("peer_session", [False, True])
     def test_step_supersedes_unanswered_approvals(
         self, conv, client: FlaskClient, peer_session
@@ -2359,6 +2359,7 @@ class TestToolConfirmEndpoint:
             "max_tokens": None,
             "temperature": None,
             "top_p": None,
+            "stream": None,
         }
 
     def test_skip_leaves_epoch_to_the_running_sibling_worker(
@@ -2665,6 +2666,18 @@ class TestToolConfirmEndpoint:
             assert tool_id in session.pending_tools
         finally:
             session.pending_tools.pop(tool_id, None)
+
+    def test_tool_confirm_openapi_description_matches_editable_allowlist(self):
+        """OpenAPI docs for ToolConfirmRequest.content name the exact editable allowlist."""
+        from gptme.server.api_v2_common import _CONTENT_EDITABLE_TOOLS
+        from gptme.server.openapi_docs import ToolConfirmRequest
+
+        description = ToolConfirmRequest.model_fields["content"].description or ""
+        assert "tools that run args rather than content" not in description
+        for tool in sorted(_CONTENT_EDITABLE_TOOLS):
+            assert tool in description
+        assert "native tool calls" in description
+        assert "all other tools" in description
 
     @pytest.mark.parametrize(
         ("tooluse", "edited"),
@@ -4666,6 +4679,10 @@ def test_classify_generation_error_payment(raw):
         "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
         "Daily allowance used, resets at midnight UTC",
         "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
+        # gptme/gptme#6857: numbers outside an HTTP version carry information.
+        "Payment required: $5.00",
+        "Payment Required 1005",
+        "Payment required 2026-12-31",
     ],
 )
 def test_classify_generation_error_keeps_the_payment_reason(reason):

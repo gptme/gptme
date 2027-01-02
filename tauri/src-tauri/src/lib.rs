@@ -28,6 +28,7 @@ mod computer_permissions;
 mod deep_link_handler;
 mod downloads;
 mod lan_access;
+mod private_dirs;
 mod redact;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
 
@@ -970,6 +971,7 @@ pub fn run() {
             get_lan_access_status,
         ])
         .setup(|app| {
+            private_dirs::make_private(app.handle());
             log::info!("Starting gptme application");
 
             // Build the config-defined main window here instead of letting

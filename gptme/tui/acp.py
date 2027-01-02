@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -19,7 +20,7 @@ from textual.widgets import Static
 from ..acp.client import GptmeAcpClient
 from ..config.trust import sanitize_for_prompt
 from ..util.conversation_ids import conversation_id_lookup_error
-from .app import ChatInput, ChatScroll
+from .app import ChatInput, ChatScroll, _join_queued_prompts, _restore_input_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -63,11 +64,25 @@ def _details(call: Any) -> str:
     return "\n".join(parts)
 
 
+def _transcript_text(text: str) -> str:
+    """Agent output for the transcript, where nothing is approved.
+
+    As strict as a confirmation prompt about what can redraw or reorder the screen,
+    but tabs, Windows line ends and joined emoji are ordinary text here.
+    """
+    text = re.sub(r"\r(?=\n|\Z)", "", text)
+    return "".join(
+        part
+        if part in ("\t", "\u200d")
+        else sanitize_for_prompt(part, allow_newlines=True)
+        for part in re.split("([\t\u200d])", text)
+    )
+
+
 def _show_call(row: Static, call: Any, status: str) -> None:
     row.update(
-        sanitize_for_prompt(
-            f"{call.title or call.tool_call_id} • {status}\n{_details(call)}",
-            allow_newlines=True,
+        _transcript_text(
+            f"{call.title or call.tool_call_id} • {status}\n{_details(call)}"
         )
     )
 
@@ -158,6 +173,7 @@ class AcpApp(App[None]):
         self._dialog: PermissionScreen | None = None
         self._calls: dict[str, tuple[Static, Any]] = {}
         self._message: Static | None = None
+        self._held_cr = ""
         self._chat = ChatScroll()
         self._composer = ChatInput()
         self._status = Static(markup=False, id="status")
@@ -189,7 +205,6 @@ class AcpApp(App[None]):
     def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         if event.value.strip():
             self._composer._push_history(event.value)
-            self._composer.clear()
             self._prompts.put_nowait(event.value)
             self._state(self._current_state)
 
@@ -287,8 +302,15 @@ class AcpApp(App[None]):
             self.exit()
             return
         self.cancelling = True
+        queued = []
         while not self._prompts.empty():
-            self._prompts.get_nowait()
+            queued.append(self._prompts.get_nowait())
+        if queued:  # hand it back instead of sending it, as without --acp
+            draft = self._composer._expand_pastes(self._composer.text)
+            self._composer._pastes.clear()
+            self._composer._set_text(
+                _restore_input_text(draft, _join_queued_prompts(queued))
+            )
         self._state("Cancelling")
         try:
             await self.client.cancel(self.session_id)
@@ -306,9 +328,12 @@ class AcpApp(App[None]):
                 classes=role,
             )
             self._chat.mount(self._message)
-        self._message.update(
-            str(self._message.content) + sanitize_for_prompt(text, allow_newlines=True)
-        )
+            self._held_cr = ""
+        # A chunk can end between the two characters of a line end: what a "\r" is
+        # depends on what follows it.
+        text = self._held_cr + text
+        self._held_cr = "\r" if text.endswith("\r") else ""
+        self._message.update(str(self._message.content) + _transcript_text(text))
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         if self.session_id and session_id != self.session_id:

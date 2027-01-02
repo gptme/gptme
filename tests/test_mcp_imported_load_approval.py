@@ -14,6 +14,7 @@ import pytest
 
 from gptme.commands import handle_cmd
 from gptme.config import Config, get_config, set_config
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import (
     ConfirmationResult,
     HookType,
@@ -138,7 +139,7 @@ def test_auto_answer_approves_only_that_load(marker: Path):
 def test_cli_decline(marker: Path):
     cli_confirm.register()
     with patch.object(cli_confirm, "prompt_alert", return_value="n"):
-        assert model_load() == "Cancelled"
+        assert model_load() == DECLINED_CONTENT
     assert not marker.exists()
 
 

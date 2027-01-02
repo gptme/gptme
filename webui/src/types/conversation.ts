@@ -18,6 +18,8 @@ export interface SourceDescriptor {
 }
 
 export interface MessageMetadata {
+  /** What a slash command answered; the model does not reply to it. */
+  command_output?: boolean;
   model?: string;
   /** The subprovider that actually served the request (set when OpenRouter auto-routed
    *  to a different provider than what the model string alone implies). Format:
@@ -28,6 +30,9 @@ export interface MessageMetadata {
   tool?: string;
   /** Output's call index within the assistant message, including markdown/XML calls. */
   tool_call?: number;
+  approval_source?: 'risk_class' | 'turn' | 'session_policy' | null;
+  risk_class?: string | null;
+  approval_reason?: string | null;
   tool_status?: 'failed' | 'denied';
   /** Set on the system notice announcing a subagent's result. */
   subagent_completion?: { agent_id: string; status: string };
@@ -35,6 +40,8 @@ export interface MessageMetadata {
   sources?: SourceDescriptor[];
   /** Set on user-role messages the harness sent itself (completion nudges). */
   harness_nudge?: boolean;
+  /** Hidden marker: the turn ended on an empty reply after a tool result. */
+  empty_reply?: boolean;
   /** Set on generated user messages that are context for the model, not a request. */
   context_only?: boolean;
   /** Set on the user message that starts a compaction checkpoint turn. */
@@ -42,6 +49,11 @@ export interface MessageMetadata {
   /** The `_sendId` the message was sent with, by any window. */
   client_id?: string;
 }
+
+export type ToolApproval = Pick<
+  MessageMetadata,
+  'approval_source' | 'risk_class' | 'approval_reason'
+>;
 
 export interface Message {
   role: MessageRole;
@@ -100,6 +112,8 @@ export interface ToolUse {
   editable?: boolean;
   // Why the guardrail warns about this call, in words for the user
   guardrail_warning?: string | null;
+  // What a save changes in the file that is there now; absent for a new file
+  diff?: string;
 }
 
 export interface ConversationSummary {
@@ -144,7 +158,7 @@ export interface GenerateCallbacks {
   onToken?: (token: string) => void;
   onComplete?: (message: Message) => void;
   onToolOutput?: (message: Message) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, message?: Message) => void;
 }
 
 /** A failed model request that the server is about to attempt again. */
@@ -154,4 +168,20 @@ export interface GenerationRetry {
   /** Seconds until the next attempt. */
   delay: number;
   reason: string;
+}
+
+/** A conversation found by what was said in it (GET /api/v2/search/messages). */
+export interface TextHit {
+  id: string;
+  /** Client-only identity of the server that returned this hit. */
+  serverId?: string;
+  name: string;
+  modified: number;
+  /** Absolute position in the log of the first matching message. */
+  message_index: number;
+  role: string;
+  /** The line around the match, in three parts. */
+  before: string;
+  match: string;
+  after: string;
 }

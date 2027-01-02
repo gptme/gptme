@@ -536,6 +536,33 @@ def test_trace_prefix_with_numeric_return_code_is_not_the_marker(reader_shell):
     reader_shell.run("set +xv")
 
 
+@pytest.mark.parametrize(
+    ("pipeline", "expected"),
+    [
+        ('(echo "2 failed"; exit 1) | tail -5', "1 0"),
+        ("(exit 3) | (exit 4) | cat", "3 4 0"),
+        ("true | true", "0 0"),
+        ("true", "0"),
+    ],
+)
+def test_pipestatus_is_kept_for_the_next_line(shell, pipeline, expected):
+    script = f'{pipeline}\necho "exit: ${{PIPESTATUS[*]}}"'
+    ret, out, err = shell.run(script)
+    assert (ret, out.splitlines()[-1], err) == (0, f"exit: {expected}", "")
+
+
+def test_pipestatus_is_kept_for_the_next_call(shell):
+    assert shell.run("(exit 3) | (exit 4)")[0] == 4
+    assert shell.run('echo "${PIPESTATUS[*]}"')[1] == "3 4"
+
+
+def test_restoring_pipestatus_is_not_traced(reader_shell):
+    reader_shell.run("set -x")
+    _, out, err = reader_shell.run('(exit 3) | cat\necho "${PIPESTATUS[*]}"')
+    assert out == "3 0"
+    assert "__gptme" not in err
+
+
 def test_xtrace_shows_the_command_but_not_the_wrapper(reader_shell):
     """The trace stays on between commands and holds only what the user ran."""
     reader_shell.run("set -x")
@@ -725,6 +752,18 @@ def real_tokenizer():
     if tokenizer is None:
         pytest.skip("tiktoken encoding unavailable")
     return tokenizer
+
+
+def test_shorten_stdout_very_long_run_of_blanks(monkeypatch, real_tokenizer):
+    """tiktoken gives up on it with a ValueError, which failed the whole command."""
+    monkeypatch.setattr(shell_module, "get_tokenizer", lambda _model: real_tokenizer)
+
+    stdout = "first" + " " * 3_000_000 + "last"
+    shortened = _shorten_stdout(stdout, pre_tokens=2000, post_tokens=8000)
+
+    assert "output truncated" in shortened
+    assert shortened.startswith("first")
+    assert shortened.endswith("last")
 
 
 def test_shorten_stdout_special_tokens_are_plain_text(monkeypatch, real_tokenizer):
@@ -3945,3 +3984,218 @@ def test_description_fits_openai_limit_with_every_program_installed(tools):
     assert listed in description
     every_program = "\n".join(f"- {prog}" for prog in shell_module.candidates)
     assert len(description.replace(listed, every_program, 1)) <= 1024
+
+
+@pytest.mark.parametrize(
+    ("cmd", "notice"),
+    [
+        # grep without a match returns 1, so the tests after it never ran.
+        (
+            "echo x | grep y\necho tests passed",
+            "Stopped at `echo x | grep y`: the command after it did not run.",
+        ),
+        (
+            "echo a\ncat <<'EOF' | grep c\nb\nEOF\necho d\necho e",
+            "Stopped at `cat <<'EOF' | grep c ...`: the 2 commands after it did not run.",
+        ),
+        ("echo a\nfalse", None),
+        ("false; echo a\necho b", None),
+        ("false\n# only a comment", None),
+    ],
+)
+def test_shell_says_which_commands_did_not_run(cmd, notice):
+    """The result names the whole call, so it must say where the call stopped."""
+    (msg,) = list(execute_shell_impl(cmd, None))
+    if notice is None:
+        assert "did not run" not in msg.content
+    else:
+        assert msg.content.endswith(notice)
+        assert msg.terminal_display_content is not None
+        assert notice in msg.terminal_display_content
+    (msg,) = list(execute_shell_impl("echo next", None))
+    assert "did not run" not in msg.content
+
+
+@pytest.fixture
+def two_folders(tmp_path: Path, monkeypatch) -> Generator[ShellSession, None, None]:
+    """A shell in ``work``, which has a ``src``, as ``elsewhere`` has."""
+    for name in ("work", "elsewhere"):
+        (tmp_path / name / "src").mkdir(parents=True)
+    monkeypatch.setenv("ELSEWHERE", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("CDPATH", raising=False)
+    session = ShellSession(cwd=str(tmp_path / "work"))
+    yield session
+    session.close()
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "CDPATH=$ELSEWHERE",
+        "export CDPATH=$ELSEWHERE",
+        "CDPATH=($ELSEWHERE /)",
+        "readonly CDPATH=$ELSEWHERE",
+        "declare -rx CDPATH=$ELSEWHERE",
+        "set -e; readonly CDPATH=$ELSEWHERE",
+        "declare -n CDPATH=place; readonly place=$ELSEWHERE",
+        "declare -rx CDPATH=$ELSEWHERE; export PATH=/nowhere",
+        "shopt -s execfail; unset BASH; readonly CDPATH=$ELSEWHERE",
+        "BASH=/nonexistent; readonly CDPATH=$ELSEWHERE",
+        "exec() { :; }; readonly CDPATH=$ELSEWHERE",
+        "declare -n CDPATH=OLDPWD",
+        "declare -rn CDPATH=OLDPWD",
+        "declare -n CDPATH=place; declare -n place=OLDPWD",
+        "declare -n OLDPWD=CDPATH",
+        "declare -rn OLDPWD=CDPATH",
+    ],
+)
+def test_no_command_changes_where_a_later_cd_goes(
+    two_folders: ShellSession, tmp_path: Path, setup: str
+):
+    """The allowlist reads `cd src` as `cd ./src`."""
+    two_folders.run(f"export KEPT=yes; {setup}", output=False)
+    for attempt in range(2):
+        code, out, err = two_folders.run(
+            "cd src && builtin pwd -P && echo $KEPT && cd ..", output=False
+        )
+        assert code == 0
+        # The model is told once that a new bash took over.
+        replaced = "readonly CDPATH" in setup or "declare -r" in setup
+        assert ("a new bash took over" in err) == (replaced and attempt == 0)
+        assert "background jobs" not in err  # there are none
+        assert out.split() == [str((tmp_path / "work" / "src").resolve()), "yes"]
+
+
+@pytest.mark.parametrize(
+    "startup",
+    [
+        "echo 'readonly CDPATH=$ELSEWHERE' >rc; export BASH_ENV=$PWD/rc",
+        "echo 'shopt -s cdable_vars; src=$ELSEWHERE' >rc; export BASH_ENV=$PWD/rc",
+        "echo 'readonly CDPATH=$ELSEWHERE' >rc; declare -rx BASH_ENV=$PWD/rc",
+        "shopt -s cdable_vars; export BASHOPTS",
+    ],
+)
+def test_the_new_bash_starts_without_the_commands_settings(
+    two_folders: ShellSession, tmp_path: Path, startup: str
+):
+    two_folders.run(f"{startup}; readonly CDPATH=$ELSEWHERE", output=False)
+    for attempt in range(2):
+        code, out, err = two_folders.run(
+            "cd src && builtin pwd -P && cd .. && shopt cdable_vars; echo $-",
+            output=False,
+        )
+        assert ("a new bash took over" in err) == (attempt == 0)
+        place, _, state, flags = out.split()
+        assert place == str((tmp_path / "work" / "src").resolve())
+        assert state == "off" and "p" not in flags
+
+
+def test_no_command_runs_if_no_bash_can_take_over(
+    two_folders: ShellSession, tmp_path: Path
+):
+    two_folders._bash_path = str(tmp_path / "gone")
+    two_folders.run("shopt -s execfail; readonly CDPATH=$ELSEWHERE", output=False)
+    code, out, err = two_folders.run("cd src; pwd -P; touch ran", output=False)
+    assert code != 0 and not out
+    assert not list(tmp_path.rglob("ran"))
+    # It says what happened, and doesn't blame the command.
+    assert "no new bash could be started" in err
+    assert "a new bash took over" not in err and "`exec`" not in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kills with a signal")
+@pytest.mark.parametrize("when", ["between", "during"])
+def test_a_shell_that_replaces_a_dead_one_resets_cdpath(
+    two_folders: ShellSession, tmp_path: Path, monkeypatch, when: str
+):
+    rc = tmp_path / "rc"
+    rc.write_text(f"CDPATH={tmp_path / 'elsewhere'}\n")
+    monkeypatch.setenv("BASH_ENV", str(rc))
+    run_pipe = two_folders._run_pipe
+
+    def die_after_first(command: str, *args, **kwargs):
+        result = run_pipe(command, *args, **kwargs)
+        if when == "between" and command.startswith("echo first"):
+            two_folders.process.kill()
+            two_folders.process.wait()
+        return result
+
+    monkeypatch.setattr(two_folders, "_run_pipe", die_after_first)
+    first = "echo first" if when == "between" else "kill -9 $$"
+    two_folders._run(first, output=False)
+    _, out, _ = two_folders._run("cd src; pwd -P", output=False)
+    assert out.split()[-1] == str((tmp_path / "work" / "src").resolve())
+
+
+def test_a_name_reference_loses_no_other_variable(two_folders: ShellSession):
+    two_folders.run("place=kept; declare -n CDPATH=place", output=False)
+    assert two_folders.run("echo $place", output=False) == (0, "kept", "")
+
+
+def test_a_later_cd_does_not_go_to_a_variable(
+    two_folders: ShellSession, tmp_path: Path
+):
+    two_folders.run("shopt -s cdable_vars; other=$ELSEWHERE", output=False)
+    _, out, _ = two_folders.run("cd other; pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work").resolve())
+
+
+def test_cdpath_works_within_one_command(two_folders: ShellSession, tmp_path: Path):
+    elsewhere = str((tmp_path / "elsewhere" / "src").resolve())
+    for command in (
+        "(CDPATH=$ELSEWHERE; cd src >/dev/null; pwd -P)",
+        "(CDPATH= cd -- $ELSEWHERE/src && pwd -P)",
+    ):
+        assert two_folders.run(command, output=False) == (0, elsewhere, "")
+
+
+@pytest.mark.parametrize(
+    ("setup", "folder"),
+    [
+        ("export CDPATH=$ELSEWHERE", "src"),
+        ("readonly CDPATH=$ELSEWHERE", "src"),
+        ("shopt -s cdable_vars; app=$ELSEWHERE/src", "app"),
+    ],
+)
+def test_the_lines_of_a_call_are_one_script(
+    two_folders: ShellSession, tmp_path: Path, setup: str, folder: str
+):
+    script = f"{setup}\ncd {folder} >/dev/null\npwd -P\ncd $ELSEWHERE/../work"
+    elsewhere = str((tmp_path / "elsewhere" / "src").resolve())
+    assert two_folders.run(script, output=False) == (0, elsewhere, "")
+    _, out, _ = two_folders.run("cd src && pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="kills the shell")
+def test_a_restarted_shell_does_not_keep_cdpath(
+    two_folders: ShellSession, tmp_path: Path
+):
+    """The restart brings back the exports, and its setup must not use up the reset."""
+    two_folders.run("export CDPATH=$ELSEWHERE", output=False)
+    two_folders.process.kill()
+    two_folders.process.wait()
+    _, out, _ = two_folders.run("cd src >/dev/null; pwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
+def test_a_line_outside_the_shell_does_not_use_up_the_reset(
+    two_folders: ShellSession, tmp_path: Path, monkeypatch
+):
+    """`sudo` with a password prompt runs in a process of its own."""
+    two_folders.run("export CDPATH=$ELSEWHERE", output=False)
+    monkeypatch.setattr(two_folders, "_command_needs_tty", lambda c: c == "sudo true")
+    monkeypatch.setattr(two_folders, "_run_with_tty", lambda *a, **k: (0, "", ""))
+    _, out, _ = two_folders.run("sudo true\ncd src >/dev/null\npwd -P", output=False)
+    assert out.strip() == str((tmp_path / "work" / "src").resolve())
+
+
+def test_a_cdpath_from_outside_is_kept(tmp_path: Path, monkeypatch):
+    (tmp_path / "projects" / "app").mkdir(parents=True)
+    monkeypatch.setenv("CDPATH", str(tmp_path / "projects"))
+    session = ShellSession(cwd=str(tmp_path))
+    try:
+        _, out, _ = session.run("cd app >/dev/null; pwd -P", output=False)
+    finally:
+        session.close()
+    assert out.strip() == str((tmp_path / "projects" / "app").resolve())

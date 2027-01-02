@@ -285,7 +285,7 @@ function Terminal() {
         </div>
       </div>
       <figcaption className="text-right text-[13px] text-muted-text max-sm:text-left max-sm:text-xs">
-        Illustrative session. The live site replays a recorded run.
+        A made-up example session
       </figcaption>
     </figure>
   );
@@ -521,7 +521,7 @@ function Models() {
             {[
               {
                 note: "# the subscription you already pay for — nothing per token",
-                cmds: ["gptme -m openai-subscription/gpt-6-astra", "gptme -m grok-subscription/grok-4.6"],
+                cmds: ["gptme -m openai-subscription/gpt-6-astra", "gptme -m grok-subscription/grok-4.7"],
               },
               {
                 note: "# open-weight flash models: high volume at a fraction of the cost",

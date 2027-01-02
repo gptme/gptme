@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from gptme.hooks import (
+    ConfirmationResult,
     HookRegistry,
     HookType,
     get_registry,
@@ -65,7 +66,9 @@ def test_file_write_hook_payloads(
     path = tmp_path / "file.txt"
     if original is not None:
         path.write_bytes(original)
-    monkeypatch.setattr(save, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        save, "get_confirmation", lambda **_: ConfirmationResult.confirm()
+    )
     execute = save.execute_append if operation == "append" else save.execute_save
     messages = list(execute(None, None, {"path": str(path), "content": "added"}))
 
@@ -105,15 +108,13 @@ def test_append_refusal_emits_no_save_hooks(
 ) -> None:
     path = tmp_path / "file.txt"
     content = "added"
-    monkeypatch.setattr(save, "confirm", lambda *args, **kwargs: False)
+    monkeypatch.setattr(save, "get_confirmation", lambda **_: ConfirmationResult.skip())
     if refusal == "folder":
         path = tmp_path / "missing" / "file.txt"
     elif refusal == "confirmation":
-        from gptme.hooks import ConfirmAction, ConfirmationResult
-
         monkeypatch.setattr(
             "gptme.hooks.get_confirmation",
-            lambda **kwargs: ConfirmationResult(ConfirmAction.SKIP),
+            lambda **kwargs: ConfirmationResult.skip(),
         )
         path.write_text("before\n")
     elif refusal == "empty":
@@ -148,7 +149,9 @@ def test_append_failed_write_emits_no_post(
     path = tmp_path / "file.txt"
     if original is not None:
         path.write_bytes(original)
-    monkeypatch.setattr(save, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        save, "get_confirmation", lambda **_: ConfirmationResult.confirm()
+    )
 
     def failed_open(*args: Any, **kwargs: Any) -> None:
         raise OSError("write denied")
@@ -222,7 +225,9 @@ def test_append_relative_path_missing_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_events: list
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(save, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        save, "get_confirmation", lambda **_: ConfirmationResult.confirm()
+    )
     path = Path("nested/file.txt")
 
     list(save.execute_append("added", [str(path)], None))
@@ -238,7 +243,9 @@ def test_append_pre_created_destination_retains_initial_created_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_events: list
 ) -> None:
     path = tmp_path / "file.txt"
-    monkeypatch.setattr(save, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        save, "get_confirmation", lambda **_: ConfirmationResult.confirm()
+    )
 
     def create(
         log: Any, workspace: Path | None, path: Path, content: str

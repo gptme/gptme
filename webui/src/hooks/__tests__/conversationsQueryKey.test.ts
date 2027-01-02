@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
+import { composerDraftKey } from '@/utils/composerDraft';
+import { findOrCreateServerByUrl, serverRegistry$, updateServer } from '@/stores/servers';
 import {
   conversationsCredentialsScope,
   conversationsDataQueryKey,
@@ -87,6 +89,84 @@ describe('conversationsQueryKey', () => {
     expect(scope('opaque-token')).toMatch(/^token-[0-9a-f]{16}$/);
     expect(scope('opaque-token')).not.toBe(scope('opaque-tokeN'));
     expect(scope('opaque-token-1')).not.toBe(scope('opaque-token-2'));
+  });
+
+  describe('the gptme.ai app pass', () => {
+    const INSTANCE = 'https://gptme.ai/api/v1/instances/abc';
+    const owner = (authToken: string, baseUrl = INSTANCE) => ({
+      baseUrl,
+      useAuthToken: true,
+      authToken,
+    });
+    // What the app stores when the exchange names the account (connectionConfig.ts).
+    const signIn = (token: string, account: string | null, baseUrl = INSTANCE) =>
+      findOrCreateServerByUrl(baseUrl, {
+        authToken: token,
+        useAuthToken: true,
+        passAccount: account ? { token, id: account } : null,
+      });
+
+    afterEach(() => {
+      serverRegistry$.set({ servers: [], activeServerId: '', connectedServerIds: [] });
+    });
+
+    it('keeps the unsent message when the same account signs in again with a new pass', () => {
+      signIn('gptme_pat_first', 'account-1');
+      const before = composerDraftKey(owner('gptme_pat_first'), 'chat-1');
+      signIn('gptme_pat_second', 'account-1');
+      expect(composerDraftKey(owner('gptme_pat_second'), 'chat-1')).toBe(before);
+      expect(conversationsCredentialsScope(owner('gptme_pat_second'))).toBe('user-account-1');
+    });
+
+    it('gives another account on the same instance its own draft', () => {
+      signIn('gptme_pat_first', 'account-1');
+      const first = composerDraftKey(owner('gptme_pat_first'), 'chat-1');
+      signIn('gptme_pat_second', 'account-2');
+      expect(composerDraftKey(owner('gptme_pat_second'), 'chat-1')).not.toBe(first);
+    });
+
+    it('keeps the account when the same pass is opened again without one', () => {
+      signIn('gptme_pat_first', 'account-1');
+      findOrCreateServerByUrl(INSTANCE, { authToken: 'gptme_pat_first', useAuthToken: true });
+      expect(conversationsCredentialsScope(owner('gptme_pat_first'))).toBe('user-account-1');
+    });
+
+    it('keeps no copy of the pass once the sign-in is removed', () => {
+      const server = signIn('gptme_pat_first', 'account-1');
+      updateServer(server.id, { authToken: null, useAuthToken: false });
+      expect(serverRegistry$.get().servers.find((s) => s.id === server.id)?.passAccount).toBeNull();
+    });
+
+    it('hashes a pass that no sign-in named an account for', () => {
+      signIn('gptme_pat_first', null);
+      signIn('gptme_pat_second', null);
+      expect(conversationsCredentialsScope(owner('gptme_pat_first'))).toMatch(
+        /^token-[0-9a-f]{16}$/
+      );
+      expect(composerDraftKey(owner('gptme_pat_first'))).not.toBe(
+        composerDraftKey(owner('gptme_pat_second'))
+      );
+    });
+
+    it('does not carry an account over to a pass that replaced it without naming one', () => {
+      signIn('gptme_pat_first', 'account-1');
+      signIn('gptme_pat_second', null);
+      expect(conversationsCredentialsScope(owner('gptme_pat_first'))).toMatch(/^token-/);
+      expect(conversationsCredentialsScope(owner('gptme_pat_second'))).toMatch(/^token-/);
+    });
+
+    it('does not trust a named account at a self-hosted address, another instance or for another token', () => {
+      signIn('gptme_pat_first', 'account-1');
+      expect(
+        conversationsCredentialsScope(owner('gptme_pat_first', 'http://localhost:5700'))
+      ).toMatch(/^token-/);
+      expect(
+        conversationsCredentialsScope(
+          owner('gptme_pat_first', 'https://gptme.ai/api/v1/instances/def')
+        )
+      ).toMatch(/^token-/);
+      expect(conversationsCredentialsScope(owner('gptme_pat_other'))).toMatch(/^token-/);
+    });
   });
 
   it('still invalidates every credential scope through the prefix key', async () => {

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..logmanager import LogManager
     from ..message import Message
 
@@ -27,6 +28,9 @@ class CommandContext:
     args: list[str]
     full_args: str
     manager: "LogManager"
+    # Asks the user where the command can't read the terminal itself (the TUI).
+    # Ctrl-C at the question is a cancelled answer, not a KeyboardInterrupt.
+    ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None
 
 
 # Original handler type (before decoration)
@@ -227,10 +231,11 @@ def execute_cmd(
     *,
     from_user: bool = False,
     report_errors: bool = False,
+    ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None,
 ) -> bool:
     """Executes any user-command, returns True if command was executed.
 
-    ``from_user``: see :func:`handle_cmd`.
+    ``from_user``: see :func:`handle_cmd`. ``ask``: see :class:`CommandContext`.
     ``report_errors``: print a failure instead of raising it, so that a failed
     command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
@@ -247,22 +252,35 @@ def execute_cmd(
             # The prompt that read this command turned Ctrl-C off. Without turning it
             # back on, `/shell sleep 60` could not be stopped.
             with interruptible():
-                for resp in handle_cmd(msg.content, log, from_user=from_user):
+                for resp in handle_cmd(msg.content, log, from_user=from_user, ask=ask):
                     log.append(resp)
                     responses.append(resp)
         except Exception as e:
             from ..config.trust import sanitize_for_prompt  # fmt: skip
+            from ..llm import is_provider_error  # fmt: skip
+            from ..llm.credential_errors import describe_provider_failure  # fmt: skip
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
 
-            # Ctrl-D at a command's own prompt and a completed session still end it.
-            if not report_errors or isinstance(e, EOFError | SessionCompleteException):
+            # A completed session still ends the chat.
+            if not report_errors or isinstance(e, SessionCompleteException):
                 raise
             logger.debug("Command failed", exc_info=True)
-            reason = str(e).strip() or f"({type(e).__name__})"
-            notice = f"❌ {msg.content.split()[0]} failed: {reason}"
+            name = msg.content.split()[0]
+            # A refused key, for one: says which key, and doesn't repeat it.
+            failed_request = is_provider_error(e)
+            reason = (
+                describe_provider_failure(e) if failed_request else str(e)
+            ).strip()
+            if isinstance(e, EOFError) and reason in ("", "EOF when reading a line"):
+                # Ctrl-D at the command's own question, like Ctrl-C there. Another
+                # text is a real error, such as a compressed file cut short.
+                notice = f"\n{name} cancelled."
+            else:
+                reason = reason or f"({type(e).__name__})"
+                notice = f"❌ {name} failed: {reason}"
             if is_output_json():
-                _emit_json_command_output(notice)
+                _emit_json_command_output(notice.strip())
             else:
                 # The reason can hold text that is not the user's own.
                 print(sanitize_for_prompt(notice, allow_newlines=True))
@@ -346,6 +364,7 @@ def handle_cmd(
     manager: "LogManager",
     *,
     from_user: bool = False,
+    ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None,
 ) -> Generator["Message", None, None]:
     """Handles a command.
 
@@ -360,7 +379,7 @@ def handle_cmd(
     # name so it lands in the unknown-command path below instead of crashing
     # on empty-list unpacking.
     name, *args = [s for s in re.split(r"[\n\s]", cmd) if s] or [""]
-    for msg in _run_cmd(name, args, cmd, manager, from_user=from_user):
+    for msg in _run_cmd(name, args, cmd, manager, from_user=from_user, ask=ask):
         yield as_command_output(msg) if name in _INFO_COMMANDS else msg
 
 
@@ -371,6 +390,7 @@ def _run_cmd(
     manager: "LogManager",
     *,
     from_user: bool,
+    ask: "Callable[[ElicitationRequest], ElicitationResponse] | None",
 ) -> Generator["Message", None, None]:
     from ..message import is_output_json  # fmt: skip
 
@@ -398,7 +418,7 @@ def _run_cmd(
                 print(msg)
             return
         handler = _command_registry[name]
-        ctx = CommandContext(args=args, full_args=full_args, manager=manager)
+        ctx = CommandContext(args=args, full_args=full_args, manager=manager, ask=ask)
         if is_output_json():
             yield from _yield_json_command_output(handler, ctx)
             return

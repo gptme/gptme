@@ -63,7 +63,7 @@ The ``ToolSpec`` class requires these parameters:
 - **desc**: A description of what the tool does.
 - **instructions**: Instructions on how to use the tool.
 - **examples**: Example usage of the tool.
-- **execute**: A function that defines the tool's behavior when executed.
+- **execute**: A function that defines the tool's behavior when executed. See :ref:`what it returns <custom-tool-result>`.
 - **block_types**: The block types to detects.
 - **parameters**: A list of parameters that the tool accepts.
 
@@ -118,6 +118,54 @@ Here's a minimal example of a custom tool:
             ),
         ],
     )
+
+.. _custom-tool-content:
+
+How a call is shown
+~~~~~~~~~~~~~~~~~~~
+
+If your tool takes one piece of text, call the parameter ``content``. The terminal UI and the web UI then show the text itself, with its line breaks:
+
+.. code-block:: text
+
+    {"content": "hello"}                 hello
+    {"content": "hello", "to": "bob"}    hello, with "to" shown next to it
+    {"path": "a.py", "content": "x=1"}   the file's text and its path
+    {"content": ""}, {"content": [1]}    all arguments as JSON
+
+This changes only what people see. ``execute`` still gets the arguments as they were sent. ``command`` and ``code`` are shown as what the call runs, so use those names only for that.
+
+If you write something that reads tool calls (a guard, a transcript reader, a counter), see :ref:`reading-tool-calls`.
+
+.. _custom-tool-result:
+
+What ``execute`` returns
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Return or ``yield`` what the assistant should read: plain text, or a ``Message`` when you need more, such as attached files. Turn numbers, lists and other values into text first.
+
+``print()`` only shows up in your terminal. The assistant doesn't see it, and is told that the tool returned nothing.
+
+If something goes wrong, raise an exception that says what: ``raise ValueError("No price for 'lemon'. Known: carrot, chocolate")``. The assistant gets that text and can try again.
+
+Ask before it acts
+~~~~~~~~~~~~~~~~~~
+
+gptme runs a custom tool without asking, also when it asks before shell commands. If yours sends, buys or deletes something, let it ask first:
+
+.. code-block:: python
+
+    from gptme.hooks import ConfirmAction, get_confirmation
+
+    def execute(code, args, kwargs):
+        cake = (kwargs or {}).get("cake") or (code or "").strip()
+        answer = get_confirmation(preview=f"Order one {cake}")
+        if answer.action != ConfirmAction.CONFIRM:
+            return answer.message or "The user said no."
+        place_order(cake)  # your own function
+        return f"Ordered: {cake}"
+
+With ``--no-confirm``, and in runs without a terminal, the answer is always yes.
 
 Command Registration
 --------------------
@@ -242,6 +290,9 @@ The simplest way to use a custom tool is to pass the file path directly via ``--
     # Load multiple custom tool files (additive — one '+' is enough)
     gptme --tools +./tools/search.py,./tools/deploy.py "prompt"
 
+    # In the web UI: the default tools and yours, for every conversation
+    gptme-server serve --tools +./my_tool.py
+
 The ``+`` prefix adds tools on top of the default toolset. Without ``+``, the argument replaces the entire toolset — so you'd need to explicitly list any built-in tools you still want.
 
 **How it works**: gptme scans the file for top-level ``ToolSpec`` instances and registers them. The file must be a regular ``.py`` file containing at least one ``ToolSpec`` variable (see the example in `Creating a Custom Tool`_ above).
@@ -259,8 +310,7 @@ in your :doc:`project configuration file <config>`:
 
 Don't remove the ``gptme.tools`` package unless you know exactly what you are doing.
 
-Ensure your module is in the Python path by either installing it
-(e.g. with ``pip install .`` or ``pipx runpip gptme install .``, depending on installation method)
+Ensure your module is in the Python path by either installing it next to gptme (see `Packages Your Tool Needs`_)
 or by temporarily modifying the `PYTHONPATH` environment variable. For example:
 
 .. code-block:: bash
@@ -268,6 +318,25 @@ or by temporarily modifying the `PYTHONPATH` environment variable. For example:
     export PYTHONPATH=$PYTHONPATH:/path/to/your/module
 
 This lets Python locate your module during development and testing without requiring installation.
+
+Packages Your Tool Needs
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Installed with the one-line installer, uv or pipx, gptme has a Python environment of its own, without the packages you installed elsewhere. If your tool imports one that is missing, gptme prints the command that adds it. How it looks depends on how you installed gptme, here for ``pandas``:
+
+.. code-block:: bash
+
+    # The one-line installer, or uv. This replaces the whole installation,
+    # so repeat what you had, such as [browser] and earlier --with packages
+    uv tool install --with pandas "gptme[browser]"
+
+    # pipx
+    pipx inject gptme pandas
+
+    # pip, in the environment gptme is installed in
+    pip install pandas
+
+To install your own package instead, give its folder: ``--with ./mypackage``, ``pipx inject gptme ./mypackage`` or ``pip install ./mypackage``.
 
 Community Tools
 ---------------

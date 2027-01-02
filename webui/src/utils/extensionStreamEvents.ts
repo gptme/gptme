@@ -50,7 +50,9 @@ type ToolStateEvent = {
 
 type ToolOutputEvent = { type: 'tool_output'; output?: string };
 
-type BareEvent = { type: 'generation_started' | 'step_complete' | 'ping' };
+type BareEvent = {
+  type: 'generation_started' | 'generation_retry' | 'step_complete' | 'ping';
+};
 
 type StreamEvent =
   | LegacyGenerationProgressEvent
@@ -86,6 +88,8 @@ export type ParsedExtensionStreamEvent =
       executingTools: string[];
     }
   | { type: 'started' }
+  /** The provider dropped the reply: the text streamed so far is void. */
+  | { type: 'retry' }
   | { type: 'token'; token: string }
   | { type: 'complete'; content?: string }
   | { type: 'tool_pending'; tool: PendingToolCall }
@@ -161,6 +165,10 @@ export function parseExtensionStreamLine(line: string): ParsedExtensionStreamEve
 
     if (event.type === 'generation_started') {
       return { type: 'started' };
+    }
+
+    if (event.type === 'generation_retry') {
+      return { type: 'retry' };
     }
 
     if (event.type === 'step_complete' || event.type === 'ping') {

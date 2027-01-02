@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -11,8 +12,10 @@ from gptme.util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
     get_extras_install_command,
+    get_package_install_command,
     get_plugin_install_command,
     get_upgrade_command,
+    missing_module_help,
 )
 
 
@@ -340,3 +343,95 @@ def test_the_old_names_still_work_for_plugins(installed_with):
     assert plugins.detect_install_environment() == "pipx"
     assert plugins.get_install_instructions(plugin) == command
     assert plugins.get_install_instructions(plugin, "venv") == command
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("pipx", 'pipx inject gptme "pandas"'),
+        ("uv", 'uv tool install --with "pandas" "gptme[browser]"'),
+    ],
+)
+def test_a_package_goes_next_to_gptme(installed_with, method, command):
+    installed_with(method, extras='"browser"')
+    assert get_package_install_command("pandas") == command
+
+
+def test_a_package_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
+    note, start = get_package_install_command("pandas").split("\n")
+    assert note.startswith("#")
+    assert start == 'uvx --with "pandas" --from "gptme[browser]" gptme'
+
+
+def test_a_missing_module_says_how_to_add_it(installed_with, tmp_path, monkeypatch):
+    installed_with("pipx")
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch.part")
+    command = 'pipx inject gptme "nosuch"'
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert "a Python of its own" in text
+    assert text.endswith(f"\n{command}")
+
+    # The tool is named like the package it needs, or a folder without Python is.
+    (tmp_path / "nosuch.py").touch()
+    assert command in missing_module_help(error, tmp_path / "nosuch.py")
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "docker" / "Dockerfile").touch()
+    docker = ModuleNotFoundError("No module named 'docker'", name="docker")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    monkeypatch.delitem(sys.modules, "docker", raising=False)
+    assert "PYTHONPATH" not in missing_module_help(docker, tmp_path / "tool.py")
+
+
+def test_a_package_with_another_name_gets_the_right_command(
+    installed_with, tmp_path, monkeypatch
+):
+    """`docx` on PyPI is a different package from the one `import docx` needs."""
+    installed_with("pipx")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    monkeypatch.delitem(sys.modules, "docx", raising=False)
+    error = ModuleNotFoundError("No module named 'docx'", name="docx")
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert text.endswith('\npipx inject gptme "python-docx"')
+
+
+@pytest.mark.parametrize("name", ["google", "google.cloud"])
+def test_google_gets_no_ready_command(installed_with, tmp_path, monkeypatch, name):
+    """Many packages share that name, and protobuf alone makes it importable."""
+    installed_with("pipx")
+    monkeypatch.setitem(sys.modules, "google", ModuleType("google"))
+    error = ModuleNotFoundError(f"No module named '{name}'", name=name)
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert f"the package that has {name} " in text
+    assert text.endswith('\npipx inject gptme "<package>"')
+
+
+@pytest.mark.parametrize("own_code", ["nosuch.py", "nosuch/__init__.py"])
+def test_the_tools_own_second_file_is_not_on_pypi(tmp_path, own_code):
+    (tmp_path / own_code).parent.mkdir(exist_ok=True)
+    (tmp_path / own_code).touch()
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch")
+    text = missing_module_help(error, tmp_path / "tool.py")
+    assert f'Add "{tmp_path}" to PYTHONPATH' in text
+    assert "install" not in text.replace(str(tmp_path), "")
+
+
+def test_pip_shares_its_python(installed_with, tmp_path):
+    installed_with("pip in a venv")
+    error = ModuleNotFoundError("No module named 'nosuch'", name="nosuch")
+    text = missing_module_help(error)
+    assert "of its own" not in text
+    assert sys.executable in text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModuleNotFoundError("No module named 'gptme.nosuch'", name="gptme.nosuch"),
+        ModuleNotFoundError("raised by hand"),
+        ImportError("cannot import name 'x' from 'json'", name="json"),
+        ValueError("something else"),
+    ],
+)
+def test_other_errors_get_no_install_command(tmp_path, error):
+    assert missing_module_help(error, tmp_path) == ""

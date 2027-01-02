@@ -293,7 +293,7 @@ describe('renderThinkingBlocks', () => {
 
 describe('renderCodeBlocks', () => {
   it('should handle one python code block at start of text', () => {
-    const markdown = `\`\`\`python\nThis is a code block\n\`\`\` some other text`;
+    const markdown = `\`\`\`python\nThis is a code block\n\`\`\`\n\nsome other text`;
     const codeHtml = 'This <span class="hljs-keyword">is</span> a code block';
 
     let div = parse(markdown);
@@ -489,21 +489,21 @@ describe('standardMarkdown mode', () => {
 });
 
 describe('inline code block langtag', () => {
-  // The body is a bare `1` so highlight.js auto-detection keeps the fence
+  // The body is a bare `.` so highlight.js auto-detection keeps the fence
   // tag as the class; asserting on it below keeps the test from passing
   // without exercising the hostile tag.
   it.each([
     ['img onerror', 'x"><img/src/onerror=alert(1)>'],
     ['attribute breakout', 'x"/onmouseover="alert(1)'],
   ])('does not turn a hostile langtag into markup (%s)', (_name, langtag) => {
-    const div = parse('```' + langtag + '\n1\n```\n');
+    const div = parse('```' + langtag + '\n.\n```\n');
     const inline = div.querySelector('.inline-codeblock');
     expect(inline).not.toBeNull();
     expect(div.querySelector('img')).toBeNull();
     const code = inline!.querySelector('code');
     expect(code).not.toBeNull();
     expect(code!.getAttribute('onmouseover')).toBeNull();
-    expect(code!.textContent).toBe('1');
+    expect(code!.textContent).toBe('.');
     expect(code!.className).toContain(`language-${langtag}`);
   });
 });
@@ -1102,5 +1102,124 @@ describe('withTextDirection', () => {
     ['<thinking>why</thinking> text', ['P auto', 'DETAILS ltr', 'DIV auto']],
   ])('marks only the outermost text block of %j', (markdown, expected) => {
     expect(directions(markdown)).toEqual(expected);
+  });
+});
+
+describe.each([false, true])('text around links and code (streaming: %s)', (streaming) => {
+  const show = (markdown: string) => parse(markdown, streaming);
+
+  it.each([
+    ['It runs at http://localhost:8000.', 'http://localhost:8000'],
+    ['(see https://gptme.org/docs) too', 'https://gptme.org/docs'],
+    ['Did you open https://gptme.org/?', 'https://gptme.org/'],
+    ['See https://en.wikipedia.org/wiki/A_(b).', 'https://en.wikipedia.org/wiki/A_(b)'],
+    ['It is https://a.example/x?q=1,2&r=(3)), ok', 'https://a.example/x?q=1,2&r=(3)'],
+    ['_It runs at http://localhost:8000._', 'http://localhost:8000'],
+  ])('leaves the punctuation after a raw URL out of the link: %j', (markdown, href) => {
+    const el = show(markdown);
+    const link = el.querySelector('a');
+    expect(link?.getAttribute('href')).toBe(href);
+    expect(link?.textContent).toBe(href);
+    expect(el.textContent?.trim()).toBe(markdown.replace(/^_|_$/g, ''));
+  });
+
+  // A block of one or two lines is shown inline, without its <pre>
+  const code = (el: HTMLElement) =>
+    Array.from(
+      el.querySelectorAll('pre code, .inline-codeblock code'),
+      (block) => block.textContent
+    );
+
+  it('closes a fence with Windows line endings', () => {
+    const el = show('```js\r\nx\r\n```\r\n\r\n**after**');
+    expect(el.querySelector('strong')?.textContent).toBe('after');
+  });
+
+  it('leaves both the list and quote when the fence loses its marker', () => {
+    const el = show('> - x\n>   ```\n>   a\nfoo');
+    expect(el.querySelector('blockquote li')?.textContent).toContain('a');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain('foo');
+    expect(el.querySelector('p:last-child')?.textContent).toBe('foo');
+  });
+
+  it('ends a fence inside a quote and continues outside it', () => {
+    const el = show('> Run:\n> ```sh\n> make\n>\n>   install\n> ```\n> then\n\nThat is **all**.');
+    expect(code(el)).toEqual(['make\n\n  install']);
+    expect(el.querySelector('blockquote')?.textContent).toContain('then');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain('That is');
+    expect(el.querySelector('strong')?.textContent).toBe('all');
+  });
+
+  it.each(['x -> y', 'x >> y', 'cmd > out'])('keeps %j outside a quoted fence', (line) => {
+    const el = show('> ```\n> a\n' + line + '\n\n**after**');
+    expect(el.querySelector('blockquote')?.textContent).not.toContain(line);
+    expect(el.querySelector('p')?.textContent).toBe(line);
+    expect(el.querySelector('strong')?.textContent).toBe('after');
+  });
+
+  it('ends a fence with its quote when a line has no marker', () => {
+    const el = show('> > ```\n> > a\n> > > b\n> > e\n> c\n\n**d**');
+    expect(code(el)).toEqual(['a\n> b\ne']);
+    expect(el.querySelector('blockquote blockquote')?.textContent).not.toContain('c');
+    expect(el.querySelector('blockquote > p')?.textContent).toBe('c');
+    expect(el.querySelectorAll('blockquote')).toHaveLength(2);
+    expect(el.querySelector('blockquote strong')).toBeNull();
+    expect(el.querySelector('strong')?.textContent).toBe('d');
+  });
+
+  it.each(['> ```\n> a\nfoo', '> ```\nfoo', '> > ```\n> > a\nfoo'])(
+    'leaves text without a marker after a fence out of the quote: %j',
+    (markdown) => {
+      const el = show(markdown);
+      expect(el.querySelector('blockquote')?.textContent).not.toContain('foo');
+      expect(el.textContent).toContain('foo');
+    }
+  );
+
+  it('removes the indentation of the opening fence, and no more', () => {
+    const el = show('- Add this:\n  ```yaml\n  a:\n    b: 1\n c: 2\n  ```\n- Done');
+    expect(code(el)).toEqual(['a:\n  b: 1\nc: 2']);
+    expect(el.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it.each([
+    ['>```sh\n> make\n>  -j2\n> ```', 'make\n -j2'],
+    ['> ```sh\n>make\n>   -j2\n>```', 'make\n  -j2'],
+    ['>   ```\n>   a\n>     b\n>   ```', 'a\n  b'],
+    ['> > ```\n> > a\n>>  b\n> > ```', 'a\n b'],
+  ])('takes one space after a quote marker as part of it: %j', (markdown, expected) => {
+    expect(code(show(markdown))).toEqual([expected]);
+  });
+
+  it.each([
+    ['```md\n```js\nx\n```\n\nafter', '```js\nx'],
+    ['```\n```js not a closer\n```\n\nafter', '```js not a closer'],
+    ['```\na\n``` after\n```\n\nafter', 'a\n``` after'],
+    ['```md\n``` python\nx = 1\n```\n\nafter', '``` python\nx = 1'],
+    ['````\n```\n````\n\nafter', '```'],
+    ['```\na\n`````\n\nafter', 'a'],
+    ['```\na\n```  \n\nafter', 'a'],
+    ['> ```md\n> ```js\n> x\n> ```\n\nafter', '```js\nx'],
+  ])('closes a fence only where its backticks end: %j', (markdown, expected) => {
+    const el = show(markdown);
+    expect(code(el)).toEqual([expected]);
+    expect(el.querySelector('p')?.textContent).toBe('after');
+  });
+
+  it('closes a fence at the end of the text', () => {
+    expect(code(show('```\na\n```'))).toEqual(['a']);
+  });
+
+  it.each(['', '> '])('keeps a long run of spaces or backticks in a line after %j', (marker) => {
+    const long = `${' '.repeat(20_000)}x`;
+    const ticks = '`'.repeat(20_000) + 'x';
+    const text = ['```', long, ticks, '```'].map((line) => marker + line).join('\n');
+    const start = performance.now();
+    expect(code(show(text))).toEqual([`${long}\n${ticks}`]);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('keeps backticks in a line of code', () => {
+    expect(code(show('```sh\n> a ```` b\nc\nd\n```'))).toEqual(['> a ```` b\nc\nd']);
   });
 });

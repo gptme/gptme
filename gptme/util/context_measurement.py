@@ -91,7 +91,7 @@ def measure_context_tokens(messages: list[Message], model: str) -> int:
             usage.get("cache_read_tokens", 0),
             usage.get("cache_creation_tokens", 0),
         )
-        if any(not isinstance(value, int) or value < 0 for value in counts):
+        if any(type(value) is not int or value < 0 for value in counts):
             continue
         total = sum(counts)
         if total <= 0:

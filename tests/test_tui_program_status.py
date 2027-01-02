@@ -233,3 +233,34 @@ def test_tui_max_steps_stop_outcome(tmp_path, monkeypatch, pending_tools, expect
     monkeypatch.setattr("gptme.tui.app.step", reply)
     app._generation_body()
     assert app._terminal_outcome == expected
+
+
+@pytest.mark.asyncio
+async def test_empty_reply_after_a_tool_is_done_not_a_step_limit(tmp_path, monkeypatch):
+    """The empty reply ends the turn; as step 2 of 2 it was called a step limit."""
+    from gptme.message import Message
+    from gptme.tools.complete import empty_reply_marker
+
+    monkeypatch.setenv("GPTME_MAX_STEPS", "2")
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    steps = iter(
+        [
+            [
+                Message("assistant", "```shell\necho hi\n```"),
+                Message("system", "Ran command: hi"),
+            ],
+            [empty_reply_marker(headless=False)],
+        ]
+    )
+    monkeypatch.setattr("gptme.tui.app.step", lambda *a, **kw: iter(next(steps)))
+    manager = LogManager([], logdir=tmp_path / "conversation", lock=False)
+    app = GptmeApp(manager, workspace=tmp_path)
+    notices: list[str] = []
+    monkeypatch.setattr(app, "_show_info", lambda text, *a, **kw: notices.append(text))
+    async with app.run_test() as pilot:
+        await app._submit("run echo hi and nothing else")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app._terminal_outcome == "done"
+    assert next(steps, None) is None
+    assert not [n for n in notices if "max steps" in n]

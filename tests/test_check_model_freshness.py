@@ -37,3 +37,20 @@ def test_globally_live_model_not_reported_stale_when_api_key_set(monkeypatch, tm
     assert [(r.model_id, r.is_live) for r in results] == [("z-ai/glm-5", True)]
     assert len(seen) == 1
     assert seen[0].get_header("Authorization") is None
+
+
+def test_default_of_a_direct_provider_is_not_looked_up_on_openrouter(tmp_path):
+    # DeepSeek's own API and OpenRouter name the same model differently.
+    src = tmp_path / "gptme"
+    (src / "llm").mkdir(parents=True)
+    (src / "llm/__init__.py").write_text(
+        "DEFAULTS = {\n"
+        '    "deepseek": "deepseek/deepseek-flash",\n'
+        '    "openrouter": "openrouter/deepseek/deepseek-v4.1-flash",\n'
+        "}\n"
+        'OTHER = "deepseek/deepseek-v4-pro"\n'
+    )
+
+    found = [occ.model_id for occ in check_model_freshness._iter_model_ids(src)]
+
+    assert found == ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-pro"]

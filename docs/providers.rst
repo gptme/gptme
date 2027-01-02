@@ -45,11 +45,11 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m openrouter/x-ai/grok-4
     gptme "hello" -m openrouter/deepseek/deepseek-v4-flash@together  # pin to Together subprovider
     gptme "hello" -m deepseek/deepseek-flash
-    gptme "hello" -m xai/grok-4.6
-    gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
+    gptme "hello" -m xai/grok-4.7
+    gptme "hello" -m grok-subscription/grok-4.7  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
     gptme "hello" -m groq/openai/gpt-oss-120b
-    gptme "hello" -m gptme/claude-sonnet-4-6  # use the gptme managed service as router
+    gptme "hello" -m gptme  # uses the current recommended model through gptme.ai
     gptme "hello" -m local/llama3.2:1b  # uses a local OpenAI-compatible server (e.g. ollama)
     gptme "hello" -m custom/model  # use a custom provider plugin
 
@@ -142,7 +142,7 @@ Subscriptions
 Several frontier models are reachable through a consumer subscription instead of a metered API key, which is usually the cheapest way to run gptme on a frontier model:
 
 - **ChatGPT Plus/Pro (Codex)** — ``openai-subscription/gpt-6-astra`` and ``openai-subscription/gpt-6.1-sol`` (and the GPT-5.6 family). Authenticate once with ``gptme-auth openai-subscription``.
-- **SuperGrok (Grok Build)** — ``grok-subscription/grok-4.6``. Reuses the grok CLI's login, or ``gptme-auth grok-subscription``.
+- **SuperGrok (Grok Build)** — ``grok-subscription/grok-4.7``. Reuses the grok CLI's login, or ``gptme-auth grok-subscription``.
 - **Claude Max** — not available: Anthropic does not permit third-party tools on the consumer subscription; use the ``anthropic`` provider with an API key.
 - **Cursor** — not supported. Cursor exposes no sanctioned endpoint for using a personal subscription from third-party tools (its Cloud Agents API is separately metered and is not a chat-completions API). Unofficial proxies that reuse the Cursor CLI's login state exist, but gptme does not integrate them.
 

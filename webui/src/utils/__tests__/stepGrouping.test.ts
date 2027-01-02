@@ -657,6 +657,11 @@ describe('a request error that ends the turn', () => {
     expect(roles.has(3)).toBe(true);
   });
 
+  it('leaves the text of a reply that broke off in view, and the error below it', () => {
+    const half = msg('assistant', 'Once upon a time [INTERRUPTED]');
+    expect(build([msg('user', 'a story'), half, refusal]).size).toBe(0);
+  });
+
   it('leaves an error right after the prompt to the prompt', () => {
     const roles = build([msg('user', 'go'), refusal]);
     expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });
@@ -706,5 +711,23 @@ describe('a command that a restart ended', () => {
       () => false
     );
     expect(roles.get(2)).toMatchObject({ groupId: 1 });
+  });
+});
+
+describe('the answer to a slash command', () => {
+  it('stays visible after the reply instead of being folded into steps', () => {
+    const note: Message = {
+      role: 'system',
+      content: 'Output of `/tools`:',
+      timestamp: '2026-01-01T00:00:02Z',
+      metadata: { command_output: true },
+    };
+    const messages: Message[] = [
+      { role: 'user', content: 'hello', timestamp: '2026-01-01T00:00:00Z' },
+      { role: 'assistant', content: 'hi', timestamp: '2026-01-01T00:00:01Z' },
+      note,
+      { ...note, content: 'Output of `/tokens`:' },
+    ];
+    expect(buildStepRoles(messages, () => false).size).toBe(0);
   });
 });

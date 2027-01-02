@@ -389,7 +389,7 @@ Subagents support a "fire-and-forget-then-get-alerted" pattern:
 - Call subagent() to start an async task (returns immediately)
 - Continue with other work
 - Receive completion messages via the LOOP_CONTINUE hook
-- Optionally use subagent_wait() for explicit synchronization
+- Optionally use subagent_wait() for explicit synchronization (a result you read this way is not announced again)
 
 Key features:
 - Agent profiles: Use profile names as agent_id for automatic profile detection

@@ -1,6 +1,7 @@
 import type { FileType } from '@/types/workspace';
 import {
   linkWorkspacePaths,
+  parseLinkHref,
   parsePathToken,
   toWorkspacePath,
   WORKSPACE_PATH_LINK_CLASS,
@@ -50,6 +51,26 @@ describe('parsePathToken', () => {
     expect(parsePathToken('report.md', false)).toBeNull();
     expect(parsePathToken('out/report.md', false)).toBe('out/report.md');
   });
+});
+
+describe('parseLinkHref', () => {
+  it.each([
+    ['report.md', 'report.md'],
+    ['./out/a.md#summary', './out/a.md'],
+    ['src/app.py:42', 'src/app.py'],
+    ['/ws/My%20Report.md', '/ws/My Report.md'],
+    ['My Report.md', 'My Report.md'],
+    ['100%.md', '100%.md'],
+  ])('reads %s as a path', (href, path) => {
+    expect(parseLinkHref(href)).toBe(path);
+  });
+
+  it.each(['https://example.com/a.md', '//example.com/a.md', 'mailto:a@b.c', '#top', ''])(
+    'leaves %j to the browser',
+    (href) => {
+      expect(parseLinkHref(href)).toBeNull();
+    }
+  );
 });
 
 describe('toWorkspacePath', () => {
@@ -154,7 +175,31 @@ describe('linkWorkspacePaths', () => {
     expect(root.innerHTML).toBe(html);
   });
 
-  it('ignores fenced blocks, links, tool blocks and React previews', async () => {
+  it('opens a markdown link to a workspace file in the side panel, not in the browser', async () => {
+    const { root, links, onOpen } = await run(
+      '<p>Saved. <a href="out/a.md" target="_blank">Download the <b>table</b></a>, ' +
+        '<a href="/ws/report.md"><code>report.md</code></a>.</p>'
+    );
+    expect(links().map((l) => l.innerHTML)).toEqual([
+      'Download the <b>table</b>',
+      '<code>report.md</code>',
+    ]);
+    expect(root.querySelector('a')).toBeNull();
+    links().forEach((l) => l.click());
+    expect(onOpen.mock.calls).toEqual([
+      [{ dir: 'out', name: 'a.md' }],
+      [{ dir: '', name: 'report.md' }],
+    ]);
+  });
+
+  it('leaves links to web pages and missing files as they were', async () => {
+    const html =
+      '<p><a href="https://example.com/report.md">report.md</a> <a href="gone.md">gone</a></p>';
+    const { root } = await run(html);
+    expect(root.innerHTML).toBe(html);
+  });
+
+  it('ignores fenced blocks, anchors, tool blocks and React previews', async () => {
     const { links, listDirectory } = await run(
       '<pre><code>report.md</code></pre>' +
         '<a href="#"><code>report.md</code></a>' +

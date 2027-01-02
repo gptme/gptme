@@ -14,6 +14,8 @@ import pytest
 
 pytest.importorskip("textual")
 
+from tui_overview import overview_loaded
+
 from gptme.logmanager import LogManager
 from gptme.tools.subagent.types import Subagent
 from gptme.tui.app import GptmeApp, WorkOverviewScreen
@@ -82,7 +84,7 @@ async def test_periodic_refresh_reads_snapshots_off_the_ui_thread(
         app = GptmeApp(manager, workspace=tmp_path)
         async with app.run_test() as pilot:
             app.push_screen(WorkOverviewScreen(manager.logdir, manager.current_branch))
-            await pilot.pause(0.3)  # initial read settles
+            await overview_loaded(pilot)
             settled = len(overview_reads)
             await pilot.pause(1.4)  # past the 1s interval
             assert len(overview_reads) > settled, "interval refresh never ran"
@@ -119,7 +121,7 @@ async def test_cursor_moves_reuse_the_last_snapshot(tmp_path, monkeypatch):
         async with app.run_test() as pilot:
             screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
             app.push_screen(screen)
-            await pilot.pause(0.3)
+            await overview_loaded(pilot)
             # Pause the periodic refreshes (the app's work indicator and the
             # overview's own) so only cursor-triggered reads can move the count.
             for pump in (app, screen):
@@ -163,7 +165,7 @@ async def test_slow_periodic_read_keeps_keys_responsive(
     screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
     real_read = screen._read_inputs
 
-    def slow_read() -> tuple[list, list]:
+    def slow_read() -> tuple[list, list, list]:
         nonlocal calls
         calls += 1
         if calls > 1:
@@ -179,7 +181,7 @@ async def test_slow_periodic_read_keeps_keys_responsive(
         async with app.run_test() as pilot:
             try:
                 app.push_screen(screen)
-                await pilot.pause(0.3)
+                await overview_loaded(pilot)
                 assert len(screen._children) == 2
                 assert await asyncio.to_thread(entered.wait, 5), "timer never read"
                 assert screen._reading

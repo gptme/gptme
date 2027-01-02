@@ -6,6 +6,7 @@ ToolSpec properties/methods, ToolUse formatting/parsing, get_path, load_from_fil
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal, Union
 
@@ -1133,8 +1134,14 @@ class TestToolUseFormatting:
 
         assert "post hook broke" in yielded[-1].content
         assert yielded[-1].metadata == {"tool": "test_tool"}
-        assert yielded[-1].call_id == (call_id if result_kind == "empty" else None)
-        assert streamed == ([] if result_kind == "empty" else [actual_output])
+        # The result, even that there was none, already answered the call.
+        assert yielded[-1].call_id is None
+        if result_kind == "empty":
+            assert [m.content for m in streamed] == [
+                "Tool 'test_tool' ran and returned nothing."
+            ]
+        else:
+            assert streamed == [actual_output]
 
     def test_execute_adds_tool_provenance_to_identified_result(self, monkeypatch):
         actual_output = Message(
@@ -1759,6 +1766,38 @@ class TestToolExecutePreDeny:
         )
         assert results[0].call_id == "call-denied"
 
+    @pytest.mark.parametrize(
+        ("error", "in_hook", "traceback"),
+        [
+            (ValueError("bad duration 'x'"), False, False),
+            (RuntimeError("boom"), False, True),
+            (ValueError("boom"), True, True),
+        ],
+    )
+    def test_rejected_call_shows_no_traceback(
+        self, monkeypatch, caplog, error, in_hook, traceback
+    ):
+        """A tool refuses wrong arguments with ValueError: that's no crash."""
+
+        def execute(code, args, kwargs):
+            if not in_hook:
+                raise error
+            return Message("system", "ran")
+
+        def hook(hook_type, data):
+            if in_hook and hook_type == HookType.TOOL_EXECUTE_POST:
+                raise error
+            return []
+
+        fake_tool = ToolSpec(name="test_tool", desc="test", execute=execute)
+        monkeypatch.setattr("gptme.tools.get_tool", lambda name: fake_tool)
+        monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+        with caplog.at_level("INFO", logger="gptme.tools.base"):
+            results = list(ToolUse("test_tool", [], None).execute())
+
+        assert results[-1].content == f"Error executing tool 'test_tool': {error}"
+        assert any(r.exc_info for r in caplog.records) is traceback
+
     @pytest.mark.parametrize("reason", ["", "   ", "\n\t"])
     def test_denial_without_reason_still_blocks(self, monkeypatch, reason):
         ran: list[tuple] = []
@@ -1825,3 +1864,41 @@ class TestToolExecutePreDeny:
 
         assert not target.exists(), "the shell command must not have run"
         assert any("test policy" in msg.content for msg in yielded)
+
+
+def test_xml_examples_show_no_markdown_tool_calls():
+    """A fenced call does not run in XML format, so no tool may teach one there."""
+    from gptme.tools import get_available_tools
+
+    tools = get_available_tools()
+    block_types = {block for tool in tools for block in tool.block_types}
+    wrong = {
+        tool.name: fences
+        for tool in tools
+        if (
+            fences := [
+                lang
+                for lang in re.findall(
+                    r"^(?:> )?```([\w-]+)(?:\s.*)?$",
+                    tool.get_examples("xml"),
+                    re.MULTILINE,
+                )
+                if lang in block_types
+            ]
+        )
+    }
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+@pytest.mark.parametrize("name", ["complete", "progress", "restart", "vent", "watch"])
+def test_example_calls_parse_in_the_active_format(name, tool_format):
+    from gptme.tools import get_available_tools, tools_loaded_as
+
+    tool = next(t for t in get_available_tools() if t.name == name)
+    with tools_loaded_as([tool]):
+        prompt = tool.get_tool_prompt(True, tool_format)
+        calls = list(
+            ToolUse.iter_from_content(prompt, tool_format_override=tool_format)
+        )
+    assert name in {call.tool for call in calls}

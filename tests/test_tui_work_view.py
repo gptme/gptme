@@ -332,6 +332,8 @@ def test_subagent_snapshot_branch_filter(tmp_path):
 
 pytest.importorskip("textual")
 
+from tui_overview import overview_loaded
+
 from gptme.logmanager import LogManager
 from gptme.tui.app import GptmeApp, WorkOverviewScreen, WorkScreen
 
@@ -529,12 +531,12 @@ async def test_work_overview_no_children_shows_message(tmp_path):
         manager = app.manager
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         from textual.widgets import Static
 
         content = app.screen.query_one("#work-overview-content", Static)
         rendered = str(content.render())
-        assert "(No children or monitors for this conversation)" in rendered
+        assert "(No children, monitors or jobs for this conversation)" in rendered
 
 
 @pytest.mark.asyncio
@@ -563,7 +565,7 @@ async def test_work_overview_shows_children(tmp_path):
         async with app.run_test() as pilot:
             screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
             app.push_screen(screen)
-            await pilot.pause()
+            await overview_loaded(pilot)
             from textual.widgets import Static
 
             content = app.screen.query_one("#work-overview-content", Static)
@@ -597,7 +599,7 @@ async def test_work_overview_shows_watch(tmp_path):
         async with app.run_test() as pilot:
             screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
             app.push_screen(screen)
-            await pilot.pause()
+            await overview_loaded(pilot)
             from textual.widgets import Static
 
             monitors = app.screen.query_one("#work-overview-monitors", Static)
@@ -631,7 +633,7 @@ async def test_work_overview_unrelated_watches_excluded(tmp_path):
         async with app.run_test() as pilot:
             screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
             app.push_screen(screen)
-            await pilot.pause()
+            await overview_loaded(pilot)
             from textual.widgets import Static
 
             rendered = "\n".join(
@@ -722,7 +724,7 @@ async def test_work_overview_selection_scrolls_and_opens_selected_child(
     async with app.run_test() as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         content = screen.query_one("#work-overview-content", Static)
         assert "> " in str(content.render()).split("child-0")[0]
         await pilot.press("down")
@@ -807,7 +809,7 @@ async def test_work_overview_follows_selected_child_when_it_moves_up(
     async with app.run_test() as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         for _ in range(25):
             screen.action_cursor_down()
         await pilot.pause()
@@ -840,7 +842,7 @@ async def test_work_overview_keeps_selection_on_reused_logdir(
     async with app.run_test() as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         await pilot.press("down")
         assert screen._cursor == 1
         screen._refresh_summary()
@@ -869,7 +871,7 @@ async def test_work_overview_refreshes_while_open(
     async with app.run_test() as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         monitors = screen.query_one("#work-overview-monitors", Static)
         assert "[armed]" in str(monitors.render())
         watch.expired = True
@@ -909,7 +911,7 @@ async def test_work_overview_scrolls_monitors_with_arrow_keys(
     async with app.run_test() as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         scroll = screen.query_one("#work-overview-scroll", VerticalScroll)
         assert scroll.max_scroll_y > 0
         for _ in range(5):
@@ -929,6 +931,7 @@ async def test_work_overview_renders_one_physical_row_per_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
     """Long children are cut at the right edge, never wrapped onto more rows."""
+    import asyncio
     from dataclasses import replace
 
     from rich.cells import cell_len
@@ -964,7 +967,11 @@ async def test_work_overview_renders_one_physical_row_per_child(
     async with app.run_test(size=size) as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        # UI idleness does not mean the off-thread snapshot read has landed.
+        async with asyncio.timeout(5):
+            while not screen._loaded:
+                await pilot.pause(0.01)
+        await pilot.pause()  # lay out the rows supplied by that read
         content = screen.query_one("#work-overview-content", Static)
         scroll = screen.query_one("#work-overview-scroll", VerticalScroll)
         width = content.content_size.width
@@ -1044,7 +1051,7 @@ async def test_work_overview_wraps_monitor_details(
     async with app.run_test(size=(60, 20)) as pilot:
         screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
         app.push_screen(screen)
-        await pilot.pause()
+        await overview_loaded(pilot)
         content = screen.query_one("#work-overview-content", Static)
         monitors = screen.query_one("#work-overview-monitors", Static)
         assert content.size.height == 2

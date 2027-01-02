@@ -50,14 +50,47 @@ def test_warns_when_saved_file_is_missing(
         assert "hello.py" in caplog.text
 
 
-def test_warns_when_workspace_is_gone(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_resume_after_the_workspace_was_moved(tmp_path: Path) -> None:
+    """Say how to continue elsewhere, and leave the conversation as it was."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.endswith(("MODEL", "TOOL_FORMAT", "TOOL_ALLOWLIST", "AGENT_PROFILE"))
+    }
+    env["GPTME_LOGS_HOME"] = str(tmp_path / "logs")
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        env[name] = str(tmp_path / name)
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        cmd = [sys.executable, "-m", "gptme", "-n", "--name", "conv", *args]
+        return subprocess.run(
+            cmd,
+            env=env,
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+    (tmp_path / "old").mkdir()
+    first = run("-m", "mock/echo", "--tools", "read", "-w", "old", "hi")
+    assert first.returncode == 0, first.stderr
+    (tmp_path / "old").rename(tmp_path / "new")
     logdir = tmp_path / "logs" / "conv"
-    _write_log(logdir, "hi")
-    with caplog.at_level(logging.INFO):
-        warn_named_resume(logdir, tmp_path / "gone", prompt_given=False)
-    assert "no longer exists" in caplog.text
+    log = (logdir / "conversation.jsonl").read_text()
+
+    failed = run("-m", "mock/other", "again")
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1
+    assert "-w DIR" in output
+    assert "Fatal error" not in output
+    assert (logdir / "conversation.jsonl").read_text() == log
+    assert 'model = "mock/echo"' in (logdir / "config.toml").read_text()
+
+    moved = run("-w", "new", "again")
+    assert moved.returncode == 0, moved.stderr
 
 
 def test_ensure_new_conversation_claims_logdir_atomically(

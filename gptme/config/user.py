@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Iterator, MutableMapping
 from contextlib import contextmanager
 from dataclasses import asdict, fields
+from functools import lru_cache
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, cast
 
@@ -43,7 +44,9 @@ except ImportError:  # pragma: no cover - POSIX
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
+from ._mcp_remove import cut_mcp_servers
 from ._plugins_migration import note_generated_empty_enabled
+from .env_table import drop_overridden_names, sets_env
 from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
 from .models import (
     ContextConfig,
@@ -323,8 +326,28 @@ def _default_config_path() -> str:
     return str(base / "gptme" / "config.toml")
 
 
+def _location_env() -> tuple[str | None, ...]:
+    return tuple(map(os.environ.get, ("XDG_CONFIG_HOME", "HOME", "USERPROFILE")))
+
+
+@lru_cache  # without a home directory, each computation can make a new temp dir
+def _config_path_for(_env: tuple[str | None, ...]) -> str:
+    return _default_config_path()
+
+
 # Define the path to the config file
-config_path = _default_config_path()
+config_path = _imported_config_path = _config_path_for(_location_env())
+
+
+def _current_config_path() -> str:
+    """The user config path as of now; ``config_path`` is computed at import.
+
+    Follows later environment changes (e.g. ``CliRunner(env=...)``), so their writes
+    can't replace the real user's API keys. A replaced ``config_path`` still wins.
+    """
+    if config_path != _imported_config_path:
+        return config_path
+    return _config_path_for(_location_env())
 
 
 def _filter_known_fields(
@@ -421,7 +444,7 @@ USER_CONFIG_SOURCE_RUNTIME = "config.runtime.toml"
 
 def get_user_config_paths(path: str | None = None) -> tuple[Path, Path]:
     """Return the main and local user config paths."""
-    config_file = Path(path or config_path)
+    config_file = Path(path or _current_config_path())
     return config_file, config_file.parent / "config.local.toml"
 
 
@@ -468,16 +491,6 @@ def _get_nested_config_value(doc: TOMLDocument, *keys: str) -> Any | None:
     return current
 
 
-def _is_effective_env_value(value: Any | None) -> bool:
-    """Whether a raw ``[env]`` value can be the source of a resolved setting.
-
-    Compound values are dropped before the merge (``_drop_malformed_config_env``),
-    so they never shadow a lower-priority layer and must not be reported as the
-    source. Empty strings do shadow (the merge keeps them), so they still count.
-    """
-    return value is not None and not isinstance(value, (dict, list))
-
-
 def get_user_config_env_source(key: str, path: str | None = None) -> str | None:
     """Return where an env-backed user setting currently comes from.
 
@@ -495,17 +508,15 @@ def get_user_config_env_source(key: str, path: str | None = None) -> str | None:
     config_file, local_path = get_user_config_paths(path)
     if local_path.exists():
         local_doc = _load_config_doc(str(local_path))
-        if _is_effective_env_value(_get_nested_config_value(local_doc, "env", bare)):
+        if sets_env(local_doc, bare):
             return USER_CONFIG_SOURCE_LOCAL
 
     main_doc = _load_config_doc(str(config_file))
-    if _is_effective_env_value(_get_nested_config_value(main_doc, "env", bare)):
+    if sets_env(main_doc, bare):
         return USER_CONFIG_SOURCE_MAIN
 
     runtime_doc = _load_runtime_config_doc(path)
-    if runtime_doc is not None and _is_effective_env_value(
-        _get_nested_config_value(runtime_doc, "env", bare)
-    ):
+    if runtime_doc is not None and sets_env(runtime_doc, bare):
         return USER_CONFIG_SOURCE_RUNTIME
 
     return None
@@ -570,6 +581,7 @@ def load_user_config(path: str | None = None) -> UserConfig:
     fallbacks for existing files.
     This allows committing preferences to dotfiles while keeping secrets separate.
     """
+    path = path or _current_config_path()
     runtime_doc = _load_runtime_config_doc(path)
     try:
         return _load_user_config(path, runtime_doc)
@@ -671,9 +683,8 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
         _drop_malformed_env_entries(env, source)
 
 
-def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
-    config_file_path = path or config_path
-    config_file, local_path = get_user_config_paths(config_file_path)
+def _load_user_config(path: str, runtime_doc: TOMLDocument | None) -> UserConfig:
+    config_file, local_path = get_user_config_paths(path)
     main_config = _load_config_doc(path).unwrap()
     _drop_malformed_config_env(main_config, path_with_tilde(config_file))
     _validate_mcp_server_flags(main_config, path_with_tilde(config_file))
@@ -710,7 +721,7 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     if runtime_doc is not None:
         # Label the layer: operators need to know the operator-owned runtime
         # defaults are at fault, not just which file path that is.
-        runtime_path = path_with_tilde(get_user_config_runtime_path(config_file_path))
+        runtime_path = path_with_tilde(get_user_config_runtime_path(path))
         layers.append((f"{runtime_path} (runtime defaults)", runtime_doc.unwrap()))
     layers.append((str(path_with_tilde(config_file)), main_config))
     if has_local:
@@ -1541,7 +1552,7 @@ def _initial_config_data(path: str) -> dict[str, Any]:
 
 def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
     if path is None:
-        path = config_path
+        path = _current_config_path()
     # Do not mistake an inaccessible existing config for a missing one.
     try:
         try:
@@ -1619,7 +1630,7 @@ def set_config_value(
         write_path = str(local_path)
     else:
         local_path = None
-        write_path = config_path
+        write_path = _current_config_path()
 
     # Hold the lock across read-modify-write so concurrent writers cannot drop
     # each other's updates. Reload only after releasing it (not re-entrant).
@@ -1632,7 +1643,7 @@ def set_config_value(
                 else tomlkit.document()
             )
         else:
-            doc = _load_config_doc()
+            doc = _load_config_doc(write_path)
 
         # Set the value
         keypath = key.split(".")
@@ -1678,7 +1689,7 @@ def save_provider_config(
         write_path = str(local_path)
     else:
         local_path = None
-        write_path = config_path
+        write_path = _current_config_path()
 
     with _config_write_lock(write_path):
         if local_path is not None:
@@ -1688,7 +1699,7 @@ def save_provider_config(
                 else tomlkit.document()
             )
         else:
-            doc = _load_config_doc()
+            doc = _load_config_doc(write_path)
         _add_provider_to_doc(doc, provider)
         _back_up_before_reencoding(write_path)
         _write_config_doc(write_path, doc)
@@ -1754,9 +1765,9 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     With ``enable``, also set ``[mcp] enabled = true``. Secrets do not belong in
     ``server``; see `gptme.credentials.set_stored_mcp_secrets`.
     """
-    _, local_path = get_user_config_paths()
-    with _config_write_lock(config_path), _config_write_lock(local_path):
-        doc = _load_config_doc()
+    main_path, local_path = get_user_config_paths()
+    with _config_write_lock(main_path), _config_write_lock(local_path):
+        doc = _load_config_doc(str(main_path))
         if "mcp" not in doc:
             doc["mcp"] = tomlkit.table()
         mcp = doc["mcp"]
@@ -1786,7 +1797,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
                 mcp["servers"] = [inline]
             else:
                 cast("list", servers).append(inline)
-        _back_up_before_reencoding(config_path)
+        _back_up_before_reencoding(main_path)
         # Save the controlling override first. If that fails there is no server
         # entry; if the main save fails, restore the override while still locked.
         local_before = None
@@ -1799,7 +1810,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
                 _back_up_before_reencoding(local_path)
                 _write_config_doc(local_path, local_doc)
         try:
-            _write_config_doc(config_path, doc)
+            _write_config_doc(main_path, doc)
         except BaseException:
             if local_before is not None:
                 _write_config_text(local_path, local_before)
@@ -1808,7 +1819,7 @@ def add_mcp_server(server: dict[str, Any], *, enable: bool) -> Path:
     from .core import reload_config
 
     reload_config()
-    return Path(config_path)
+    return main_path
 
 
 def remove_mcp_server(name: str) -> list[Path]:
@@ -1833,10 +1844,13 @@ def remove_mcp_server(name: str) -> list[Path]:
             ]
             if not matches:
                 continue
+            before = tomlkit.dumps(doc)
             for i in reversed(matches):
                 del servers[i]
             _back_up_before_reencoding(str(path))
-            _write_config_doc(path, doc)
+            after = tomlkit.dumps(doc)
+            cut = cut_mcp_servers(before, matches, after)
+            _write_config_text(path, after if cut is None else cut)
             changed.append(path)
 
     if changed:
@@ -1857,6 +1871,10 @@ def _merge_config_data(
     """
 
     merged = copy.deepcopy(main_config)
+
+    local_env = local_config.get("env")
+    if _root and isinstance(local_env, dict) and isinstance(merged.get("env"), dict):
+        drop_overridden_names(merged["env"], local_env)
 
     for key, value in local_config.items():
         if key == "mcp" and isinstance(value, dict) and "servers" in value:

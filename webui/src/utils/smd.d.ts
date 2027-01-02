@@ -223,8 +223,8 @@ export type Parser = {
   underscore_left: string;
   /** Incomplete Unicode code point at a write boundary. */
   high_surrogate: string;
-  /** Trailing underscores of a raw URL not yet rendered. */
-  url_underscores: number;
+  /** End of a raw URL that may not belong to it, not yet rendered. */
+  url_held: string;
   /** Raw URL or link destination read so far, kept out of pending. */
   url: string;
   /**
@@ -243,9 +243,11 @@ export type Parser = {
   indent: string;
   indent_len: number;
   /**
-   * - For {@link Token.Code_Fence} parsing
+   * - In a {@link Token.Code_Fence}: 0 at the start of a line, 1 in its text
    */
   code_fence_body: 0 | 1;
+  /** Indentation of the opening fence, removed from each line of code. */
+  fence_indent: number;
   backticks_count: number;
   /**
    * - For Blockquote parsing

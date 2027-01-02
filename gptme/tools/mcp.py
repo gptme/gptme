@@ -22,8 +22,12 @@ from dataclasses import replace
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, cast
 
-from ..hooks import HookType, confirm, get_confirmation
-from ..hooks.confirm import ConfirmAction, approved_by_human
+from ..hooks import HookType, get_confirmation
+from ..hooks.confirm import (
+    ConfirmAction,
+    approved_by_human,
+    declined_message,
+)
 from ..message import Message
 from .base import (
     Parameter,
@@ -567,7 +571,7 @@ def execute_mcp(
                     preview=_load_confirm_preview(name, config_override, resolution),
                 )
             if confirmation.action != ConfirmAction.CONFIRM:
-                yield Message("system", "Cancelled")
+                yield declined_message(confirmation)
                 return
 
             result = load_mcp_server(
@@ -593,8 +597,9 @@ def execute_mcp(
             name = parts[1]
 
             # Ask for confirmation
-            if not confirm(f"Unload MCP server '{name}'?"):
-                yield Message("system", "Cancelled")
+            answer = get_confirmation(preview=f"Unload MCP server '{name}'?")
+            if answer.action != ConfirmAction.CONFIRM:
+                yield declined_message(answer)
                 return
 
             result = unload_mcp_server(name)

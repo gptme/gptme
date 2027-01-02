@@ -1486,7 +1486,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "thread-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert notify_calls == []
         with _subagent_results_lock:
@@ -1565,7 +1565,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "thread-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["thread-agent"]
         with _subagent_results_lock:
@@ -1623,7 +1623,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "proc-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["proc-agent"]
         assert notify_calls == []
@@ -1716,7 +1716,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1761,7 +1761,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1814,7 +1814,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1928,7 +1928,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1976,7 +1976,7 @@ class TestSubagentCancel:
             sa = next(s for s in _subagents if s.agent_id == "planner-agent-implement")
         assert sa.thread is not None
 
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["planner-agent-implement"]
         assert sem.acquire(timeout=0.1)
@@ -2097,7 +2097,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "acp-failure")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert sa.acp_session_id == "session-after-new"
         with _subagent_results_lock:
@@ -2159,7 +2159,7 @@ class TestSubagentContinue:
                     if s.agent_id == "shared-acp" and s is not other
                 )
             assert own.thread is not None
-            own.thread.join(timeout=1)
+            own.thread.join(timeout=5)
             assert not own.thread.is_alive()
 
             assert own.acp_session_id == "session-own"
@@ -2291,7 +2291,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == old_run.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
     def test_continuation_uses_fresh_deadline_clock(self, tmp_path, monkeypatch):
@@ -2337,7 +2337,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
         assert captured["started_at"] >= before
@@ -2391,7 +2391,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
         assert captured["logdir"] == logdir
@@ -2487,7 +2487,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
 
         assert captured["logdir"] == logdir
         assert captured["resume"] is True
@@ -2698,6 +2698,465 @@ class TestClarifyBlock:
         result = sa._read_log()
         assert result.status == "clarification_needed"
         assert result.result is not None
+
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "JSON or CSV?",
+            "Which one?\n\n```python\ndef a(x): ...\n```\n\nor\n\n"
+            "```python\ndef a(x, y): ...\n```\n\nBoth are called.",
+        ],
+    )
+    def test_whole_question_arrives_in_every_tool_format(
+        self, tmp_path, tool_format, question
+    ):
+        call = {
+            "markdown": f"```clarify\n{question}\n```",
+            "xml": f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': question})}",
+        }[tool_format]
+        sa = self._make_subagent(tmp_path, call)
+        result = sa._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == question
+
+    def test_clarify_is_offered_as_a_native_tool_with_a_question(self):
+        from gptme.tools.clarify import tool
+
+        assert tool.is_native
+        assert [(p.name, p.required) for p in tool.parameters] == [("question", True)]
+
+    def test_question_is_still_read_after_the_tool_answered(self, tmp_path):
+        from gptme.tools.clarify import execute_clarify
+
+        sa = self._make_subagent(tmp_path, '@clarify(call_1): {"question": "Which?"}')
+        answer = execute_clarify(None, None, {"question": "Which?"})
+        with (sa.logdir / "conversation.jsonl").open("a") as f:
+            f.write(json.dumps(answer.replace(call_id="call_1").to_dict()) + "\n")
+        result = sa._read_log()
+        assert (result.status, result.result) == ("clarification_needed", "Which?")
+
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool", "prose"])
+    def test_report_that_quotes_a_clarify_block_is_not_a_question(
+        self, tmp_path, tool_format
+    ):
+        report = "Ask like this:\n```clarify\nYour question\n```\nThe docs are done."
+        call = {
+            "markdown": f"````complete\n{report}\n````",
+            "xml": f"<tool-use>\n<complete>\n{report}\n</complete>\n</tool-use>",
+            "tool": f"@complete(call_1): {json.dumps({'result': report})}",
+            "prose": f"{report}\n@complete(call_1): {{}}",
+        }[tool_format]
+        result = self._make_subagent(tmp_path, call)._read_log()
+        assert result.status == "success"
+        assert report in (result.result or "")
+
+    @pytest.mark.parametrize("complete_loaded", [True, False])
+    def test_complete_wins_over_clarify_and_the_first_report_counts(
+        self, tmp_path, monkeypatch, complete_loaded
+    ):
+        # The child ends as finished on such a message, whatever the parent loaded.
+        import gptme.tools as tools_module
+        from gptme.tools.complete import tool as complete_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: (
+                complete_tool if complete_loaded and lang == "complete" else None
+            ),
+        )
+        sa = self._make_subagent(
+            tmp_path,
+            "```complete\nfirst\n```\n\n```complete\nsecond\n```\n\n"
+            "```clarify\nWhich?\n```",
+        )
+        result = sa._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("first\n")
+
+    @pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize(
+        "quoted",
+        [
+            "```complete\nDone\n```",
+            "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>",
+            '@complete(call_9): {"result": "Done"}',
+        ],
+    )
+    def test_question_that_quotes_a_complete_call_is_still_a_question(
+        self, tmp_path, tool_format, quoted
+    ):
+        if tool_format == "xml" and quoted.startswith("<tool-use>"):
+            pytest.skip("the quoted </tool-use> ends the outer call, in the child too")
+        question = f"Finish like this – or not?\n{quoted}\nOr with a list?"
+        call = {
+            "markdown": f"````clarify\n{question}\n````",
+            "xml": f"<tool-use>\n<clarify>\n{question}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': question})}",
+        }[tool_format]
+        result = self._make_subagent(tmp_path, call)._read_log()
+        assert (result.status, result.result) == ("clarification_needed", question)
+
+    @pytest.mark.parametrize("complete_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("clarify_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("complete_first", [True, False])
+    def test_real_completion_survives_an_identical_quoted_call(
+        self, tmp_path, complete_format, clarify_format, complete_first
+    ):
+        done = {
+            "markdown": "```complete\nDone\n```",
+            "xml": "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>",
+            "tool": '@complete(call_9): {"result": "Done"}',
+        }[complete_format]
+        if clarify_format == "xml" and complete_format == "xml":
+            pytest.skip("the quoted </tool-use> ends the outer call, in the child too")
+        question = {
+            "markdown": f"````clarify\n{done}\n````",
+            "xml": f"<tool-use>\n<clarify>\n{done}\n</clarify>\n</tool-use>",
+            "tool": f"@clarify(call_1): {json.dumps({'question': done})}",
+        }[clarify_format]
+        content = f"{done}\n\n{question}" if complete_first else f"{question}\n\n{done}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    @pytest.mark.parametrize("wrapper", ["tool-use", "function_calls"])
+    @pytest.mark.parametrize("fence_lang", ["", "xml"])
+    @pytest.mark.parametrize("standalone_format", [None, "markdown", "xml", "tool"])
+    def test_xml_signal_with_fenced_closing_tag_keeps_quoted_calls_opaque(
+        self, tmp_path, signal, wrapper, fence_lang, standalone_format
+    ):
+        tag = signal if wrapper == "tool-use" else f'invoke name="{signal}"'
+        closing = signal if wrapper == "tool-use" else "invoke"
+        payload = (
+            f"Like this?\n```{fence_lang}\n<{signal}>x</{closing}>\n```\n"
+            "```complete\nDone\n```"
+        )
+        call = f"<{wrapper}>\n<{tag}>\n{payload}\n</{closing}>\n</{wrapper}>"
+        if standalone_format:
+            call += (
+                "\n"
+                + {
+                    "markdown": "```complete\nReal report\n```",
+                    "xml": "<tool-use>\n<complete>\nReal report\n</complete>\n</tool-use>",
+                    "tool": '@complete(call_real): {"result": "Real report"}',
+                }[standalone_format]
+            )
+        result = self._make_subagent(tmp_path, call)._read_log()
+        if signal == "clarify" and not standalone_format:
+            assert (result.status, result.result) == ("clarification_needed", payload)
+        else:
+            expected = "Real report" if signal == "clarify" else payload
+            assert result.status == "success"
+            assert str(result.result).startswith(expected + "\n")
+
+    @pytest.mark.parametrize("question", [["JSON?", "CSV?"], {"format": "JSON?"}])
+    def test_structured_native_question_is_json_not_python_repr(
+        self, tmp_path, question
+    ):
+        call = f"@clarify(call_1): {json.dumps({'question': question})}"
+        result = self._make_subagent(tmp_path, call)._read_log()
+        assert (result.status, result.result) == (
+            "clarification_needed",
+            json.dumps(question),
+        )
+
+    @pytest.mark.parametrize("first_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("second_format", ["markdown", "xml", "tool"])
+    @pytest.mark.parametrize("complete_loaded", [True, False])
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    def test_mixed_format_signals_use_source_order_with_any_parent_toolset(
+        self,
+        tmp_path,
+        monkeypatch,
+        first_format,
+        second_format,
+        complete_loaded,
+        signal,
+    ):
+        import gptme.tools as tools_module
+        from gptme.tools.complete import tool as complete_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: (
+                complete_tool if complete_loaded and lang == "complete" else None
+            ),
+        )
+
+        def report(fmt, text):
+            parameter = "question" if signal == "clarify" else "result"
+            return {
+                "markdown": f"```{signal}\n{text}\n```",
+                "xml": f"<tool-use>\n<{signal}>\n{text}\n</{signal}>\n</tool-use>",
+                "tool": f"@{signal}(call_{text}): {json.dumps({parameter: text})}",
+            }[fmt]
+
+        content = (
+            report(first_format, "first") + "\n\n" + report(second_format, "second")
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "first")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("first\n")
+
+    def test_nested_same_width_fences_do_not_turn_a_question_into_completion(
+        self, tmp_path
+    ):
+        question = (
+            "Which?\n```python\nx = 1\n```\nUse this?\n```complete\nDone\n```\nOr not?"
+        )
+        content = f"```clarify\n{question}\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert (result.status, result.result) == ("clarification_needed", question)
+
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    def test_reasoning_does_not_shift_mixed_format_signal_order(self, tmp_path, signal):
+        parameter = "question" if signal == "clarify" else "result"
+        content = (
+            "<think>\na\nb\nc\n</think>\n"
+            f"@{signal}(call_x): {json.dumps({parameter: 'first'})}\n"
+            f"```{signal}\nsecond\n```"
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "first")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("first\n")
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("signal", ["clarify", "complete"])
+    @pytest.mark.parametrize("reasoning", ["<think>x</think>", "<think>\nx\n</think>"])
+    def test_signal_fence_adjoining_reasoning_closer(
+        self, tmp_path, newline, signal, reasoning
+    ):
+        content = (reasoning + f"```{signal}\nDone\n```").replace("\n", newline)
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if signal == "clarify":
+            assert (result.status, result.result) == ("clarification_needed", "Done")
+        else:
+            assert result.status == "success"
+            assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("first", ["clarify", "complete"])
+    def test_joined_signal_fences_preserve_completion_precedence(
+        self, tmp_path, newline, first
+    ):
+        second = "complete" if first == "clarify" else "clarify"
+        first_payload = "Which?" if first == "clarify" else "Done"
+        second_payload = "Done" if second == "complete" else "Which?"
+        content = f"```{first}\n{first_payload}\n``````{second}\n{second_payload}\n```"
+        result = self._make_subagent(
+            tmp_path, content.replace("\n", newline)
+        )._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize(
+        "question_format", ["markdown", "tool", "xml", "xml_function_calls"]
+    )
+    @pytest.mark.parametrize(
+        "completion_kwargs", [{}, {"result": ""}, {"result": None}]
+    )
+    @pytest.mark.parametrize("prose", ["", "Ready report.\n\n"])
+    def test_empty_native_completion_does_not_recover_a_question_as_prose(
+        self, tmp_path, question_format, completion_kwargs, prose
+    ):
+        import json
+
+        question = (
+            "```clarify\nWhich format?\n```"
+            if question_format == "markdown"
+            else '@clarify(call_q): {"question": "Which format?"}'
+        )
+        if question_format.startswith("xml"):
+            wrapper = "tool-use" if question_format == "xml" else "function_calls"
+            tag = "clarify" if question_format == "xml" else 'invoke name="clarify"'
+            closing = "clarify" if question_format == "xml" else "invoke"
+            question = f"<{wrapper}><{tag}>Which?</{closing}></{wrapper}>"
+        content = (
+            prose + question + "\n@complete(call_x): " + json.dumps(completion_kwargs)
+        )
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        expected = (
+            (prose + question) if prose else "Task completed (no summary provided)"
+        )
+        assert str(result.result).startswith(expected + "\n")
+        if not prose:
+            assert "Which format?" not in str(result.result)
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "```clarify\nWhich format?\n```",
+            '@clarify(call_q): {"question": "Which format?"}',
+            "<tool-use><clarify>Which?</clarify></tool-use>",
+        ],
+    )
+    def test_empty_native_completion_beside_a_question_does_not_reuse_earlier_prose(
+        self, tmp_path, question
+    ):
+        # The message made two calls, so the earlier assistant message is not
+        # the report for an empty completion.
+        sa = self._make_subagent(tmp_path, "unused")
+        (sa.logdir / "conversation.jsonl").write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "role": "assistant",
+                        "content": content,
+                        "timestamp": "2025-01-01T00:00:00+00:00",
+                    }
+                )
+                + "\n"
+                for content in (
+                    "I'll draft the docs now.",
+                    question + "\n@complete(call_x): {}",
+                )
+            )
+        )
+        result = sa._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+        assert "draft the docs" not in str(result.result)
+
+    def test_native_completion_does_not_consume_markdown_work_as_prose(
+        self, tmp_path, monkeypatch
+    ):
+        import gptme.tools as tools_module
+        from gptme.tools.shell import tool as shell_tool
+
+        monkeypatch.setattr(
+            tools_module,
+            "get_tool_for_langtag",
+            lambda lang: shell_tool if lang == "shell" else None,
+        )
+        content = "```shell\ntrue\n```\n@complete(call_x): {}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+
+    def test_native_completion_boundary_does_not_depend_on_parent_toolset(
+        self, tmp_path, monkeypatch
+    ):
+        # The parent has no ``shell`` loaded; the child's shell block is still work.
+        import gptme.tools as tools_module
+
+        monkeypatch.setattr(tools_module, "get_tool_for_langtag", lambda lang: None)
+        content = "```shell\ntrue\n```\n@complete(call_x): {}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Task completed (no summary provided)\n")
+
+    @pytest.mark.parametrize("fenced", [True, False])
+    def test_xml_completion_example_in_reasoning_does_not_hide_a_question(
+        self, tmp_path, fenced
+    ):
+        example = "<tool-use><complete>draft</complete></tool-use>"
+        if fenced:
+            example = f"```xml\n{example}\n```"
+        content = f"<think>\n{example}\n</think>\n```clarify\nWhich?\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
+    @pytest.mark.parametrize(
+        "question",
+        ["```clarify\nWhich?\n```", '@clarify(call_q): {"question": "Which?"}'],
+        ids=["markdown", "tool"],
+    )
+    def test_native_completion_example_in_reasoning_does_not_hide_a_question(
+        self, tmp_path, question
+    ):
+        example = '@complete(call_x): {"result": "draft"}'
+        content = f"<think>\n{example}\n</think>\n{question}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
+    def test_native_question_draft_in_reasoning_is_not_the_question(self, tmp_path):
+        draft = '@clarify(call_x): {"question": "Draft?"}'
+        content = f"<think>\n{draft}\n</think>\n```clarify\nWhich?\n```"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "clarification_needed"
+        assert result.result == "Which?"
+
+    @pytest.mark.parametrize(
+        "report",
+        [
+            "```complete\nFinal report\n```",
+            "<tool-use><complete>Final report</complete></tool-use>",
+            '@complete(call_y): {"result": "Final report"}',
+            "Final report\n@complete(call_y): {}",
+        ],
+        ids=["markdown", "xml", "tool", "tool-prose"],
+    )
+    def test_native_completion_draft_in_reasoning_is_not_the_report(
+        self, tmp_path, report
+    ):
+        draft = '@complete(call_x): {"result": "draft"}'
+        content = f"<think>\n{draft}\n</think>\n{report}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Final report\n")
+
+    def test_native_completion_only_in_reasoning_still_ends_the_run(self, tmp_path):
+        """A native child stops on it, so the parent must not report a failure."""
+        content = '<think>\n@complete(call_x): {"result": "Done"}\n</think>'
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert str(result.result).startswith("Done\n")
+
+    @pytest.mark.parametrize("wrapper", ["tool-use", "function_calls"])
+    @pytest.mark.parametrize(
+        ("before", "answer"),
+        [
+            ("<think>\nplan\n", "Kept </think> too"),
+            ("<think>\nI could use <{w}> here\n</think>\n", "Kept"),
+        ],
+        ids=["payload-closes-reasoning", "opener-mentioned"],
+    )
+    def test_xml_completion_after_reasoning_is_found(
+        self, tmp_path, wrapper, before, answer
+    ):
+        call = (
+            f"<complete>{answer}</complete>"
+            if wrapper == "tool-use"
+            else f'<invoke name="complete">{answer}</invoke>'
+        )
+        content = f"{before.format(w=wrapper)}<{wrapper}>{call}</{wrapper}>"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        if wrapper == "function_calls":
+            # The shared parser drops a stray closing tag here, for the child too.
+            answer = answer.replace("</think>", "")
+        assert result.status == "success"
+        assert str(result.result).startswith(f"{answer}\n")
+
+    @pytest.mark.parametrize(
+        "before",
+        ["<think>\nplan\n</think>\n", "<think>\nplan\n", "The <think> tag stays.\n"],
+        ids=["closed", "unclosed", "mentioned"],
+    )
+    def test_native_completion_after_reasoning_still_wins(self, tmp_path, before):
+        done = '@complete(call_x): {"result": "Kept </think> too"}'
+        content = f"{before}```clarify\nWhich?\n```\n{done}"
+        result = self._make_subagent(tmp_path, content)._read_log()
+        assert result.status == "success"
+        assert "Kept </think> too" in str(result.result)
+
+    def test_complete_wins_over_a_question_that_is_part_of_its_syntax(self, tmp_path):
+        done = "<tool-use>\n<complete>\nDone\n</complete>\n</tool-use>"
+        sa = self._make_subagent(tmp_path, f"{done}\n\n```clarify\nuse\n```")
+        assert sa._read_log().status == "success"
 
     def test_complete_block_still_returns_success(self, tmp_path):
         # Clarify detection must not interfere with normal complete blocks
@@ -5622,22 +6081,13 @@ class TestOutputSchema:
         assert result.result.startswith("hello world")
 
     def test_read_log_with_schema_empty_complete_tool_no_json_warning(
-        self, tmp_path, caplog, monkeypatch
+        self, tmp_path, caplog
     ):
         import logging
 
-        monkeypatch.setattr(
-            subagent_types.ToolUse,
-            "iter_from_content",
-            staticmethod(
-                lambda content, **kwargs: iter(
-                    [subagent_types.ToolUse("complete", [], "")]
-                )
-            ),
-        )
         sa = self._make_subagent(
             tmp_path,
-            "ignored when complete tool is parsed",
+            '@complete(call_empty): {"result": ""}',
             output_schema=_SampleSchema,
         )
         with caplog.at_level(logging.WARNING, logger="gptme.tools.subagent.types"):
@@ -8203,8 +8653,7 @@ class TestSubagentSteer:
     def test_steer_stale_sentinel_from_previous_run_does_not_block(self, tmp_path):
         """A prompt-queue-closed sentinel from a *previous* run must not block steering.
 
-        Planner-mode subagents reuse the same logdir (same agent_id, same
-        subagent-{agent_id} directory).  When a run exits it writes
+        A resumed run reuses its logdir.  When a run exits it writes
         prompt-queue-closed.  A subsequent run using the same logdir must not
         be incorrectly blocked by that stale sentinel — only a sentinel written
         at or after sa.started_at counts as current.

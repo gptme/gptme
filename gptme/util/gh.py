@@ -769,6 +769,20 @@ def get_github_pr_list(
         return None
 
 
+def _gh_failure_reason(
+    error: subprocess.CalledProcessError | subprocess.TimeoutExpired,
+) -> str:
+    """Say why a gh call failed, in words the user can act on."""
+    if isinstance(error, subprocess.CalledProcessError):
+        # gh exits with 4 when it needs a login
+        if error.returncode == 4:
+            return "the GitHub CLI is not signed in. Run: gh auth login (in CI: set GH_TOKEN)"
+        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
+        if stderr:
+            return redact_gh_output(stderr.splitlines()[0])
+    return str(error)
+
+
 def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
     """Get GitHub issue content with comments and linked PRs using gh CLI.
 
@@ -814,7 +828,7 @@ def get_github_issue_content(owner: str, repo: str, number: str) -> str | None:
 
         return content
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"Failed to get GitHub issue content: {e}")
+        logger.warning(f"Failed to get GitHub issue content: {_gh_failure_reason(e)}")
         return None
 
 
@@ -1134,7 +1148,7 @@ def get_github_pr_content(url: str) -> str | None:
 
         return content
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"Failed to get GitHub PR content: {e}")
+        logger.warning(f"Failed to get GitHub PR content: {_gh_failure_reason(e)}")
         return None
 
 

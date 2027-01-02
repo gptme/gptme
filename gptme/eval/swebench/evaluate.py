@@ -2,7 +2,9 @@ import logging
 import shutil
 import subprocess
 import time
+from copy import copy
 from pathlib import Path
+from tempfile import mkdtemp
 
 from gptme.eval.agents import Agent
 from gptme.eval.cost import get_eval_costs, token_fields_from_cost
@@ -178,13 +180,17 @@ def evaluate_instance(
 
     start_time = time.time()
     patch = ""
+    # Keep the caller's configured agent as a template. Each attempt needs its
+    # own checkout and conversation, including retries and failed instances.
+    agent = copy(agent)
     try:
+        agent.log_dir = Path(mkdtemp(prefix="swebench-", dir=agent.log_dir))
+        agent.workspace_dir = agent.log_dir / "workspace"
         logger.info(f"Executing agent for instance {instance_id}")
         repo_dir = setup_swebench_repo(instance, repo_base_dir)
-        # Copy repo into agent workspace so the agent can actually access and modify files.
-        # workspace_dir is the agent's working directory; without this copy the agent
-        # would only have access to an empty workspace, not the actual repository.
-        shutil.copytree(repo_dir, agent.workspace_dir, dirs_exist_ok=True)
+        # Never merge into a previous checkout: removed, ignored and agent-created
+        # files (and read-only Git objects) can survive or break the next copy.
+        shutil.copytree(repo_dir, agent.workspace_dir)
 
         # Build the prompt based on retrieval strategy.
         # With "grep-embed": localize relevant files via keyword-grep, then embed

@@ -32,11 +32,9 @@ Pass the PR URL directly:
 gptme 'review this PR for correctness and suggest improvements' https://github.com/owner/repo/pull/42
 ```
 
-Or let gptme fetch the PR URL itself:
+With the browser tool on, gptme sees the code changes of a public PR without a GitHub login; a very large one is cut. The one-line installer includes what the browser tool needs. After a plain `pip install gptme`, add it with `pip install 'gptme[browser]'`.
 
-```bash
-gptme 'review this PR' https://github.com/owner/repo/pull/42
-```
+With the [GitHub CLI](https://cli.github.com/) installed and signed in (`gh auth login`), it gets the description, comments, reviews and checks instead, fetches the code with `gh pr diff`, and can read your private repositories.
 
 ## Review a single file for issues
 

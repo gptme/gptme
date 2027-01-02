@@ -55,7 +55,8 @@ def test_lazy_lessons_package_exports():
     [
         ("trajectory", "Delete TRAJECTORY files", True),
         ("no-session-persistence", "add --no-session-persistence here", True),
-        ("err", "berry", True),  # substring semantics, as before
+        ("err", "berry", False),  # only at the start of a word
+        ("*err", "berry", True),
         ("a.b", "axb", False),  # literal, not regex
         ("timeout*", "timeouts happened", True),
         ("*", "anything", False),
@@ -289,12 +290,14 @@ def test_manifest_materialization_persists_across_processes(tmp_path, monkeypatc
     assert calls == []
 
 
-@pytest.mark.parametrize("operation", ["search", "category"])
+@pytest.mark.parametrize("operation", ["search", "category", "matches", "memory"])
 def test_manifest_batch_materialization_saves_once(tmp_path, monkeypatch, operation):
     """Broad lookups persist all selected skills with one write, then reuse them."""
     import json
+    from types import SimpleNamespace
 
     from gptme.lessons import index as index_mod
+    from gptme.memory.match import _reduce_to_triggers
 
     _fresh_cache(index_mod, monkeypatch, tmp_path)
     skills = tmp_path / "skills"
@@ -324,11 +327,14 @@ def test_manifest_batch_materialization_saves_once(tmp_path, monkeypatch, operat
     monkeypatch.setattr(index_mod.os, "replace", counting_replace)
 
     def lookup():
-        return (
-            index.search("deployment")
-            if operation == "search"
-            else index.get_by_category("deployment")
-        )
+        if operation == "search":
+            return index.search("deployment")
+        if operation == "category":
+            return index.get_by_category("deployment")
+        if operation == "memory":
+            return _reduce_to_triggers([skills])
+        matches = [SimpleNamespace(lesson=lesson) for lesson in index.lessons]
+        return [m.lesson for m in index_mod.active_matches(index, matches)]
 
     results = lookup()
     assert len(results) == 4 and all(not lesson.is_stub for lesson in results)

@@ -14,6 +14,7 @@ other than ``find``:
 - ``sort -o <file>``                → arbitrary file overwrite
 - ``find -fprintf/-fprint/-fls``    → arbitrary file write
 - ``tree -o <file>``                → arbitrary file write
+- ``tree -R``                       → writes index files into the folders it lists
 
 Rather than keep extending the denylist, each allowlisted binary declares the
 flags it is *permitted* to be auto-approved with. Anything not in the set —
@@ -28,10 +29,12 @@ Narrow sets would mean constant prompting, which is how safety features get
 turned off.
 """
 
+import re
 import shlex
 from dataclasses import dataclass, field
 
 from ..guards._bash_parse import _split_lines as _split_lines
+from ..guards._secret_reach import AG_NUMBER, ag_number_too_big
 from .shell_heredoc import (
     _ANSI_C,
     _COMMENT,
@@ -72,6 +75,9 @@ class FlagSpec:
         any_flag: Accept any flag-shaped token. Only for binaries that cannot
             spawn a process or write a file no matter what they are passed,
             and whose arguments are ordinary text (``echo``).
+        attached_value: Whether text after a ``short_value`` letter is its value,
+            as in getopt. ``tree`` takes the value from the next word and reads
+            the rest as more flags, so only digits (``tree -L2``) pass there.
     """
 
     short: str = ""
@@ -84,6 +90,7 @@ class FlagSpec:
     numeric: bool = False
     max_operands: int | None = None
     any_flag: bool = False
+    attached_value: bool = True
 
 
 def _fs(names: str) -> frozenset[str]:
@@ -161,24 +168,32 @@ _RG_LONG_VALUE = _fs(
 
 # ── the silver searcher (ag) ─────────────────────────────────────────
 # Deliberately EXCLUDED: --pager (execs the pager program),
+# -D/--debug (prints every line of the file given to -p),
 # -z/--search-zip (decompression), --print-long-lines is fine but
 # anything spawning a process is not.
+# after, before and context take a value only with `=`, never the next word.
+_AG_NUMBER_OPTION = re.compile(
+    r"-[^-ABCGgmp]*[ABCm]"
+    r"|--(?:after|before|context)="
+    r"|--(?:depth|max-count|workers)(?:=|$)"
+)
 _AG_LONG = _fs(
     """
-    ackmate affinity all-text all-types break color color-line-number
-    color-match color-path column count filename filename-only files-with-matches
-    files-without-matches follow group heading help hidden ignore-case invert-match
-    literal no-numbers no-recurse nobreak nocolor nofilename nofollow nogroup
-    noheading nonumbers nopager norecurse null numbers one-device only-matching
-    parallel passthrough passthru print-all-files print-long-lines print0
-    recurse search-binary search-files silent skip-vcs-ignores smart-case stats
-    stats-only unrestricted version vimgrep word-regexp case-sensitive
+    ackmate affinity after all-text all-types before break color column
+    context count filename filename-only files-with-matches files-without-matches
+    follow group heading help hidden
+    ignore-case invert-match literal no-numbers no-recurse nobreak nocolor
+    nofilename nofollow nogroup noheading nonumbers nopager norecurse null numbers
+    one-device only-matching parallel passthrough passthru print-all-files
+    print-long-lines print0 recurse search-binary search-files silent
+    skip-vcs-ignores smart-case stats stats-only unrestricted version vimgrep
+    word-regexp case-sensitive
     """
 )
 _AG_LONG_VALUE = _fs(
     """
-    after before context depth file-search-regex ignore ignore-dir max-count
-    path-to-ignore workers width
+    color-line-number color-match color-path depth file-search-regex ignore
+    ignore-dir max-count path-to-ignore workers width
     """
 )
 
@@ -247,7 +262,7 @@ PERMITTED_FLAGS: dict[str, FlagSpec] = {
         long_value=_RG_LONG_VALUE,
     ),
     "ag": FlagSpec(
-        short="acDfHiLlnoQrsStuVvw0",
+        short="acfHiLlnoQrsStuVvw0",
         short_value="ABCGgmp",
         long=_AG_LONG,
         long_value=_AG_LONG_VALUE,
@@ -349,18 +364,20 @@ PERMITTED_FLAGS: dict[str, FlagSpec] = {
         ),
     ),
     "type": FlagSpec(short="afpPt"),
-    # EXCLUDED for tree: -o (writes output to an arbitrary file).
+    # EXCLUDED for tree: -o (writes output to a file) and -R (writes index files
+    # into the folders it lists).
     "tree": FlagSpec(
-        short="ACDFJNQRSUXacdfghilnpqrstuvx",
+        short="ACDFJNQSUXacdfghilnpqrstuvx",
         short_value="HILPT",
+        attached_value=False,
         long=_fs(
             """
             device dirsfirst du fflinks filesfirst fromfile fromtabfile
-            gitignore help hintro houtro ignore-case info inodes matchdirs
+            gitignore help ignore-case info inodes matchdirs
             metafirst nolinks noreport prune si version
             """
         ),
-        long_value=_fs("charset filelimit gitfile infofile sort timefmt"),
+        long_value=_fs("charset filelimit gitfile hintro houtro infofile sort timefmt"),
     ),
     "du": FlagSpec(
         short="0DHLPSabchklmsx",
@@ -516,6 +533,9 @@ def _check_short_bundle(body: str, spec: FlagSpec) -> tuple[bool, bool]:
         if char in spec.short_value:
             # Value is either attached (``-d,``) or the next token (``-d ,``).
             attached = body[i + 1 :]
+            digits = attached.isascii() and attached.isdigit()
+            if attached and not spec.attached_value and not digits:
+                return False, False
             return True, not attached
         return False, False
     return True, False
@@ -603,10 +623,20 @@ def _check_segment(segment: list[str]) -> bool:
         permitted, consumes_next = _check_flag_token(token, spec)
         if not permitted:
             return False
+        if binary == "ag" and (match := _AG_NUMBER_OPTION.match(token)):
+            following = segment[index] if consumes_next and index < len(segment) else ""
+            if ag_number_too_big(token[match.end() :] or following):
+                return False
         if consumes_next:
             if index >= len(segment):
                 return False
             value = segment[index]
+            if (
+                binary == "ag"
+                and re.fullmatch(r"-[^-ABCGgmp]*[ABC]", token)
+                and not AG_NUMBER.fullmatch(value)
+            ):
+                continue  # ag gives the word back: check it like any other
             # Values may legitimately start with a dash (grep patterns and
             # negative find durations), but a *forbidden long option* here
             # could otherwise be swallowed by a value-taking flag (for

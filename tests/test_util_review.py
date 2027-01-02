@@ -2909,7 +2909,7 @@ class TestReviewCheckoutProvenance:
         result = CliRunner().invoke(util_main, ["review", "pr", "42", "--repo", "o/r"])
         assert result.exit_code == 0, result.output
         assert len(calls) == 1
-        # No cwd is imposed — byte-identical spawn to before this change.
+        # No checkout is needed: the reviewer sees only the diff.
         assert calls[0]["cwd"] is None
         assert "Refusing" not in result.output
 

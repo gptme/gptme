@@ -351,7 +351,12 @@ linkcheck_ignore = [
 ]
 # GitHub renders README heading anchors as "user-content-*" ids (resolved by JS),
 # so the anchor check always fails; still check that the page itself exists.
-linkcheck_anchors_ignore_for_url = [r"https://github\.com/.*"]
+# The gptme-contrib dashboard is generated, and its deploy leaves out the community
+# section when the plugin index can't be fetched; still check that the page exists.
+linkcheck_anchors_ignore_for_url = [
+    r"https://github\.com/.*",
+    r"https://gptme\.github\.io/gptme-contrib/$",
+]
 linkcheck_timeout = 10
 linkcheck_retries = 2
 # Cap the exponential backoff on 429s without a Retry-After header: a throttled
@@ -367,6 +372,9 @@ nitpick_ignore = [
     # TYPE_CHECKING-only types of private runtime fields on ToolUse
     ("py:class", "LoadDefinition"),
     ("py:class", "RegistryResolution"),
+    # TYPE_CHECKING-only types of CommandContext.ask, named without their module
+    ("py:class", "ElicitationRequest"),
+    ("py:class", "ElicitationResponse"),
     ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),
     ("py:class", "gptme.tools.python.T"),
@@ -380,10 +388,13 @@ nitpick_ignore = [
     ("py:class", "Path"),
     ("py:class", "PIL.Image.Image"),
     ("py:class", "gptme.tools.subagent.SubtaskDef"),
+    ("py:class", "gptme.tools.subagent.types.Subagent"),
     ("py:class", "gptme.tools.shell.BackgroundJob"),
     ("py:class", "gptme.tools.shell.ShellSession"),
     # TeeIO.__init__ takes the internal per-cell output scope, which has no API page.
     ("py:class", "gptme.util.output_scope.OutputScope"),
+    # What append knows about the file is private too.
+    ("py:class", "gptme.tools.save._AppendTarget"),
     # Save's confirmation baseline is private, not a public autodoc target.
     ("py:class", "gptme.tools.save._SaveBaseline"),
     # replace_lesson_index (tools/lessons.py) takes the internal index type,

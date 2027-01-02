@@ -98,11 +98,25 @@ def test_list_manual_breaks_stay_inside_item(
     txt = tmp_path / "list-breaks.txt"
     assert convert_file(source, md).success
     assert convert_file(source, txt).success
-    assert txt.read_text() == "intro" + "\n" * breaks + indent + "*literal*\noutside"
+    number = "1. " if style == "List Number" else ""
+    assert txt.read_text() == (
+        number + "intro" + "\n" * breaks + indent + "*literal*\noutside"
+    )
 
     tokens = MarkdownIt("commonmark").parse(md.read_text())
-    assert sum(t.type == "list_item_open" for t in tokens) == 1
     assert not any(t.type in ("code_block", "fence") for t in tokens)
+    if style == "List Number":
+        # Word's numbers stay literal so adjacent restarts cannot be renumbered.
+        assert not any(t.type == "list_item_open" for t in tokens)
+        children = [c for t in tokens for c in (t.children or [])]
+        assert all(c.type in ("text", "softbreak") for c in children)
+        assert [c.content for c in children if c.type == "text"] == [
+            "1. intro",
+            indent + "*literal*",
+            "outside",
+        ]
+        return
+    assert sum(t.type == "list_item_open" for t in tokens) == 1
     item_start = next(i for i, t in enumerate(tokens) if t.type == "list_item_open")
     item_end = next(i for i, t in enumerate(tokens) if t.type == "list_item_close")
     item_children = [c for t in tokens[item_start:item_end] for c in (t.children or [])]

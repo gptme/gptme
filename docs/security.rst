@@ -32,7 +32,9 @@ gptme supports a spectrum from reviewing every action to full autonomy:
      - Limit what the agent *can* do, with a :doc:`profile <profiles>` or a tool
        allowlist (``--tools``), so there is less to review.
      - Auditing code, research, supervised editing.
-   * - **Skip confirmations** (``-y``/``--no-confirm``; implied by ``--non-interactive``)
+   * - **Skip confirmations** (``-y``/``--no-confirm``; implied by ``--non-interactive``,
+       and by a prompt given where stdin supplies no text and there is no terminal
+       to ask in)
      - Everything runs without asking, like ``--dangerously-skip-permissions`` or
        ``--yolo`` in other agents.
      - Experienced users, in environments with a limited blast radius.
@@ -98,8 +100,12 @@ The server runs some tool calls without asking.
   declared read-only, and allowlisted shell commands such as ``ls``, ``cat`` and
   ``grep`` that name only paths in the workspace.
 - ``workspace-write``: also ``save``, ``append`` and ``patch`` of files in the
-  workspace, except hidden files, ``gptme.toml`` and agent instruction files.
+  workspace, except hidden files, ``gptme.toml``, agent instruction files such as
+  ``AGENTS.md``, and Markdown in ``memory``, ``skills`` and lesson directories.
   Written files can be run later by hooks such as pre-commit without a prompt.
+  Files named under ``[prompt] files`` are not covered: you choose them, and they
+  are mostly ordinary documents, so do not rely on ``workspace-write`` to keep the
+  agent from editing them.
 - ``off``: ask about every call.
 
 Set it in the server's environment, or as ``TOOL_AUTO_APPROVE`` under ``[env]``
@@ -171,9 +177,9 @@ your model provider, and tools like the shell and browser can send it anywhere e
   ``set -x``). By default gptme only warns about them: in the terminal, and in
   ``gptme-tui``, the web UI, the browser extension and editors connected over
   :doc:`ACP <acp>` where they ask you to approve the call.
-- Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
-  shell tool in every mode. Sent through tmux, watch or ipython, they are only
-  blocked with ``enforce``, and get a warning by default.
+- Clearly destructive commands (``rm -rf /``, ``rm -rf ~``, ``curl … | bash``) are
+  refused by the shell tool in every mode. Sent through tmux, watch or ipython,
+  they are only blocked with ``enforce``, and get a warning by default.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see

@@ -14,7 +14,7 @@ from collections.abc import Generator
 from typing import TYPE_CHECKING
 
 from ..message import Message
-from .base import ToolSpec, ToolUse
+from .base import Parameter, ToolSpec, ToolUse
 from .complete import SessionCompleteException
 
 if TYPE_CHECKING:
@@ -71,6 +71,18 @@ def clarify_hook(
             )
 
 
+def execute_clarify(
+    code: str | None,
+    args: list[str] | None,
+    kwargs: dict[str, str] | None,
+) -> Message:
+    """Acknowledge the question. ``clarify_hook`` then ends the session.
+
+    Only tools with an execute function are offered as native tool calls.
+    """
+    return Message("system", "Question passed to the parent. Session paused.")
+
+
 tool = ToolSpec(
     name="clarify",
     desc="Signal that the subagent needs clarification from the parent before continuing",
@@ -88,7 +100,18 @@ it with ``subagent_reply(agent_id, reply)``. Do not use ``complete`` — using
 ``clarify`` pauses the session so the parent can answer and re-spawn you with
 full context.
 """.strip(),
+    execute=execute_clarify,
     block_types=["clarify"],
+    parameters=[
+        # Read from the child's log by Subagent._read_log(), not by the executor.
+        # Without it a native call has nowhere to put the question.
+        Parameter(
+            name="question",
+            type="string",
+            description="The specific, answerable question for the parent",
+            required=True,
+        ),
+    ],
     available=True,
     hooks={
         "clarify": (

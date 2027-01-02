@@ -59,6 +59,13 @@ class LazyLogs(MutableMapping[str, "Log"]):
     def add_file(self, name: str, path: Path) -> None:
         self._entries[name] = RawTranscript.read(path)
 
+    def entries(self) -> dict[str, Log | RawTranscript]:
+        """The logs as they are now, for :meth:`restore`."""
+        return dict(self._entries)
+
+    def restore(self, entries: dict[str, Log | RawTranscript]) -> None:
+        self._entries = dict(entries)
+
     def nothing_to_write(self, name: str, path: Path) -> bool:
         """Whether ``name`` was never looked up and ``path`` still holds it."""
         entry = self._entries.get(name)

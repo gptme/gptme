@@ -357,7 +357,7 @@ def test_session_stats_json(mock_get_conv, mock_log_manager, capsys):
         last_message_preview="Done.",
     )
     mock_log_manager.load.return_value = SimpleNamespace(
-        log=[
+        full_log=[
             Message(
                 "system",
                 "system prompt",
@@ -407,7 +407,7 @@ def test_cli_chats_stats_single_conversation(mock_get_conv, mock_log_manager):
         output_tokens=200,
     )
     mock_log_manager.load.return_value = SimpleNamespace(
-        log=[
+        full_log=[
             Message(
                 "user",
                 "hello",
@@ -531,6 +531,65 @@ def test_cli_stats_real_mixed_model_usage(usage_histories):
     )
     assert "2 convs" in a_line and "143 tok" in a_line and "$1.75" in a_line
     assert "1 convs" in b_line and "22 tok" in b_line and "$0.25" in b_line
+
+
+def test_metadata_without_usage_is_not_an_unknown_model(usage_histories):
+    """Every new conversation starts with a system message that has metadata."""
+    first = {"checkout_trust": "trusted", "prompt_model": "provider/model-a"}
+    usage_histories(
+        "answered", [first, {"model": "provider/model-a", "input_tokens": 10}]
+    )
+    usage_histories("failed", [first])
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    by_model = json.loads(result.output)["by_model"]
+    assert {model: row["conversations"] for model, row in by_model.items()} == {
+        "provider/model-a": 1,
+        "unknown": 1,
+    }
+
+
+@pytest.mark.parametrize("cache_field", ["cache_read_tokens", "cache_creation_tokens"])
+@pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+@pytest.mark.parametrize("model", [None, "provider/model-a"])
+def test_cli_stats_cache_only_usage(usage_histories, cache_field, nested, model):
+    from gptme.logmanager import get_user_conversations
+
+    metadata = [{"model": model}] if model else []
+    usage = {cache_field: 37}
+    metadata.append({"usage": usage} if nested else usage)
+    usage_histories("cache-only", metadata)
+    expected_model = model or "unknown"
+    expected_cache_read = 37 if cache_field == "cache_read_tokens" else 0
+
+    result = CliRunner().invoke(main, ["chats", "stats", "--json"])
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["total_input_tokens"] == 37
+    assert data["total_output_tokens"] == 0
+    assert data["total_cache_read_tokens"] == expected_cache_read
+    assert data["by_model"] == {
+        expected_model: {
+            "conversations": 1,
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+        },
+    }
+    # The CLI's legacy fallback can hide an empty models_usage dictionary.
+    # Check the real scanner result too, including per-model cache reads.
+    conversation = next(get_user_conversations())
+    assert conversation.models_usage == {
+        expected_model: {
+            "cost": 0.0,
+            "input_tokens": 37,
+            "output_tokens": 0,
+            "cache_read_tokens": expected_cache_read,
+        },
+    }
 
 
 @pytest.mark.parametrize("since", [None, "7d"])

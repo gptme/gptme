@@ -27,6 +27,7 @@ def reset_provider_lease(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _FakeResponse:
+    ok = True
     headers = {"content-type": "text/markdown; charset=utf-8"}
 
 

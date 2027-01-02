@@ -17,7 +17,12 @@ from .commands import init_commands
 from .config import ChatConfig, Config, get_config, resolve_model_source
 from .hooks import init_hooks
 from .lessons.skill_commands import register_skill_commands
-from .llm import guess_provider_from_config, init_llm, is_custom_provider
+from .llm import (
+    guess_provider_from_config,
+    init_llm,
+    is_custom_provider,
+    is_plugin_provider,
+)
 from .llm.llm_gptme import GptmeAuthError
 from .llm.models import (
     MODEL_ALIASES,
@@ -75,7 +80,8 @@ def init(
         interactive=interactive, no_confirm=no_confirm, server=server
     )
     if _init_done:
-        logger.warning("init() called twice, ignoring")
+        # Expected: every in-process subagent chat re-enters here.
+        logger.debug("init() called twice, only updating the tool format")
         # Always update tool_format even on re-entry, as it may differ
         # between conversations in the same process (e.g. test suite, nested
         # subagent chats). Context-local: a subagent thread's format must not
@@ -269,8 +275,8 @@ def init_model(
         # Check if it's a built-in provider or custom provider
         if provider_part in PROVIDERS:
             provider, model_name = cast(tuple[Provider, str], model.split("/", 1))
-        elif is_custom_provider(provider_part):
-            # Custom provider - use full model string, provider is extracted
+        elif is_custom_provider(provider_part) or is_plugin_provider(provider_part):
+            # Custom or plugin provider - use full model string, provider is extracted
             provider = CustomProvider(provider_part)
             model_name = "/".join(model.split("/")[1:])  # Rest after provider
         else:
@@ -539,6 +545,7 @@ def _maybe_authenticate_gptme_interactively(
         DEFAULT_SERVICE_URL,
         device_flow_authenticate,
         is_supabase_service_url,
+        sign_in_expired,
     )
 
     # Managed login cannot supply credentials for a custom chat or model endpoint.
@@ -553,8 +560,13 @@ def _maybe_authenticate_gptme_interactively(
     if not interactive or is_output_json():
         return False
 
+    problem = (
+        "Your gptme.ai sign-in has expired."
+        if sign_in_expired()
+        else "No gptme.ai login found."
+    )
     response = console.input(
-        "[yellow]No gptme.ai login found.[/yellow] Start device-flow login now? [Y/n] "
+        f"[yellow]{problem}[/yellow] Start device-flow login now? [Y/n] "
     ).strip()
     if response and response.lower() not in {"y", "yes"}:
         return False

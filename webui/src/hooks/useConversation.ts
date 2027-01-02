@@ -4,13 +4,14 @@ import { useToast } from '@/components/ui/use-toast';
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { conversationTurnActions, ownDeliveredSteer } from '@/utils/conversationTurnActions';
 import type { ChatOptions, PickedModel } from '@/components/ChatInput';
-import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
+import { demoConversations } from '@/democonversations';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { serverRegistry$ } from '@/stores/servers';
 import { getClientForServer } from '@/stores/serverClients';
 import { use$ } from '@legendapp/state/react';
 import {
   conversations$,
+  getDemoData,
   updateConversation,
   updateConversationData,
   setGenerating,
@@ -28,6 +29,7 @@ import {
   setToolComplete,
   addMessage,
   setMessageStatus,
+  removeEmptyPlaceholder,
   removeMessage,
   replaceLog,
   updateBranches,
@@ -46,7 +48,7 @@ import {
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
 import { speakText } from '@/utils/tts';
-import { findLatestAssistantIndexForError } from '@/utils/conversationErrorHandling';
+import { retryAfterRefusal } from '@/utils/conversationErrorHandling';
 import { notifyGenerationComplete, notifyToolConfirmation } from '@/utils/notifications';
 import {
   ApiClientError,
@@ -54,6 +56,7 @@ import {
   getApiErrorPresentation,
   isProviderRefusalTitle,
   getClientGeneration,
+  mergeAuthoritativeLogPrefix,
   sameLogMessage,
 } from '@/utils/api';
 import {
@@ -69,10 +72,11 @@ import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandl
 import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
-import { markLastReplyInterrupted } from '@/lib/interruptedReply';
+import { markLastReplyInterrupted, settleReplyOnError } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
-import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
+import * as chatLoads from '@/lib/unattendedLoads';
+import { useGenerationErrorToast } from '@/hooks/useGenerationErrorToast';
 import { useOlderMessages } from '@/hooks/useOlderMessages';
 
 export function useConversation(conversationId: string, serverId?: string) {
@@ -89,6 +93,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   const topP = use$(() => conversation$?.topP.get());
 
   const messageJustCompleted = useRef(false);
+  const toastGenerationError = useGenerationErrorToast(conversationId, api.baseUrl);
   // Replace a possibly stale card only without executing IDs or successful replay.
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
@@ -280,7 +285,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   // Load conversation data and connect to event stream
   useEffect(() => {
-    cancelUnattendedLoad(conversationId);
+    chatLoads.cancelUnattendedLoad(conversationId);
     // A credential refresh swaps the pooled client (serverClients.ts disposes the
     // replaced one), closing its stream while the conversation still reports
     // "connected". The generation stored by the subscription then no longer
@@ -296,27 +301,21 @@ export function useConversation(conversationId: string, serverId?: string) {
     if (!isConnected || stillConnectedOnThisClient) return;
     let cancelled = false;
     let left = false;
-    // Once its page was left, a load only goes on for a first step that is still
-    // to come: not for a chat that was stopped, deleted or never created.
-    const isCancelled = () => cancelled || (left && !conversation$?.needsInitialStep.peek());
+    let heldWhenLeft = false;
+    // Once its page was left, a load only goes on for a step that is still to come (the
+    // first one, or that of a message sent before leaving): not for a chat that was
+    // stopped, deleted or never created.
+    const isCancelled = () =>
+      cancelled ||
+      (left &&
+        !conversation$?.needsInitialStep.peek() &&
+        !(heldWhenLeft && chatLoads.isHeldOpen(conversationId)));
     const loadAndConnect = async () => {
       try {
         // Check if this is a demo conversation
-        const demoConv = demoConversations.find((conv) => conv.id === conversationId);
-        if (demoConv) {
-          // Initialize with demo data
-          const messages = getDemoMessages(demoConv.id);
-          updateConversation(conversationId, {
-            data: {
-              id: conversationId,
-              name: demoConv.name,
-              log: messages,
-              logfile: conversationId,
-              branches: {},
-              workspace: demoConv.workspace || '/demo/workspace',
-              agent: DEMO_AGENT,
-            },
-          });
+        const demoData = getDemoData(conversationId);
+        if (demoData) {
+          updateConversation(conversationId, { data: demoData });
           return;
         }
 
@@ -329,12 +328,19 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (!isWindowHydrated) {
           // Only load from API if we don't already have conversation data
           try {
-            const data = await api.getConversation(conversationId, { limit: 50 });
+            // Detached: a message sent before the history is there must not abort it.
+            const data = await api.getConversation(
+              conversationId,
+              { limit: 50 },
+              { detached: true }
+            );
             if (isCancelled()) return;
 
             // Paint history as soon as it arrives; optional model/config loading
             // must not add another network round trip to the visible transcript.
-            updateConversationData(conversationId, data);
+            // Keep a message that was sent while it was on its way.
+            const log = mergeAuthoritativeLogPrefix(conversationId, data.log);
+            updateConversationData(conversationId, { ...data, log });
             updateConversation(conversationId, { loadError: null });
 
             // Also load the chat config
@@ -421,7 +427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Keep stream ownership by identity: a late attachment POST can append
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
-        const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
+        const streamingMessage = (options: { allowComplete?: boolean; create?: boolean } = {}) => {
           showMainForLiveEvent(conversationId);
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
@@ -456,6 +462,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             streamingTimestamp = rebound?.timestamp.get();
             return rebound;
           }
+          if (options.create === false) return undefined;
           const placeholder: StreamingMessage = {
             role: 'assistant',
             content: '',
@@ -513,8 +520,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               clearUnconfirmedStepFailure(conversationId);
             },
-            onGenerationRetry: (info) =>
-              stopRequestedRef.current || setGenerationRetry(conversationId, info),
+            onGenerationRetry: (info) => {
+              if (stopRequestedRef.current) return;
+              // The reply is written again from the start.
+              streamingMessage()?.content.set('');
+              setGenerationRetry(conversationId, info);
+            },
             onToken: (token) => {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
@@ -554,6 +565,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 }
                 clearUnconfirmedStepFailure(conversationId);
               }
+              // A later generation may miss its start: it must not own this finished row.
+              streamingTimestamp = undefined;
 
               // Fallback: clear generating state after 100ms to allow onToolPending to
               // fire first. On updated servers this timer is cancelled and superseded by
@@ -628,6 +641,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 // clearing it here is safe.  For non-auto-confirm tools,
                 // onToolPending already cleared generating, making this a no-op.
                 setGenerating(conversationId, false);
+                removeEmptyPlaceholder(conversationId);
               }
               // Fire any step that was deferred because the retry window exhausted
               // while the server was still busy.  step_complete is the authoritative
@@ -645,7 +659,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                       fallbackTitle: 'Step failed',
                       fallbackDescription: 'Failed to resume generation after retry',
                     });
-                    toast({ variant: 'destructive', title, description });
+                    toastGenerationError(title, description);
                   }
                 });
               }
@@ -698,6 +712,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
+              // Now, not at step_complete: a queued steer goes on with a new step.
+              if (message.metadata?.empty_reply) removeEmptyPlaceholder(conversationId);
               addMessage(conversationId, message);
               if (message.role === 'assistant') clearUnconfirmedStepFailure(conversationId);
             },
@@ -846,7 +862,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               clearUnconfirmedStepFailure(conversationId);
             },
-            onError: (error) => {
+            onError: (error, message) => {
               console.error('[useConversation] Error:', error);
               showMainForOpenTurn(conversationId);
               setGenerating(conversationId, false);
@@ -857,24 +873,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               messageJustCompleted.current = false;
 
               const messages$ = conversation$?.data.log;
-              const assistantIndex = findLatestAssistantIndexForError(messages$?.peek());
-              const assistantMessage$ =
-                assistantIndex >= 0 ? messages$?.[assistantIndex] : undefined;
-              const streamingAssistantMessage$ = assistantMessage$ as
-                | (typeof assistantMessage$ & { isComplete?: { set: (value: boolean) => void } })
-                | undefined;
-
-              if (assistantMessage$?.role.get() === 'assistant') {
-                const content = assistantMessage$.content.get();
-                if (content === '') {
-                  const timestamp = assistantMessage$.timestamp?.get();
-                  if (timestamp) {
-                    removeMessage(conversationId, timestamp);
-                  }
-                } else if (streamingAssistantMessage$?.isComplete) {
-                  streamingAssistantMessage$.isComplete.set(true);
-                }
-              }
+              // Before Retry takes its snapshot of the turn below.
+              settleReplyOnError(conversationId, message, streamingMessage);
 
               // Classify so a refusal the user must act on (HTTP 402 payment
               // required, 401) is labelled as such instead of a generic
@@ -903,19 +903,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 const timestamp = userMessage?.timestamp;
                 if (timestamp) {
                   if (userMessage._retry) {
-                    messages$![index]._retry.set({
-                      ...userMessage._retry,
-                      // Snapshot only the active turn. A newer queued user prompt
-                      // must never become part of an earlier prompt's Retry.
-                      continuation: log.slice(index + 1).some((message) => message.role === 'user')
-                        ? undefined
-                        : log
-                            .slice(index + 1)
-                            .map(({ role, content, timestamp }) => ({ role, content, timestamp })),
-                      diagnostics: [
-                        ...new Set([...(userMessage._retry.diagnostics ?? []), `Error: ${error}`]),
-                      ],
-                    });
+                    messages$![index]._retry.set(
+                      retryAfterRefusal(userMessage._retry, log.slice(index + 1), error)
+                    );
                   }
                   setMessageStatus(conversationId, timestamp, 'failed', description);
                 }
@@ -935,11 +925,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               conversation$?.generationPrompt.set(undefined);
               conversation$?.pendingGenerationPrompt.set(undefined);
 
-              toast({
-                variant: 'destructive',
-                title,
-                description,
-              });
+              toastGenerationError(title, description);
             },
             onConfigChanged: (config, changedFields) => {
               updateConversation(conversationId, { chatConfig: config });
@@ -987,8 +973,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 const { title, description } = getApiErrorPresentation(error);
                 if (prompt?.timestamp && isProviderRefusalTitle(title)) {
                   setMessageStatus(conversationId, prompt.timestamp, 'failed', description);
-                }
-                toastStepStartError(toast, error);
+                  toastGenerationError(title, description);
+                } else toastStepStartError(toast, error);
               });
             },
             onConnectionState: (state) => {
@@ -1133,19 +1119,32 @@ export function useConversation(conversationId: string, serverId?: string) {
       }
     };
 
-    void loadAndConnect();
+    // A new chat is there already; its load waits for the server to create it.
+    const needsHistory = conversation$?.isWindowHydrated?.peek() !== true;
+    const load = loadAndConnect();
+    if (needsHistory) chatLoads.trackOpening(conversationId, isCancelled, load);
 
     // Cleanup function - only disconnect if page is being unloaded
     return () => {
       left = true;
+      heldWhenLeft = chatLoads.isHeldOpen(conversationId);
       if (document.hidden) cancelled = true;
-      else if (!isCancelled()) keepLoading(conversationId, () => (cancelled = true));
+      else if (!isCancelled()) chatLoads.keepLoading(conversationId, () => (cancelled = true));
       if (document.hidden) {
         api.closeEventStream(conversationId);
         setConnected(conversationId, false);
       }
     };
-  }, [conversationId, isConnected, api, conversation$, toast, retryNonce, stepForPrompt]);
+  }, [
+    conversationId,
+    isConnected,
+    api,
+    conversation$,
+    toast,
+    retryNonce,
+    stepForPrompt,
+    toastGenerationError,
+  ]);
 
   // A new user-initiated generation supersedes any prior Stop. Without this,
   // onMessageStart treats the next edit/rerun/regenerate as part of the
@@ -1257,7 +1256,9 @@ export function useConversation(conversationId: string, serverId?: string) {
       // Add message to conversation (optimistic)
       addMessage(conversationId, userMessage);
 
-      await sendOrResumeMessage(userMessage, options, epoch, false);
+      await chatLoads.holdOpen(conversationId, () =>
+        sendOrResumeMessage(userMessage, options, epoch, false)
+      );
     });
   };
 
@@ -1391,6 +1392,9 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (generationIsStale(epoch)) return;
       // e.g. /skills list: the command already answered the user.
       if (!awaitingReply) return;
+      if (chatLoads.isOpening(conversationId)) {
+        if (!(await chatLoads.whenOpened(conversationId, () => generationIsStale(epoch)))) return;
+      }
 
       // Start generation. The message is already persisted, so a 409 here
       // (server still finalizing a previous step) must retry step() only —
@@ -1462,11 +1466,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           api.resyncLogAfterReconnect(conversationId).catch(() => {});
         }, CONFIRM_SAVE_DELAY_MS);
       }
-      toast({
-        variant: 'destructive',
-        title,
-        description,
-      });
+      toastGenerationError(title, description);
     }
   };
 
@@ -1808,7 +1808,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         console.error('Error editing message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to edit message';
-        toast({ variant: 'destructive', title: 'Edit failed', description: errorMsg });
+        toastGenerationError('Edit failed', errorMsg);
       }
     };
 
@@ -1904,7 +1904,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
         console.error('Error re-running from message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to re-run';
-        toast({ variant: 'destructive', title: 'Re-run failed', description: errorMsg });
+        toastGenerationError('Re-run failed', errorMsg);
       }
     });
   };
@@ -1929,7 +1929,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         console.error('Error regenerating message:', error);
         const errorMsg = error instanceof Error ? error.message : 'Failed to regenerate';
-        toast({ variant: 'destructive', title: 'Regenerate failed', description: errorMsg });
+        toastGenerationError('Regenerate failed', errorMsg);
       }
     });
   };

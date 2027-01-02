@@ -38,7 +38,7 @@ For API-key use we recommend **Claude Sonnet 5.5** (``anthropic/claude-sonnet-5-
 
 Claude Sonnet 4.6 (``anthropic/claude-sonnet-4-6``), the previous recommendation, was a strong and dependable workhorse and still works well. The 5.5 pair is now the easier recommendation over Sonnet 4.6 and the intermediate releases in between.
 
-If you already pay for a frontier subscription, use it instead of an API key (see :ref:`providers-subscriptions`): **GPT-6 Astra** (``openai-subscription/gpt-6-astra``, OpenAI's frontier flagship), **GPT-6.1 Sol** (``openai-subscription/gpt-6.1-sol``, the newer workhorse tier, near-Astra performance at a lower cost) and **Grok 4.6** via SuperGrok (``grok-subscription/grok-4.6``) are all frontier-class and cost nothing per token. Prefer GPT-6.1 Sol over GPT-5.6 Sol for everyday work, and reach for Astra on the hardest tasks.
+If you already pay for a frontier subscription, use it instead of an API key (see :ref:`providers-subscriptions`): **GPT-6 Astra** (``openai-subscription/gpt-6-astra``, OpenAI's frontier flagship), **GPT-6.1 Sol** (``openai-subscription/gpt-6.1-sol``, the newer workhorse tier, near-Astra performance at a lower cost) and **Grok 4.7** via SuperGrok (``grok-subscription/grok-4.7``) are all frontier-class and cost nothing per token. Prefer GPT-6.1 Sol over GPT-5.6 Sol for everyday work, and reach for Astra on the hardest tasks.
 
 For high-volume or cost-sensitive work, two open-weight "flash" models hold up well in agentic use for a small fraction of the price:
 
@@ -59,7 +59,7 @@ Decent alternatives include:
 - GPT-6.1 Sol (``openai/gpt-6.1-sol``, ``openai-subscription/gpt-6.1-sol``): the current OpenAI workhorse, preferred over GPT-5.6 Sol ($5/$30 per 1M tokens) at a lower API price ($2/$10 per 1M tokens); GPT-6 Astra (``openai/gpt-6-astra``) is the pricier flagship above it ($10/$50 per 1M tokens)
 - GPT-5.6 Sol / Terra / Luna (``openai/gpt-5.6-sol``, ``openai-subscription/gpt-5.6-sol``), the previous generation
 - Gemini 4 Neon (``gemini/gemini-4-neon``, ``openrouter/google/gemini-4-neon``) for harder work ($3/$15 per 1M tokens), and Gemini 4 Hydrogen (``gemini/gemini-4-hydrogen``, ``openrouter/google/gemini-4-hydrogen``), the cheaper everyday model ($1.50/$7.50)
-- Grok 4.6 via the API (``xai/grok-4.6``, ``openrouter/x-ai/grok-4.6``)
+- Grok 4.7 via the API (``xai/grok-4.7``, ``openrouter/x-ai/grok-4.7``)
 - DeepSeek V4 Pro (``openrouter/deepseek/deepseek-v4-pro-0813``; DeepSeek's own API now serves ``deepseek-v4-pro`` requests with V4.1 Flash)
 - Kimi K3.1 Pro (``moonshot/kimi-k3.1-pro``)
 
@@ -107,7 +107,7 @@ DeepSeek, xAI, and more:
 
     gptme "hello" -m openrouter/anthropic/claude-sonnet-5.5
     gptme "hello" -m openrouter/deepseek/deepseek-v4.1-flash
-    gptme "hello" -m openrouter/x-ai/grok-4.6
+    gptme "hello" -m openrouter/x-ai/grok-4.7
 
 gptme applies privacy-first defaults for OpenRouter (data collection denied,
 provider routing requires full parameter support). See :ref:`openrouter` for

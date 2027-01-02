@@ -14,6 +14,7 @@ from .util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
 _warned_claude_config_dirs: set[str] = set()
+_PACKAGE_PARENT = Path(__file__).parent.parent
 
 
 def _get_env_path(var: str) -> str | None:
@@ -170,6 +171,26 @@ def get_logs_dir(*, create: bool = True) -> Path:
     if create:
         create_logs_dir(path)
     return path
+
+
+def get_source_checkout() -> Path | None:
+    """The gptme source checkout this package runs from, or None if installed."""
+    try:
+        pyproject = (_PACKAGE_PARENT / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return _PACKAGE_PARENT if 'name = "gptme"' in pyproject else None
+
+
+def get_eval_results_dir() -> Path:
+    """``$EVAL_RESULTS_DIR``, else ``eval_results`` in the checkout or current folder.
+
+    An installed gptme must not write next to its package: that is
+    ``site-packages``, which may be read-only and is emptied by a reinstall.
+    """
+    if override := os.environ.get("EVAL_RESULTS_DIR"):
+        return Path(override)
+    return (get_source_checkout() or Path.cwd()) / "eval_results"
 
 
 def get_project_gptme_dir() -> Path | None:
@@ -443,7 +464,8 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
     Claude Code stores per-project memories at:
         ~/.claude/projects/<workspace-hash>/memory/
 
-    where ``<workspace-hash>`` is the absolute workspace path encoded via
+    where ``<workspace-hash>`` is the absolute path of the git repository's root,
+    or of the workspace itself outside a repository, encoded via
     :func:`_claude_project_dirname` (every non-alphanumeric character replaced
     by a dash), e.g. ``/home/user/my_project`` → ``-home-user-my-project`` and
     ``C:\\Users\\user\\project`` → ``C--Users-user-project``.
@@ -451,10 +473,9 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
     This allows gptme sessions to read memories written by CC sessions (and vice
     versa when the memory tool writes to this location).
 
-    A registered linked git worktree encodes the main checkout's path, matching
-    Claude Code's "worktrees of one repository share auto-memory" contract.
-    Ordinary subdirectory workspaces still encode their own path so existing
-    memories are not silently migrated.
+    All subfolders and registered linked worktrees of one repository share the
+    main checkout's directory, as in Claude Code. What older versions saved under
+    a subfolder's or worktree's own path is not migrated.
 
     A user-set ``autoMemoryDirectory`` (see ``_cc_auto_memory_directory``)
     replaces the whole path; existing memories are not migrated into it.
@@ -482,13 +503,10 @@ def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) 
     encoded = resolved
     # Tests patch Path.resolve to a non-Path stand-in; keep hashing str() only.
     if isinstance(resolved, Path):
-        project_root = _claude_code_project_root(resolved)
         custom = _cc_auto_memory_directory(config_dir)
         if custom is not None:
             return custom
-        git_root = _up_to_git_root(resolved)[-1]
-        if project_root != git_root and resolved == git_root:
-            encoded = project_root
+        encoded = _claude_code_project_root(resolved)
     workspace_hash = _claude_project_dirname(str(encoded))
     return config_dir / "projects" / workspace_hash / "memory"
 

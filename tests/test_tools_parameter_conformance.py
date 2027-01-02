@@ -190,6 +190,7 @@ _UNREAD_ALLOWLIST: dict[str, set[str]] = {
     "recall": {"max_chars", "result_id", "start_char"},
     # read by the parent from the child's log, in Subagent._read_log()
     "complete": {"result"},
+    "clarify": {"question"},
     # read through an alias: values = kwargs or {}
     "request_tool_change": {"change_type", "reason", "tool_name", "urgency"},
 }

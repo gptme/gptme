@@ -19,7 +19,10 @@ import { Button } from '@/components/ui/button';
 import { appRoute } from '@/utils/routes';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { TextSearchResults, withoutTextHits } from '@/components/TextSearchResults';
 import { useApi } from '@/contexts/ApiContext';
+import { useTextSearch } from '@/hooks/useTextSearch';
+import { openHit } from '@/utils/openAtMessage';
 import { conversationsCredentialsScope } from '@/hooks/useConversationsInfiniteQuery';
 import { ActivityCalendar } from '@/components/ActivityCalendar';
 import { getRelativeTimeString, toISODate } from '@/utils/time';
@@ -188,6 +191,9 @@ export const HistoryView: FC = () => {
   const showServerSearchLimitNotice =
     useServerResults && serverSearchResults.length === SERVER_SEARCH_LIMIT;
 
+  // Text hits have no place in a single day's list.
+  const textSearch = useTextSearch(selectedDate ? '' : searchQuery);
+
   // Build activity map from conversations
   const activityData = useMemo(() => {
     const map = new Map<string, number>();
@@ -273,6 +279,7 @@ export const HistoryView: FC = () => {
   // For queries >= MIN_SERVER_SEARCH_LEN chars we use server-side results once
   // they arrive; shorter queries (and while the server fetch is in-flight) fall
   // back to client-side filtering of the full list.
+  const { hits: textHits } = textSearch;
   const filteredConversations = useMemo(() => {
     const source: ConversationSummary[] = useServerResults ? serverSearchResults : conversations;
 
@@ -296,10 +303,14 @@ export const HistoryView: FC = () => {
       );
     }
 
+    if (textHits.length) {
+      filtered = withoutTextHits(filtered, { hits: textHits });
+    }
+
     const sorted = filtered === source ? [...filtered] : filtered;
     sorted.sort((a, b) => b.modified - a.modified);
     return sorted;
-  }, [conversations, serverSearchResults, selectedDate, searchQuery, useServerResults]);
+  }, [conversations, serverSearchResults, selectedDate, searchQuery, useServerResults, textHits]);
 
   // Reset visible count when filters change
   useEffect(() => {
@@ -324,6 +335,8 @@ export const HistoryView: FC = () => {
     return () => observer.disconnect();
   }, [filteredConversations]);
 
+  // Those found by a message are listed once, under "Found in the text".
+  const shownCount = filteredConversations.length + textHits.length;
   const visibleConversations = filteredConversations.slice(0, visibleCount);
   const hasMore = visibleCount < filteredConversations.length;
 
@@ -477,8 +490,8 @@ export const HistoryView: FC = () => {
               )}
               <div className="ml-auto flex items-center gap-2">
                 <span className="text-xs text-muted-foreground">
-                  {filteredConversations.length.toLocaleString()} conversation
-                  {filteredConversations.length !== 1 ? 's' : ''}
+                  {shownCount.toLocaleString()} conversation
+                  {shownCount !== 1 ? 's' : ''}
                 </span>
               </div>
             </div>
@@ -515,11 +528,14 @@ export const HistoryView: FC = () => {
                   Loading conversations...
                 </div>
               ) : filteredConversations.length === 0 ? (
-                <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
-                  {searchQuery || selectedDate
-                    ? 'No conversations match your filters.'
-                    : 'No conversations yet.'}
-                </div>
+                !textHits.length &&
+                !textSearch.isSearching && (
+                  <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
+                    {searchQuery || selectedDate
+                      ? 'No conversations match your filters.'
+                      : 'No conversations yet.'}
+                  </div>
+                )
               ) : (
                 <>
                   {visibleConversations.map((conv) => (
@@ -545,6 +561,10 @@ export const HistoryView: FC = () => {
                   )}
                 </>
               )}
+              <TextSearchResults
+                search={textSearch}
+                onOpen={(hit) => openHit(navigate, hit, textSearch.query)}
+              />
             </div>
           </div>
         </div>

@@ -28,7 +28,7 @@ Everyday prompts that work well with gptme out of the box. gptme picks the right
     # pipe stdin for context
     git status -vv | gptme 'fix TODOs'
     git status -vv | gptme 'commit'
-    make test | gptme 'fix the failing tests'
+    make test 2>&1 | gptme 'fix the failing tests'
 
     # explore the workspace
     gptme 'explore'

@@ -17,6 +17,9 @@ from .filestore import Files, FileStore
 
 logger = logging.getLogger(__name__)
 
+# Seconds a command may run before it is killed.
+_COMMAND_TIMEOUT = 30
+
 # Seconds to wait for output pipes to close after killing a timed-out check.
 _DRAIN_TIMEOUT = 5
 
@@ -158,7 +161,7 @@ class SimpleExecutionEnv(FileStore, ExecutionEnv):
         # deadlock that sequential readline() causes when one pipe's buffer
         # fills while the other is blocked waiting for data.
         try:
-            stdout_full, stderr_full = p.communicate(timeout=30)
+            stdout_full, stderr_full = p.communicate(timeout=_COMMAND_TIMEOUT)
         except subprocess.TimeoutExpired:
             if not silent:
                 print("Timeout!")
@@ -284,7 +287,7 @@ class DockerExecutionEnv(ExecutionEnv):
         # deadlock that sequential readline() causes when one pipe's buffer
         # fills while the other is blocked waiting for data.
         try:
-            stdout_full, stderr_full = p.communicate(timeout=30)
+            stdout_full, stderr_full = p.communicate(timeout=_COMMAND_TIMEOUT)
         except subprocess.TimeoutExpired:
             if not silent:
                 print("Timeout!")

@@ -730,9 +730,16 @@ def test_subshell_recovery_budget_refuses_before_execution(_shellcheck, scans):
         ) as arithmetic:
             if scans < len(costs):
                 with pytest.raises(shell_selfkill._SubshellOverflow):
-                    shell_selfkill._split_subshells(script)
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
             else:
-                assert shell_selfkill._split_subshells(script) == script
+                assert (
+                    shell_selfkill._split_subshells(
+                        script, shell_selfkill._ScanBudget()
+                    )
+                    == script
+                )
             assert arithmetic.call_count == scans
         messages, bash = _run_shell(script)
     if scans < len(costs):
@@ -813,6 +820,59 @@ def test_subshell_recovery_default_budget():
     messages, bash = _run_shell(script)
     assert any("too much parsing work" in m.content for m in messages)
     bash.assert_not_called()
+
+
+@pytest.mark.timeout(10)
+def test_subshell_recovery_budget_covers_all_nesting_levels():
+    """Every level is under the budget; scanned level by level they are far over it."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill\n" + "echo aaaaaaaaaaaaaaaa\n" * 800
+    for _ in range(20):
+        script = f"((( x + $({{echo,b}}; {script}\n))))\n"
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\((?=\()", script))
+    assert cost < shell_selfkill._SUBSHELL_SCAN_MAX
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        refusal = shell_selfkill.find_self_kill(script)
+    assert "too much parsing work" in (refusal or "")
+
+
+def test_subshell_recovery_budget_covers_both_readings():
+    """A closed descriptor makes the script be read twice, out of one budget."""
+    import re
+
+    from gptme.tools import shell_selfkill
+
+    script = "echo kill >&-; ((1+2)); {echo,ok}"
+    assert shell_selfkill.find_self_kill(script) is None
+    cost = sum(len(script) - m.start() for m in re.finditer(r"\(\(", script))
+    with patch.object(shell_selfkill, "_SUBSHELL_SCAN_MAX", cost):
+        # Enough for the first reading only.
+        assert shell_selfkill.find_self_kill(script.replace(" >&-", "    ")) is None
+        assert "too much parsing work" in (shell_selfkill.find_self_kill(script) or "")
+
+
+def test_text_shared_by_both_readings_is_not_scanned_again():
+    from gptme.tools import shell_selfkill
+
+    def scans(script: str) -> int:
+        with patch.object(
+            shell_selfkill, "_split_subshells", wraps=shell_selfkill._split_subshells
+        ) as split:
+            assert shell_selfkill.find_self_kill(script) is None
+        return [c.args[0] for c in split.call_args_list].count("{echo,b}; ((1+2))")
+
+    rest = "; {echo,ok} $({echo,b}; ((1+2)))"
+    assert scans("echo kill >&-" + rest) == scans("echo kill" + rest) > 0
+
+
+def test_selfkill_parser_recursion_is_reported_as_a_refusal():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.guards._bash_parse.without_closes", side_effect=RecursionError):
+        assert "too many to check" in (find_self_kill("echo [x]") or "")
 
 
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
@@ -1310,10 +1370,23 @@ def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
 
     from gptme.tools import shell_selfkill
 
-    parents = {os.getppid(): 4242, 4242: 4141, 4141: 1}
+    # Above Linux's highest PID: the walk stops early at our own PID, so a fake
+    # ancestor that equals it (4242 did, once in CI) cuts the chain short.
+    grandparent, great_grandparent = 2**22 + 1, 2**22 + 2
+    parents = {
+        os.getppid(): grandparent,
+        grandparent: great_grandparent,
+        great_grandparent: 1,
+    }
     monkeypatch.setattr(shell_selfkill.sys, "platform", "darwin")
     monkeypatch.setattr(shell_selfkill, "_ps_ppid", parents.get)
-    assert {os.getppid(), 4242, 4141, 1, os.getpid()} <= shell_selfkill.protected_pids()
+    assert shell_selfkill.protected_pids() == {
+        1,
+        os.getpid(),
+        os.getppid(),
+        grandparent,
+        great_grandparent,
+    }
 
 
 def test_ps_ppid_reads_the_parent_from_ps():
@@ -1336,3 +1409,89 @@ def test_ps_ppid_reads_the_parent_from_ps():
         pytest.skip("ps here does not support `-o ppid= -p PID`")
     assert _ps_ppid(os.getpid()) == os.getppid()
     assert _ps_ppid(2**22 + 12345) is None  # no such process
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        ("k?ll 2", True),
+        ("kil[l] 2", True),
+        ("k[i]ll 2", True),
+        ("k?l[l] 2", True),
+        ("kil[[:lower:]] 2", True),
+        ("k?ll -9 2", True),
+        ("k?ll -9 --list 2", True),
+        ("kil[l] -9 --list 2", True),
+        ("echo ok && k?ll 2", True),
+        ("k?ll 2 && echo ok", True),
+        ("kil[l] 2 | cat", True),
+        ("echo ok | k?ll 2", True),
+        ("k?ll 2 >/dev/null", True),
+        ("FOO=1 k?ll 2", True),
+        ("FOO=1 kil[l] 2", True),
+        ("$(k?ll 2)", True),
+        ("$(kil[l] 2)", True),
+        ("if true; then k?ll 2; fi", True),
+        ("! k?ll 2", True),
+        ("e?v kill 2", True),
+        ("en[v] kill 2", True),
+        ("k?ll {1,2}", True),
+        # A redirect in the middle takes the words after it along.
+        ("k?ll 2>/dev/null 2", True),
+        ("kil[l] 2>/dev/null 2", True),
+        ("kil[l] >/dev/null 2", True),
+        ("k?ll 2>/dev/null -9 2", True),
+        ("k?ll 999 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null {1,2}", True),
+        ("FOO=1 k?ll 2>/dev/null 2", True),
+        ("echo ok && k?ll 2>/dev/null 2", True),
+        ("echo ok | k?ll 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null 2 && echo ok", True),
+        ("! k?ll 2>/dev/null 2", True),
+        ("k?ll 2>/dev/null 999", False),
+        ("k?ll 2>/dev/null -0 2", False),
+        ("k?ll 999 2>/dev/null; echo 2", False),
+        ("cat file? 2>/dev/null 2", False),
+        # Safe / non-matching forms must not be refused.
+        ("k?ll -0 2", False),
+        ("kil[l] -0 2", False),
+        ("k?ll 999", False),
+        ("kil[l] 999", False),
+        ("k?ll\n2", False),
+        ("k?ll; echo 2", False),
+        ("k?ll 2>/dev/null", False),
+        ("echo k?ll 2", False),
+        ("cat file? 2", False),
+    ],
+)
+def test_bare_glob_command_word_self_kill(script, refused):
+    """tree-sitter-bash splits bare-glob command words (k?ll, kil[l]) into ERROR + command."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
+def test_printing_a_job_result_in_ipython_shows_all_of_it(monkeypatch):
+    """`print(jobs_list())` used to show `<Message role=system content=...>`."""
+    from gptme.tools.python import execute_python
+
+    # The job lives in this process. This checkout is a uv project, so auto mode
+    # picks the separate kernel, whose own import of `jobs` knows no jobs, unless
+    # an earlier test on the same worker froze the choice.
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+    job = start_background_job("echo a-marker-well-past-the-first-twenty-characters")
+    assert job.process.wait(timeout=10) == 0
+
+    shown = "\n".join(
+        m.content
+        for m in execute_python(
+            f"from gptme.tools.jobs import job_wait\nprint(job_wait({job.id}))",
+            [],
+            None,
+        )
+        if hasattr(m, "content")
+    )
+    assert "<Message role" not in shown
+    assert "a-marker-well-past-the-first-twenty-characters" in shown

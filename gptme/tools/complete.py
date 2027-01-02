@@ -86,6 +86,26 @@ def _is_empty_reply_marker(m: "Message") -> bool:
     return m.role == "system" and (m.metadata or {}).get("empty_reply") is True
 
 
+def empty_reply_marker(headless: bool) -> "Message":
+    """What an empty last reply leaves in the log instead of an empty message.
+
+    A resume then returns to the prompt instead of generating again. Only a
+    headless run without `complete` is finished by it: with `complete`,
+    auto_reply_hook decides, and a chat just goes back to the user.
+    """
+    from . import has_tool  # fmt: skip
+
+    return Message(
+        "system",
+        "Model ended the turn with an empty reply.",
+        ui_only=True,
+        hide=True,
+        metadata={"session_stop_outcome": "completed"}
+        if headless and not has_tool("complete")
+        else {"empty_reply": True},
+    )
+
+
 def is_turn_end_marker(m: "Message") -> bool:
     """A hidden marker that chat's step() leaves instead of an empty last reply."""
     return (
@@ -675,11 +695,16 @@ def _complete_hook(
                     # yields live only in this generation's copy (gptme#6427).
                     if not already_pushed_back(episode):
                         owner.append(pushback)
-                    # A retry of this same complete rebuilds from the log, which
-                    # already has the instruction. Yield only when this snapshot
-                    # dropped it (compaction). Returning without raising still
-                    # continues the session.
-                    if not already_pushed_back(messages, prepared=True):
+                        # First pushback for this complete: messages was
+                        # prepared before owner.append, so it cannot already
+                        # contain pushback even if a tool result echoed the
+                        # instruction literals.
+                        yield pushback
+                    elif not already_pushed_back(messages, prepared=True):
+                        # A retry of this same complete rebuilds from the log,
+                        # which already has the instruction. Yield only when
+                        # this snapshot dropped it (compaction). Returning
+                        # without raising still continues the session.
                         yield pushback
                     return
                 ask = missing_answer_pushback(episode)
@@ -1015,7 +1040,10 @@ def _auto_reply_nudge_interactive(
     logger.info("Auto-nudge: think-only in -y mode, injecting continuation hint")
     yield Message(
         "user",
-        "<system>No tool call detected. Please continue with a tool call, or use `complete` if done.</system>",
+        "<system>No tool call detected. This is an automatic check, not a reply from "
+        "the user. If the request is not done yet, please continue with a tool call. If "
+        "it is done, use `complete`, and leave anything you only offered or suggested "
+        "undone.</system>",
         quiet=True,
         metadata=_nudge_metadata(),
     )
@@ -1160,7 +1188,13 @@ def auto_reply_hook(
     )
     yield Message(
         "user",
-        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        # The user has not answered. A model that ended on "Shall I apply that fix?"
+        # took the old wording for a yes and edited files nobody asked it to (#6543).
+        "<system>No tool call detected in last message. This is an automatic check, "
+        "not a reply from the user. Did you mean to finish? If the request is not done "
+        "yet, continue with it. If it is done, use the `complete` tool to end the "
+        "session, and leave anything you only offered or suggested undone."
+        f"{fence_hint}</system>",
         quiet=False,
         metadata=_nudge_metadata(),
     )
@@ -1412,6 +1446,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def examples(tool_format):
+    return f"""
+> User: Everything done, just complete
+> Assistant: Fixed the bug and added a regression test; all tests pass.
+{ToolUse("complete", [], "").to_output(tool_format)}
+> System: Task complete. Autonomous session finished.
+"""
+
+
 tool = ToolSpec(
     name="complete",
     desc="Signal that the autonomous session is finished",
@@ -1427,13 +1470,7 @@ Use only after all requested work is done and committed. Do not call it mid-task
 
 Call it in the same message as your final summary. By default, a final message without a tool call is answered with a confirmation prompt, so ending that way costs an extra round trip.
 """,
-    examples="""
-> User: Everything done, just complete
-> Assistant: Fixed the bug and added a regression test; all tests pass.
-```complete
-```
-> System: Task complete. Autonomous session finished.
-""",
+    examples=examples,
     execute=execute_complete,
     block_types=["complete"],
     parameters=[

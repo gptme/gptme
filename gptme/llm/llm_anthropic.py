@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time  # noqa: F401 - retained for compatibility with deadline test hooks
 import zlib
@@ -46,6 +47,7 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
+from .sent_keys import record_sent_key
 from .subagent_deadline import (
     remaining_subagent_timeout as _remaining_subagent_timeout,
 )
@@ -55,6 +57,7 @@ from .subagent_deadline import (
 )
 from .utils import (
     apply_cache_control,
+    encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
@@ -96,8 +99,15 @@ _ALWAYS_THINKING_MODELS: frozenset[str] = frozenset(
         "claude-fable-5-2",
     }
 )
-_ADAPTIVE_THINKING_MODELS: frozenset[str] = _ALWAYS_THINKING_MODELS | frozenset(
-    {"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"}
+# Models that think when ``thinking`` is left out, but accept
+# ``{type: "disabled"}`` at ``high`` effort or below.
+_THINKING_CAN_BE_DISABLED_MODELS: frozenset[str] = frozenset(
+    {"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"}
+)
+_ADAPTIVE_THINKING_MODELS: frozenset[str] = (
+    _ALWAYS_THINKING_MODELS
+    | _THINKING_CAN_BE_DISABLED_MODELS
+    | frozenset({"claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5"})
 )
 
 if TYPE_CHECKING:
@@ -544,6 +554,22 @@ def _requires_adaptive_thinking(model: str) -> bool:
     return _matches_model(model, _ADAPTIVE_THINKING_MODELS)
 
 
+def _is_server_tool_block(block: object) -> bool:
+    """A tool call that Anthropic runs itself (such as web search), or its result."""
+    block_type = getattr(block, "type", None) or ""
+    return block_type == "server_tool_use" or block_type.endswith("_tool_result")
+
+
+def _thinking_can_be_disabled(model: str) -> bool:
+    """Whether ``model`` needs, and accepts, an explicit ``disabled``.
+
+    Only ``-0`` and an eight-digit date count as a release suffix: _matches_model
+    would take ``claude-opus-5-5``, which always thinks, for ``claude-opus-5``.
+    """
+    base = re.sub(r"-(0|\d{8})$", "", model.rsplit("/", 1)[-1])
+    return base in _THINKING_CAN_BE_DISABLED_MODELS
+
+
 def _build_thinking_param(
     model: str, use_thinking: bool, thinking_budget: int
 ) -> "anthropic.types.ThinkingConfigParam | None":
@@ -564,14 +590,14 @@ def _build_thinking_param(
             return {"type": "between_tools"}
         return {"type": "adaptive", "display": "summarized"}
     if not use_thinking:
-        if _matches_model(model, frozenset({"claude-haiku-5-5"})):
-            # Omission enables adaptive thinking; Haiku accepts disabled at
+        if _thinking_can_be_disabled(model):
+            # Omission enables adaptive thinking; disabled is accepted at
             # high effort or below (we omit effort when thinking is off).
             return {"type": "disabled"}
         return None
     if _requires_adaptive_thinking(model):
         if _matches_model(
-            model, _ALWAYS_THINKING_MODELS | frozenset({"claude-haiku-5-5"})
+            model, _ALWAYS_THINKING_MODELS | _THINKING_CAN_BE_DISABLED_MODELS
         ):
             return {"type": "adaptive", "display": "summarized"}
         return {"type": "adaptive"}
@@ -595,17 +621,18 @@ def _adjust_thinking_budget(
     disables thinking entirely when max_tokens is too small to be useful.
 
     Adaptive-thinking models (Opus 4.7+) have no ``budget_tokens`` constraint.
-    They skip clamping, except Haiku 5.5 disables thinking for short responses
-    that cannot fit the minimum legacy thinking allowance plus response reserve.
+    They skip clamping, except that models which accept it get thinking disabled
+    for short responses that cannot fit the minimum legacy thinking allowance
+    plus response reserve.
     """
     if not use_thinking:
         return thinking_budget, use_thinking
     if _requires_adaptive_thinking(model):
         # Adaptive thinking has no budget_tokens ceiling. Disable it for
-        # Haiku's short side-task responses instead of letting thought exhaust
-        # the caller's budget before text. Always-thinking models stay on.
+        # short side-task responses, where the model allows that, instead of
+        # letting thought exhaust the caller's budget before text.
         if (
-            _matches_model(model, frozenset({"claude-haiku-5-5"}))
+            _thinking_can_be_disabled(model)
             and max_tokens < _MIN_THINKING_BUDGET + _MIN_RESPONSE_TOKENS
         ):
             return 0, False
@@ -893,7 +920,7 @@ def retry_generator_on_overloaded(
 
 def init(config):
     global _anthropic, _is_proxy
-    from ..credentials import get_stored_api_key
+    from ..credentials import get_stored_api_key, missing_key_error
 
     proxy_url = config.get_env("LLM_PROXY_URL", None)
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
@@ -903,8 +930,10 @@ def init(config):
         or get_stored_api_key("anthropic")
     )
     if not api_key:
-        raise KeyError(
-            "Environment variable ANTHROPIC_API_KEY not set in env/config or credentials.toml"
+        raise missing_key_error(
+            "ANTHROPIC_API_KEY",
+            "Environment variable ANTHROPIC_API_KEY not set in env/config or credentials.toml",
+            "anthropic",
         )
     _init_anthropic(api_key, proxy_url, proxy_key)
 
@@ -977,6 +1006,11 @@ _anthropic_gptme: "Anthropic | None" = None
 # Device token the cached client was built with, so we rebuild after a token
 # refresh / re-login instead of holding a stale (eventually expired) credential.
 _anthropic_gptme_key: str | None = None
+
+
+def _request_client(via_gptme: bool) -> "Anthropic | None":
+    """The client a request is sent with, and its key noted for a 401 message."""
+    return record_sent_key(_get_gptme_client() if via_gptme else _anthropic)
 
 
 def _get_gptme_client() -> "Anthropic":
@@ -1102,7 +1136,7 @@ def chat(
         from ..config import get_config
 
         init(get_config())
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
@@ -1277,7 +1311,7 @@ def stream(
     _partial: dict | None = None,
     via_gptme: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
-    client = _get_gptme_client() if via_gptme else _anthropic
+    client = _request_client(via_gptme)
     if not client:
         raise RuntimeError("LLM not initialized")
     with bounded_client(client, "anthropic") as send_client:
@@ -1382,6 +1416,8 @@ def _stream_with_client(
     # also stops when the token cap cut it off mid-arguments, so this is what
     # tells a finished call from a truncated one.
     tool_json_parts: list[str] = []
+    # Inside a tool call that Anthropic runs itself, such as its web search.
+    in_server_tool = False
     # (index into native_pending, tool name) of a tool_use block that no later
     # block has followed, so a truncated reply may have cut it off.
     last_tool_call: tuple[int, str] | None = None
@@ -1414,6 +1450,7 @@ def _stream_with_client(
                     # Blocks are streamed one at a time: a new one means the
                     # previous tool call was written out in full.
                     last_tool_call = None
+                    in_server_tool = block.type == "server_tool_use"
                     if isinstance(block, anthropic.types.ToolUseBlock):
                         tool_use = block
                         if native_pending is None:
@@ -1431,8 +1468,8 @@ def _stream_with_client(
                     elif isinstance(block, anthropic.types.TextBlock):
                         if block.text:
                             logger.warning("unexpected text block: %s", block.text)
-                    # Note: Server-side tool use (e.g., web search) comes through as
-                    # regular ToolUseBlock with specific tool names, not special types
+                    elif _is_server_tool_block(block):
+                        pass  # not ours to run, and not part of the reply
                     else:
                         logger.warning("Unknown block type: %s", block)
                 case "content_block_delta":
@@ -1446,7 +1483,7 @@ def _stream_with_client(
                             _current_thinking.append(delta.thinking)
                             yield from _emit(delta.thinking)
                     elif isinstance(delta, anthropic.types.InputJSONDelta):
-                        if delta.partial_json:
+                        if delta.partial_json and not in_server_tool:
                             tool_json_emitted = True
                             tool_json_parts.append(delta.partial_json)
                             yield from _emit(delta.partial_json)
@@ -1502,8 +1539,8 @@ def _stream_with_client(
                         yield from _emit("\n</think>\n\n")
                     elif isinstance(stop_block, anthropic.types.RedactedThinkingBlock):
                         yield from _emit("\n</think redacted>\n\n")
-                    # Note: Server-side tool completion comes through as regular
-                    # ToolUseBlock in the stop event, already handled above
+                    elif _is_server_tool_block(stop_block):
+                        pass
                     else:
                         logger.warning("Unknown stop block: %s", stop_block)
                 case "text":
@@ -1980,7 +2017,7 @@ def _process_file(message_dict: dict) -> dict:
                 content.append(
                     {
                         "type": "text",
-                        "text": f"[WARNING: Model doesn't support viewing file: {Path(f).name}]",
+                        "text": f"[WARNING: Model doesn't support viewing file: {encodable(Path(f).name)}]",
                     }
                 )
             continue

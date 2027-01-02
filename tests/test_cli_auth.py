@@ -1,5 +1,6 @@
 """Tests for the `gptme-auth login` device flow."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +19,7 @@ AUTHORIZE = {
 }
 
 
-def _resp(status: int = 200, body: dict | None = None) -> MagicMock:
+def _resp(status: int = 200, body: dict | list | None = None) -> MagicMock:
     r = MagicMock()
     r.status_code = status
     r.json.return_value = body if body is not None else {}
@@ -26,7 +27,7 @@ def _resp(status: int = 200, body: dict | None = None) -> MagicMock:
     return r
 
 
-def _login(posts: list):
+def _login(posts: list, args: list[str] | None = None):
     """Run `login` with the given sequence of requests.post results/exceptions."""
     runner = CliRunner()
     with (
@@ -37,7 +38,7 @@ def _login(posts: list):
     ):
         result = runner.invoke(
             main,
-            ["login", "--url", "https://svc.test", "--no-browser"],
+            ["login", "--url", "https://svc.test", "--no-browser"] + (args or []),
         )
     return result, post, sleep, save
 
@@ -106,6 +107,46 @@ def test_transient_poll_error_is_retried(exc):
     save.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("body", "wait"),
+    [
+        ({"error": "slow_down", "interval": 60}, 60),
+        ({"error": "rate_limited"}, 10),
+        (["busy"], 10),
+    ],
+)
+def test_rate_limit_waits_as_long_as_the_server_asks(body, wait):
+    result, _, sleep, _ = _login(
+        [_resp(200, AUTHORIZE), _resp(429, body), _resp(200, {"access_token": "tok"})]
+    )
+    assert result.exit_code == 0, result.output
+    assert [c.args[0] for c in sleep.call_args_list] == [5, wait]
+
+
+def test_answer_that_is_not_an_object_ends_the_login_cleanly():
+    result, _, _, _ = _login([_resp(200, AUTHORIZE), _resp(400, ["busy"])])
+    assert result.exit_code == 1
+    assert "Unexpected server response (HTTP 400)" in result.output
+
+
+def test_rate_limit_status_with_a_refusal_ends_the_login():
+    result, _, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(429, {"error": "access_denied"})]
+    )
+    assert result.exit_code == 1
+    assert "denied" in result.output
+    save.assert_not_called()
+
+
+def test_rate_limit_without_json_does_not_end_the_login():
+    result, post, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(429), _resp(200, {"access_token": "tok"})]
+    )
+    assert result.exit_code == 0, result.output
+    assert post.call_count == 3
+    save.assert_called_once()
+
+
 @pytest.mark.parametrize("status", [500, 502, 503])
 def test_server_error_does_not_end_the_login(status):
     result, post, _, save = _login(
@@ -135,6 +176,18 @@ def test_authorize_timeout_exits_cleanly():
     assert result.exit_code == 1
     assert "Timed out" in result.output
     assert not isinstance(result.exception, requests.exceptions.Timeout)
+
+
+def test_schemeless_auth_url_exits_cleanly():
+    """A --auth-url without a scheme is a bad argument, not a crash (#7731)."""
+    result, _, _, _ = _login(
+        [requests.exceptions.MissingSchema("no scheme")],
+        args=["--auth-url", "example.com"],
+    )
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, requests.exceptions.MissingSchema)
+    assert "example.com" in result.output
+    assert "Check your --auth-url argument" in result.output
 
 
 def test_persistent_network_error_stops_at_deadline_and_reports_cause():
@@ -197,7 +250,109 @@ def test_openrouter_prints_url_before_browser_launch(no_browser: bool) -> None:
             main, ["openrouter"] + (["--no-browser"] if no_browser else [])
         )
     assert result.exit_code == 0, (result.output, result.exception)
-    save.assert_called_once_with("env.OPENROUTER_API_KEY", "sk-or-test-cli", local=True)
+    save.assert_called_once_with(
+        "env.OPENROUTER_API_KEY", "sk-or-test-cli", local=True, reload=False
+    )
+
+
+@pytest.mark.parametrize("main_config", ["[env\n", '[hooks]\nscripts = "invalid"\n'])
+def test_openrouter_saves_key_without_reloading_broken_main_config(
+    isolate_user_config: Path, main_config: str
+) -> None:
+    """A broken main config must not turn a successful local write into failure."""
+    import tomllib
+
+    isolate_user_config.write_text(main_config, encoding="utf-8")
+    with patch(
+        "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+        return_value="sk-or-v1-minted-key",
+    ):
+        result = CliRunner().invoke(main, ["openrouter", "--no-browser"])
+    saved = tomllib.loads(
+        isolate_user_config.with_name("config.local.toml").read_text(encoding="utf-8")
+    )
+    assert saved["env"]["OPENROUTER_API_KEY"] == "sk-or-v1-minted-key"
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Authentication successful" in result.output
+    assert "created but not saved" not in result.output
+    assert "OPENROUTER_API_KEY=sk-or-v1-minted-key" not in result.output
+    assert isolate_user_config.read_text(encoding="utf-8") == main_config
+
+
+@pytest.fixture
+def stdout_isatty(monkeypatch: pytest.MonkeyPatch):
+    """Make the CliRunner's captured stdout report a terminal (or not)."""
+    import click.testing
+
+    def set_tty(value: bool) -> None:
+        monkeypatch.setattr(
+            click.testing._NamedTextIOWrapper, "isatty", lambda self: value
+        )
+
+    return set_tty
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionError("read-only"), ValueError("bad toml")]
+)
+def test_openrouter_config_write_failure_keeps_minted_key(
+    error: Exception, stdout_isatty
+) -> None:
+    """If saving fails at a terminal, the freshly minted key is printed, not lost."""
+    stdout_isatty(True)
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value="sk-or-v1-minted-key",
+        ),
+        patch("gptme.config.set_config_value", side_effect=error),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert "OPENROUTER_API_KEY=sk-or-v1-minted-key" in result.output
+    assert str(error) in result.output
+    assert "Authentication successful" not in result.output
+
+
+def test_openrouter_config_write_failure_does_not_wrap_key_on_narrow_terminal(
+    stdout_isatty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real-length key stays on one line at 80 columns so it can be copied whole."""
+    stdout_isatty(True)
+    monkeypatch.setenv("COLUMNS", "80")
+    key = "sk-or-v1-" + "0123456789abcdef" * 4  # real keys: prefix + 64 hex chars
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value=key,
+        ),
+        patch("gptme.config.set_config_value", side_effect=PermissionError("ro")),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert f"OPENROUTER_API_KEY={key}\n" in result.output
+
+
+def test_openrouter_config_write_failure_does_not_print_key_off_terminal(
+    stdout_isatty,
+) -> None:
+    """Off a terminal (agent shell tool, file, pipe) the key must not be printed."""
+    stdout_isatty(False)
+    with (
+        patch("gptme.cli.auth._is_headless", return_value=False),
+        patch(
+            "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+            return_value="sk-or-v1-minted-key",
+        ),
+        patch("gptme.config.set_config_value", side_effect=PermissionError("ro")),
+    ):
+        result = CliRunner().invoke(main, ["openrouter"])
+    assert result.exit_code == 1
+    assert "sk-or-v1-minted-key" not in result.output
+    assert "not saved" in result.output
+    assert "https://openrouter.ai/settings/keys" in result.output
 
 
 @pytest.mark.parametrize(
@@ -647,3 +802,17 @@ def test_device_code_prompt_escapes_rich_markup() -> None:
     assert "AB[/bar]" in text
     assert "https://x.test/[/foo]" in text
     assert "https://x.test/[/baz]" in text
+
+
+def test_device_poll_waits_when_server_sends_zero():
+    """Neither a zero interval nor a zero back-off may remove the wait."""
+    from gptme.cli import auth
+
+    outcomes = iter([None, auth._SlowDown(0), "token"])
+    with patch("gptme.cli.auth.time.sleep") as sleep:
+        result = auth._poll_device_authorization(
+            lambda: next(outcomes), interval=0, expires_in=60
+        )
+
+    assert result == "token"
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 1, 1]

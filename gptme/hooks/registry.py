@@ -146,7 +146,8 @@ class HookRegistry:
             func: The hook function to call
             priority: Higher priority runs first (default 0)
             enabled: Whether the hook is enabled (default True)
-            async_mode: If True, run in background thread without blocking (default False)
+            async_mode: If True, run the synchronous hook in a background thread
+                without blocking (default False). Hooks cannot be defined with async def.
         """
         # Untyped plugins may bypass ToolSpec and pass string values directly.
         try:
@@ -154,6 +155,11 @@ class HookRegistry:
         except ValueError as exc:
             logger.warning("Skipping hook '%s': %s", name, exc)
             return
+        if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func):
+            raise TypeError(
+                f"Hook {name!r} must be a synchronous function; async def hooks "
+                "are not supported. async_mode runs synchronous hooks in a background thread."
+            )
         with self._lock:
             if hook_type not in self.hooks:
                 self.hooks[hook_type] = []
@@ -371,8 +377,15 @@ class HookRegistry:
                 and hasattr(result, "__iter__")
                 and not isinstance(result, str | bytes)
             ):
+                # Only iter() is guarded here: wrapping the iteration loop too
+                # would swallow TypeErrors raised inside an async generator hook
+                # body instead of letting the outer except block log them.
                 try:
-                    for msg in result:
+                    iterator = iter(result)
+                except TypeError:
+                    pass
+                else:
+                    for msg in iterator:
                         if isinstance(msg, Message):
                             content = str(msg.content) if msg.content else ""
                             preview = (
@@ -386,8 +399,6 @@ class HookRegistry:
                                 f"Async hook '{hook.name}' signaled StopPropagation "
                                 "(ignored in async mode)"
                             )
-                except TypeError:
-                    pass
             elif isinstance(result, Message):
                 content = str(result.content) if result.content else ""
                 preview = content[:100] + "..." if len(content) > 100 else content
@@ -680,8 +691,9 @@ def register_hook(
         func: The hook function to call
         priority: Higher priority runs first (default 0)
         enabled: Whether the hook is enabled (default True)
-        async_mode: If True, run in background thread without blocking (default False).
-            Async hooks are ideal for logging, notifications, and external service calls.
+        async_mode: If True, run the synchronous hook in a background thread
+            without blocking (default False). Hooks cannot be defined with async def.
+            Background hooks are ideal for logging, notifications, and external service calls.
     """
     get_registry().register(name, hook_type, func, priority, enabled, async_mode)
 

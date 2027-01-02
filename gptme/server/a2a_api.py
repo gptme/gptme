@@ -26,6 +26,7 @@ from ..message import Message
 from ..prompt_queue import PromptQueueError, queue_prompt
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from ..util.clock import isoformat_with_offset
 from ..util.content import is_message_command
 from . import a2a_peers
 from .a2a_proxy import endpoint_url
@@ -694,7 +695,7 @@ def _task_from_conversation(
         if message.role in ("user", "assistant")
     ]
     sessions = SessionManager.get_sessions_for_conversation(task_id)
-    latest_session = max(sessions, key=lambda item: item.last_activity, default=None)
+    latest_session = SessionManager.latest_step_session(task_id)
     latest_assistant_index, latest_assistant = next(
         (
             (len(messages) - 1 - i, m)
@@ -710,7 +711,14 @@ def _task_from_conversation(
     if owner is not None and a2a_peers.task_active(task_id):
         # Includes approval waits and unknown workers after server restart.
         state = "TASK_STATE_WORKING"
-    elif latest_session and latest_session.generating:
+    elif (
+        SessionManager.conversation_generating(task_id)
+        or SessionManager.command_is_active(task_id)
+        or SessionManager.conversation_pending_call_cleanup(task_id)
+        or any(session.pending_tools for session in sessions)
+        or SessionManager.conversation_executing_current_tools(task_id)
+        or SessionManager._pending_continuations.get(task_id)
+    ):
         state = "TASK_STATE_WORKING"
     elif latest_session and latest_session.last_error:
         state = "TASK_STATE_FAILED"
@@ -735,7 +743,7 @@ def _task_from_conversation(
         "contextId": context_id,
         "status": {
             "state": state,
-            "timestamp": timestamp.isoformat(),
+            "timestamp": isoformat_with_offset(timestamp),
         },
         "metadata": {
             "conversationId": task_id,
@@ -799,6 +807,11 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
     if task_id and context_id and task_id != context_id:
         raise A2AError(JSONRPC_INVALID_PARAMS, "Invalid parameters")
 
+    if context_id and not task_id:
+        raise A2AError(
+            JSONRPC_INVALID_PARAMS,
+            "Context-only messages are not supported; provide taskId to resume a task",
+        )
     resume = bool(task_id)
     if task_id:
         _validate_task_id(task_id)

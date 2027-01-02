@@ -113,7 +113,7 @@ class TestSimpleExecutionEnv:
         )
 
     @pytest.mark.slow
-    def test_run_timeout_kills_child_processes(self):
+    def test_run_timeout_kills_child_processes(self, monkeypatch):
         """A timed-out command must not leave a child holding its pipes open.
 
         ``sleep 50`` is a child of the ``bash -c`` shell. Killing only the
@@ -121,14 +121,17 @@ class TestSimpleExecutionEnv:
         the follow-up ``communicate()`` blocks until the child exits and the
         timeout is effectively ignored.
         """
+        monkeypatch.setattr(execenv, "_COMMAND_TIMEOUT", 3)
         with tempfile.TemporaryDirectory() as tmpdir:
             env = SimpleExecutionEnv(working_dir=Path(tmpdir))
             start = time.monotonic()
             stdout, stderr, exit_code = env.run("sleep 50; echo done", silent=True)
             elapsed = time.monotonic() - start
 
-        assert elapsed < 45, (
-            f"run() took {elapsed:.1f}s despite the 30s timeout; "
+        # Below the 3 s timeout plus the drain's grace period: a child that
+        # survived the kill would use up that grace period too.
+        assert 3 <= elapsed < 3 + execenv._DRAIN_TIMEOUT, (
+            f"run() took {elapsed:.1f}s despite the 3s timeout; "
             "a child process kept the pipes open"
         )
         assert "done" not in stdout
@@ -244,7 +247,7 @@ class TestSimpleExecutionEnv:
 
     @pytest.mark.slow
     @pytest.mark.skipif(os.name != "posix", reason="requires setsid/process groups")
-    def test_run_timeout_survives_setsid_child_holding_pipes(self):
+    def test_run_timeout_survives_setsid_child_holding_pipes(self, monkeypatch):
         """A child that escapes the process group must not hang run().
 
         The background Python calls setsid(), so the group kill cannot reach
@@ -254,7 +257,9 @@ class TestSimpleExecutionEnv:
         # The child must outlive the threshold below, otherwise an unbounded
         # communicate() would also return in time (once the child exits and
         # closes the pipes) and the test could not tell the two apart.
-        threshold = 30 + execenv._DRAIN_TIMEOUT * 2 + 5
+        monkeypatch.setattr(execenv, "_COMMAND_TIMEOUT", 3)
+        monkeypatch.setattr(execenv, "_DRAIN_TIMEOUT", 1)
+        threshold = 20
         child = f"import os, time; os.setsid(); time.sleep({threshold * 2})"
         command = (
             f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & "

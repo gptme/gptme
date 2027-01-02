@@ -3,7 +3,8 @@
 import pytest
 
 import gptme.tools.base as _base
-from gptme.tools.base import ToolUse
+from gptme.tools import init_tools
+from gptme.tools.base import ToolSpec, ToolUse
 
 
 def test_gptme_xml_format():
@@ -262,10 +263,62 @@ def test_malformed_xml_call_still_goes_to_the_lenient_parser():
 
 def test_xml_tool_name_in_capitals(monkeypatch):
     """<Shell> is the shell tool, but a tool that is loaded with capitals keeps them."""
-    loaded = {"shell", "github.getIssue"}
-    monkeypatch.setattr("gptme.tools.get_tool", lambda name: name in loaded)
+    loaded = {name: ToolSpec(name, "") for name in ("shell", "github.getIssue")}
+    monkeypatch.setattr("gptme.tools.get_tool", loaded.get)
     message = (
         "<tool-use><Shell>ls</Shell><github.getIssue>{}</github.getIssue></tool-use>"
     )
     calls = ToolUse.iter_from_content(message, tool_format_override="xml")
     assert [c.tool for c in calls] == ["shell", "github.getIssue"]
+
+
+@pytest.mark.parametrize("lxml", [True, False])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<tool-use>\n<append args='a.py'>{}</append>\n</tool-use>",
+        "<tool-use>\n<append args='a.py'><![CDATA[{}]]></append>\n</tool-use>",
+        # Not a row of closed tags, so the lenient parsers read it.
+        "<tool-use>\nHere:\n<append args='a.py'>{}</append>\n</tool-use>",
+        '<function_calls>\n<invoke name="append" args="a.py">{}</invoke>\n</function_calls>',
+    ],
+)
+@pytest.mark.parametrize(
+    ("body", "content"),
+    [
+        ("\n    def b(self):\n        pass\n", "    def b(self):\n        pass"),
+        ("    def b(self):\n        pass\n", "    def b(self):\n        pass"),
+        ("\n\tgo build\n", "\tgo build"),
+        # Blank lines around the content and spaces in a one-line call are layout.
+        ("\n  \n  a\n\n  b\n\n  ", "  a\n\n  b"),
+        (" ls ", "ls"),
+        (" import os\nprint(os.sep)\n", "import os\nprint(os.sep)"),
+        (" \n ", ""),
+    ],
+)
+def test_xml_call_keeps_the_indentation_of_its_first_line(
+    monkeypatch, lxml, template, body, content
+):
+    if lxml:
+        pytest.importorskip("lxml")
+    monkeypatch.setattr("gptme.tools.base._LXML_AVAILABLE", lxml)
+    message = template.format(body)
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    assert (call.tool, call.args, call.content) == ("append", ["a.py"], content)
+
+
+def test_xml_append_keeps_a_method_in_its_class(tmp_path):
+    """Without its indentation the method leaves the class, and the file still runs."""
+    init_tools(["append"])
+    path = tmp_path / "a.py"
+    path.write_text("class A:\n    def a(self):\n        return 1\n\n")
+    message = (
+        f"<tool-use>\n<append args='{path}'>\n"
+        "    def b(self):\n        return 2\n"
+        "</append>\n</tool-use>"
+    )
+    [call] = ToolUse.iter_from_content(message, tool_format_override="xml")
+    list(call.execute())
+    namespace: dict = {}
+    exec(path.read_text(), namespace)
+    assert namespace["A"]().b() == 2

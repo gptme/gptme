@@ -95,6 +95,9 @@ Three ways to restrict tools:
 
 - ``isolated=True`` — runs the subagent in a git worktree so filesystem writes don't
   affect the parent repo. The worktree is auto-cleaned after completion.
+  In planner mode, explicit ``isolated=True`` / ``False`` or
+  ``isolation="worktree"`` override per-subtask role defaults. When omitted,
+  ``verify`` enables isolation; other roles and unroled subtasks do not.
 
 - ``redact_secrets=True`` (default) — scrubs common secret patterns (API keys, tokens,
   passwords) from workspace context messages before they reach the subagent.
@@ -129,7 +132,8 @@ back. Both thread-mode and subprocess subagents get ``complete``, ``clarify``,
 
 - The parent does not block waiting for subagents. Completion is delivered via the
   ``LOOP_CONTINUE`` hook, which re-enters the parent's loop with a notification
-  message.
+  message. There is no notification for a result the parent has already read, for
+  example with ``subagent_wait()`` or ``subagent_status()``.
 
 **4. Child transcript and result delivery**
 
@@ -140,12 +144,21 @@ message history by default. The result/transcript lifecycle:
   conversation as context.
 
 - On completion the subagent calls the ``complete`` signal tool with a summary; this
-  is queued back to the parent via the ``LOOP_CONTINUE`` hook.
+  is queued back to the parent via the ``LOOP_CONTINUE`` hook. A final plain-text
+  answer without a tool call counts too, unless ``output_schema`` is set.
 
 - ``subagent_read_log(agent_id)`` — retrieve the full child transcript from the parent
-  after the subagent completes.
+  after the subagent completes. Each selected message is returned in full; use
+  ``max_messages`` (default 50) and ``message_filter`` to select fewer messages.
 
 - ``subagent_status(agent_id)`` — poll completion/error state without waiting.
+
+For ``mode="planner"``, the planner's own ID is also waitable. It stays running
+until its executor runs have terminal results, then reports success if all
+succeeded, or failure otherwise. Its result includes each executor's status and
+report; reply to an executor's own ID when it needs clarification. The planner
+has no separate conversation transcript or steering queue. Cancelling or timing
+out the planner also stops its executor runs.
 
 Fan-out and Parallel Execution
 -------------------------------

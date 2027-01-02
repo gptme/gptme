@@ -1154,6 +1154,8 @@ def _create_subagent_thread(
                 show_hidden=False,
                 tool_format=tool_format,
                 output_format="quiet",
+                # A schema needs the structured ``complete`` block.
+                stop_on_answer=output_schema is None,
             )
     finally:
         # Clear the deadline so it does not leak to a later call on this thread.
@@ -1275,6 +1277,7 @@ def _run_subagent_subprocess(
     context_window: int | None = None,
     *,
     resume: bool = False,
+    stop_on_answer: bool = True,
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     parent_allow_hosts: list[str] | None,
@@ -1313,6 +1316,8 @@ def _run_subagent_subprocess(
             or context_cmd output). ``N > 0`` is not supported in subprocess
             mode and is ignored with a warning. ``None`` keeps the CLI default.
         resume: Continue the conversation already stored in ``logdir``.
+        stop_on_answer: End the child at a plain-text answer. Turn it off for a
+            run with an output schema, which needs a ``complete`` call.
         writer_lease: Pre-acquired writer lease (see ``acquire_writer_lease``).
             Ownership transfers here: it is handed to the child and closed in
             this process. When None, the lease is acquired here.
@@ -1346,6 +1351,7 @@ def _run_subagent_subprocess(
         server_read_checks = session_uses_server_read_checks()
     cmd = [
         sys.executable,
+        "-P",  # Never import from the directory it starts in.
         "-m",
         "gptme",
         "-n",  # Non-interactive
@@ -1429,6 +1435,8 @@ def _run_subagent_subprocess(
 
     if output_schema:
         cmd.extend(["--output-schema", output_schema])
+    if stop_on_answer:
+        cmd.append("--stop-on-answer")
 
     # The initial run snapshots memory and completion instructions into its log.
     # Do not duplicate them on every continuation.
@@ -1557,7 +1565,9 @@ def _summarize_result(result: "ReturnType", max_chars: int = 200) -> str:
     return text[: max_chars - 3] + "..."
 
 
-def _cleanup_isolation(subagent: "Subagent") -> str | None:
+def _cleanup_isolation(
+    subagent: "Subagent", *, save_uncommitted: bool = True
+) -> str | None:
     """Clean up worktree or temp directory after subagent completes.
 
     For ``isolation_mode="worktree"`` subagents, uses smart cleanup:
@@ -1568,9 +1578,12 @@ def _cleanup_isolation(subagent: "Subagent") -> str | None:
     workspace to stay alive for explicit continuation and release.  Auto-cleanup
     is skipped; ``subagent_release()`` must be called to GC the worktree later.
 
+    Uncommitted files are committed to the worktree's branch first. Where that
+    isn't possible the directory stays. ``save_uncommitted=False`` drops them.
+
     Returns:
-        The preserved branch name when changes exist and smart cleanup is
-        active; ``None`` otherwise.
+        The preserved branch name, or the path of a directory that had to stay,
+        when changes exist and smart cleanup is active; ``None`` otherwise.
     """
     if not subagent.isolated or not subagent.worktree_path:
         return None
@@ -1600,9 +1613,30 @@ def _cleanup_isolation(subagent: "Subagent") -> str | None:
             )
             return str(worktree_path)
 
-    from ...util.git_worktree import cleanup_worktree
+    from ...util.git_worktree import (
+        cleanup_worktree,
+        commit_leftovers,
+        has_uncommitted_changes,
+        unfinished_operation,
+    )
 
     try:
+        if (
+            save_uncommitted
+            and subagent.repo_path is not None
+            and worktree_path.exists()
+            and (
+                has_uncommitted_changes(worktree_path)
+                or unfinished_operation(worktree_path) is not None
+            )
+            and not commit_leftovers(worktree_path)
+        ):
+            logger.warning(
+                f"Subagent {subagent.agent_id!r}: keeping {worktree_path}, as it "
+                "has unfinished work that no branch holds"
+            )
+            return str(worktree_path)
+
         # Smart cleanup: preserve the branch whenever this IS a git worktree so
         # the orchestrator can merge committed work.  Previously only fired for
         # isolation_mode == "worktree"; an isolated=True subagent without an
@@ -1661,7 +1695,7 @@ def _cleanup_isolation_forced(subagent: "Subagent") -> str | None:
 
     sa_copy = copy.copy(subagent)
     object.__setattr__(sa_copy, "retain_worktree", False)
-    return _cleanup_isolation(sa_copy)
+    return _cleanup_isolation(sa_copy, save_uncommitted=False)
 
 
 def _drain_progress_file(
@@ -2135,16 +2169,12 @@ def _monitor_subprocess(
         # attempt). Patch the stored result with branch info (mirrors the
         # thread-mode fallback in api.py) so callers can still find preserved
         # work, unless the cached result now belongs to a resumed attempt.
-        with _subagents_lock:
-            current = next(
-                (s for s in _subagents if s.agent_id == subagent.agent_id), None
-            )
-            superseded = current is not None and current is not subagent
-        if preserved_branch and not superseded:
+        if preserved_branch:
             update_subagent_result_with_branch(
                 subagent.agent_id,
                 preserved_branch,
                 has_output_schema=bool(subagent.output_schema),
+                attempt=subagent,
             )
         return
 
@@ -2157,9 +2187,41 @@ def _monitor_subprocess(
             summary,
             parent_logdir=subagent.parent_logdir,
             parent_branch=subagent.parent_branch,
+            run=subagent,
         )
     except Exception as e:
         logger.warning(f"Failed to notify subagent completion: {e}")
+
+
+def _finish_planner_thread(run: "Subagent", preserved_branch: str | None) -> None:
+    """Save and announce how a planner's thread-mode executor ended."""
+    try:
+        # Not status(): this thread is still alive, so it would say "running".
+        result = run._read_log()
+    except Exception:
+        logger.warning(f"Can't read the log of {run.agent_id}", exc_info=True)
+        result = ended_now(
+            "success", "Task completed (check log for details)", run.started_at
+        )
+    if preserved_branch and isinstance(result.result, str):
+        result = replace(
+            result, result=f"{result.result}{preserved_notice(preserved_branch)}"
+        )
+    if not set_subagent_result_if_absent(run.agent_id, result, attempt=run):
+        # A timeout or cancel came first and has been announced.
+        if preserved_branch:
+            update_subagent_result_with_branch(
+                run.agent_id, preserved_branch, attempt=run
+            )
+        return
+    notify_completion(
+        run.agent_id,
+        result.status,
+        _summarize_result(result, max_chars=2000),
+        parent_logdir=run.parent_logdir,
+        parent_branch=run.parent_branch,
+        run=run,
+    )
 
 
 def _lean_context_window(
@@ -2197,8 +2259,16 @@ def _run_planner(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
     reasoning_effort: str | None = None,
+    children: "list[Subagent] | None" = None,
+    planner: "Subagent | None" = None,
+    isolated: bool | None = None,
+    isolation: Literal["worktree"] | None = None,
+    retain_worktree: bool = False,
+    retention_deadline: float | None = None,
+    use_subprocess: bool | None = None,
+    timeout: int = 1800,
 ) -> None:
-    """Run a planner that delegates work to multiple executor subagents.
+    """Run a planner, recording its exact executor runs as they launch.
 
     Args:
         agent_id: Identifier for the planner
@@ -2216,6 +2286,16 @@ def _run_planner(
             None = no limit; 0 = minimal context (no workspace files); N > 0 = at most N.
         workdir: Pre-resolved working directory for all executor subagents. When
             None, each executor falls back to current_workspace() at spawn time.
+        children: Optional shared list that retains launched runs even if a later
+            dispatch fails.
+        planner: Owning aggregate run; stop dispatching if its outcome is terminal.
+        isolated: Explicit executor isolation, overriding per-subtask role defaults.
+        isolation: String isolation mode to retain on isolated executors.
+        retain_worktree: Keep executor worktrees until explicitly released.
+        retention_deadline: Unix timestamp after which retained executors cannot resume.
+        use_subprocess: Explicit executor backend, overriding per-subtask role
+            defaults. None keeps each role's default (subprocess for verify only).
+        timeout: Seconds before the monitor kills a subprocess executor.
     """
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
@@ -2238,7 +2318,6 @@ def _run_planner(
         Subagent,
         _subagent_results,
         _subagent_results_lock,
-        _subagents,
         _subagents_lock,
         resolve_role_defaults,
     )
@@ -2252,12 +2331,14 @@ def _run_planner(
         s = string.ascii_lowercase + string.digits
         return "".join(random.choice(s) for _ in range(n))
 
+    if children is None:
+        children = []
+    # Validate every child's tool selection before registering or launching any
+    # executor: a later refusal must not leave earlier children running.
+    prepared = []
     for subtask in subtasks:
-        executor_id = f"{agent_id}-{subtask['id']}"
-        executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
-        name = f"subagent-{executor_id}"
-        logdir = get_logdir(name + "-" + random_string(4))
-
+        if planner is not None and planner.status(_exact=True).status != "running":
+            break
         # Resolve role-based defaults per subtask if role is set.
         # Per-subtask role is more specific than the planner-level profile, so it
         # always wins — even when the planner itself carries a profile.
@@ -2265,11 +2346,12 @@ def _run_planner(
         # for sandboxed validation; role="explore"/"implement" use thread mode (default).
         subtask_role = subtask.get("role")
         resolved_profile = profile_name
-        resolved_use_subprocess = False
-        resolved_isolated = False
+        resolved_use_subprocess = bool(use_subprocess)
+        explicit_isolated = True if isolation == "worktree" else isolated
+        resolved_isolated = bool(explicit_isolated)
         if subtask_role:
             role_use_sub, role_isolated, role_profile = resolve_role_defaults(
-                subtask_role, None, None
+                subtask_role, use_subprocess, explicit_isolated
             )
             if role_profile is not None:
                 resolved_profile = role_profile
@@ -2281,6 +2363,36 @@ def _run_planner(
                 f"use_subprocess={resolved_use_subprocess}, "
                 f"isolated={resolved_isolated}"
             )
+
+        tools_arg = (
+            _capture_subprocess_tools(resolved_profile, parent_tool_allowlist)
+            if resolved_use_subprocess
+            else None
+        )
+        prepared.append(
+            (
+                subtask,
+                resolved_profile,
+                resolved_use_subprocess,
+                resolved_isolated,
+                tools_arg,
+            )
+        )
+
+    for (
+        subtask,
+        resolved_profile,
+        resolved_use_subprocess,
+        resolved_isolated,
+        tools_arg,
+    ) in prepared:
+        if planner is not None and planner.status(_exact=True).status != "running":
+            break
+        executor_id = f"{agent_id}-{subtask['id']}"
+        executor_prompt = f"Context: {prompt}\n\nSubtask: {subtask['description']}"
+        subtask_role = subtask.get("role")
+        name = f"subagent-{executor_id}"
+        logdir = get_logdir(name + "-" + random_string(4))
 
         # Lean default follows the subtask's own resolved profile, not the planner's.
         executor_context_window = _lean_context_window(
@@ -2301,14 +2413,7 @@ def _run_planner(
         # workspace so clarification replies can recreate isolation after cleanup.
         base_workdir = workspace
 
-        # Reject tool selection before allocating a disposable workspace.
-        tools_arg = (
-            _capture_subprocess_tools(resolved_profile, parent_tool_allowlist)
-            if resolved_use_subprocess
-            else None
-        )
-
-        # Set up worktree isolation if the resolved role requires it
+        # Set up worktree isolation from the role or inherited planner default.
         worktree_path: Path | None = None
         repo_path: Path | None = None
         if resolved_isolated:
@@ -2361,15 +2466,20 @@ def _run_planner(
                 profile=resolved_profile,
                 process=None,
                 execution_mode="subprocess",
+                timeout=timeout,
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
+                reasoning_effort=reasoning_effort,
                 context_window=executor_context_window,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
 
             # Subprocess mode: a combined thread acquires the concurrency slot before
@@ -2446,6 +2556,7 @@ def _run_planner(
                                 f"Executor subprocess failed: {e}",
                                 parent_logdir=_sa.parent_logdir,
                                 parent_branch=_sa.parent_branch,
+                                run=_sa,
                             )
                         _cleanup_isolation(_sa)
                         return
@@ -2461,7 +2572,11 @@ def _run_planner(
             object.__setattr__(sa, "thread", monitor_t)
             with _subagents_lock:
                 _subagents.append(sa)
+                # Publish the new attempt and discard its predecessor's outcome together.
+                with _subagent_results_lock:
+                    _subagent_results.pop(executor_id, None)
             persist_subagent_meta(sa)
+            children.append(sa)
             monitor_t.start()
 
             # Sequential mode: wait for this executor before starting the next
@@ -2479,9 +2594,12 @@ def _run_planner(
                 None,
                 logdir,
                 model,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
@@ -2508,6 +2626,7 @@ def _run_planner(
                 bind_thread_request_cancel()
                 _sem = get_slot_sem()
                 _sem.acquire()
+                returned = False
                 try:
                     with _subagent_results_lock:
                         if executor_agent_id in _subagent_results:
@@ -2535,6 +2654,7 @@ def _run_planner(
                             context_window=subtask_context_window,
                             reasoning_effort=reasoning_effort,
                         )
+                        returned = True
                     except RequestAborted:
                         return
                 except Exception as e:
@@ -2555,16 +2675,37 @@ def _run_planner(
                             f"Executor thread failed: {e}",
                             parent_logdir=cleanup_subagent.parent_logdir,
                             parent_branch=cleanup_subagent.parent_branch,
+                            run=own_run[0],
                         )
                 finally:
                     release_thread_request_cancel()
                     release_thread()
+                    preserved_branch = None
                     try:
-                        _cleanup_isolation(cleanup_subagent)
+                        preserved_branch = _cleanup_isolation(cleanup_subagent)
                     except Exception:
                         logger.exception(
                             "Failed to clean up isolated planner thread executor "
                             f"{executor_agent_id}"
+                        )
+                    try:
+                        if returned:
+                            _finish_planner_thread(own_run[0], preserved_branch)
+                        elif preserved_branch:
+                            run = own_run[0]
+                            try:
+                                set_subagent_result_if_absent(
+                                    executor_agent_id, run._read_log(), attempt=run
+                                )
+                            finally:
+                                # A saved failure/cancel still needs its branch
+                                # even when the interrupted log cannot be read.
+                                update_subagent_result_with_branch(
+                                    executor_agent_id, preserved_branch, attempt=run
+                                )
+                    except Exception:
+                        logger.exception(
+                            f"Failed to announce planner executor {executor_agent_id}"
                         )
                     finally:
                         _sem.release()
@@ -2584,11 +2725,15 @@ def _run_planner(
                 workdir=workspace,
                 base_workdir=base_workdir,
                 isolated=resolved_isolated,
+                isolation_mode=isolation if resolved_isolated else None,
                 worktree_path=worktree_path,
                 repo_path=repo_path,
                 role=subtask_role,
+                reasoning_effort=reasoning_effort,
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
+                retain_worktree=retain_worktree,
+                retention_deadline=retention_deadline,
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
@@ -2596,7 +2741,11 @@ def _run_planner(
             register_thread_request_cancel(t)
             with _subagents_lock:
                 _subagents.append(sa)
+                # Clear before starting: run_executor treats a cached result as terminal.
+                with _subagent_results_lock:
+                    _subagent_results.pop(executor_id, None)
             persist_subagent_meta(sa)
+            children.append(sa)
             t.start()
 
             # Sequential mode: wait for each task to complete before starting next

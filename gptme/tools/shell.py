@@ -1,6 +1,12 @@
 """
 The assistant can execute shell commands with bash by outputting code blocks with `shell` as the language.
 
+The lines of a call run one at a time, and the call stops at the first line that
+exits nonzero, like ``set -e``. So if a ``cd`` fails, a following ``rm`` does not run
+in the wrong folder. Commands joined with ``;`` on one line all run, as in Bash.
+To go on past an expected nonzero exit (``grep`` with no match, ``diff`` with a
+difference), write ``|| true`` after it.
+
 Configuration:
     GPTME_SHELL_TIMEOUT: Environment variable to configure command timeout (set before starting gptme)
 
@@ -84,6 +90,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from ..guards._grep_options import GREP_VARIABLES
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
 from ..sandbox import (
@@ -94,7 +101,7 @@ from ..sandbox import (
     sandbox_shell_cmd,
     verify_memory_limit,
 )
-from ..util import get_installed_programs
+from ..util import get_installed_programs, macos_proc
 from ..util.ask_execute import execute_with_confirmation
 from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
@@ -102,7 +109,7 @@ from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import LiveEchoFilter, collapse_progress, strip_escape_sequences
-from ..util.tokens import get_tokenizer, len_tokens
+from ..util.tokens import encode_text, get_tokenizer, len_tokens
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
@@ -110,6 +117,7 @@ from ..util.win_pipe import (
     set_nonblocking,
     track_process_tree,
 )
+from ..util.workbook_parts import lost_parts_note, workbooks_in
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -154,6 +162,7 @@ from .shell_background import (
     jobs_ended_with_session,
     register_background_job,
     running_jobs,
+    take_undelivered_results,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -257,6 +266,15 @@ def trim_blank_lines(text: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _skipped_commands_notice(command: str, skipped: int) -> str:
+    """Say where a script stopped, and that the rest of it did not run."""
+    first, *more = command.split("\n")
+    if len(first) > 80 or more:
+        first = first[:80] + " ..."
+    rest = "command after it" if skipped == 1 else f"{skipped} commands after it"
+    return f"Stopped at `{first}`: the {rest} did not run."
+
+
 logger = logging.getLogger(__name__)
 
 # Default token budgets for shell output truncation (overridable via env vars).
@@ -313,11 +331,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd` for a separate background shell:
-each job must `cd` to an absolute path with `&&`, set variables and verify
-its checkout.
+{_python_package_hint}Use `background: true` for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -569,11 +585,13 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
 
 
 def _running_processes() -> set[tuple[int, int]]:
-    """Every process as (pid, inode of its /proc entry).
+    """Every process as (pid, inode of its /proc entry), on macOS (pid, start time).
 
-    A reused pid gets a new inode. Unlike the start time, it comes with the
-    listing, without a read per process.
+    A reused pid gets a new inode. Unlike the start time on Linux, it comes with
+    the listing, without a read per process.
     """
+    if is_macos:
+        return macos_proc.running_processes()
     if not _is_linux:
         return set()
     with os.scandir("/proc") as entries:
@@ -612,6 +630,27 @@ def _proc_hides_other_users() -> bool:
     return True
 
 
+def _pipe_id(pid: int, fd: int | str) -> str | frozenset[int]:
+    """The pipe at ``fd`` of ``pid``, the same for both of its ends."""
+    if is_macos:
+        return frozenset(macos_proc.pipe_ends(pid, int(fd)))
+    return os.readlink(f"/proc/{pid}/fd/{fd}")
+
+
+def _descriptors(pid: int) -> list[str] | list[int]:
+    """The descriptors of ``pid`` that can be a pipe."""
+    if is_macos:
+        return macos_proc.pipe_descriptors(pid)
+    return os.listdir(f"/proc/{pid}/fd")
+
+
+def _cgroup(pid: int) -> bytes | int:
+    """The cgroup of ``pid``, on macOS its coalition."""
+    if is_macos:
+        return macos_proc.coalition(pid)
+    return Path(f"/proc/{pid}/cgroup").read_bytes()
+
+
 def _pipe_has_other_holder(
     fd: int,
     shell_pid: int,
@@ -622,21 +661,21 @@ def _pipe_has_other_holder(
 
     Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
     write to it once the shell has reported completion. True when in doubt, and
-    always on platforms without a Linux ``/proc``.
+    always on platforms other than macOS and Linux with ``/proc``.
 
     ``cleared`` holds the processes known not to have it. A pipe is inherited at
     birth, so they stay cleared until they exit, and each call looks only at
     processes that are new since the last one. ``shell_chain`` is a sandbox's
     wrappers and the Bash under them, which have it as the shell does.
     """
-    if not _is_linux or _proc_hides_other_users():
+    if not is_macos and _proc_hides_other_users():
         return True
     own = {os.getpid(), shell_pid, *shell_chain}
     try:
         cleared &= _running_processes()
-        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        pipe = _pipe_id(os.getpid(), fd)
         session = os.getsid(shell_pid)
-        cgroup = Path(f"/proc/{shell_pid}/cgroup").read_bytes()
+        cgroup = _cgroup(shell_pid)
         unsure = False
         # A process that exits during the scan may have handed the pipe to a
         # child the listing missed, so look again for new ones.
@@ -647,7 +686,7 @@ def _pipe_has_other_holder(
                 if pid in own:
                     continue
                 try:
-                    fds = os.listdir(f"/proc/{pid}/fd")
+                    fds = _descriptors(pid)
                 except PermissionError:
                     # Another user's process, started since the last call. One that
                     # left the shell's session may be a daemon that still has the
@@ -657,7 +696,7 @@ def _pipe_has_other_holder(
                     try:
                         if os.getsid(pid) == session:
                             return True
-                        if Path(f"/proc/{pid}/cgroup").read_bytes() == cgroup:
+                        if _cgroup(pid) == cgroup:
                             unsure = True
                         cleared.add(process)
                     except (FileNotFoundError, ProcessLookupError):
@@ -669,7 +708,7 @@ def _pipe_has_other_holder(
                 readable = True
                 for other in fds:
                     try:
-                        if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
+                        if _pipe_id(pid, other) == pipe:
                             return True
                     except OSError:
                         readable = False
@@ -771,6 +810,12 @@ def _record_shell_pgid(pid: int) -> None:
         logger.debug("could not record shell pgid in %s", path, exc_info=True)
 
 
+_NO_TAKEOVER = (
+    "[gptme] CDPATH or OLDPWD was readonly and no new bash could be started, "
+    "so this command did not run."
+)
+
+
 class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
@@ -783,6 +828,7 @@ class ShellSession:
     _memory_limit: int | None  # Address-space ceiling in bytes (None = off)
     _state_path: str | None  # cwd + exported-env snapshot, restored on restart
     _restart_notice: str | None  # pending note for the model about a restart
+    _skipped_notice: str | None  # the same about commands that did not run
     _restarting: bool
     _starting: bool
     _closed: bool
@@ -793,6 +839,8 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    # Whether a command of the current call mentions PIPESTATUS.
+    _reads_pipestatus: bool = False
     _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -809,6 +857,7 @@ class ShellSession:
         pin_sandbox_root(cwd or get_sandbox_root())
         self._memory_limit = _get_memory_limit()
         self._restart_notice = None
+        self._skipped_notice = None
         self._restarting = False
         self._starting = False
         # Set when a replacement shell could not be started during a call.
@@ -851,6 +900,18 @@ class ShellSession:
 
         # close on exit
         atexit.register(self.close)
+
+    def variables(self) -> bytes | None:
+        """Return supported user variables, or None when collection fails.
+
+        Don't call while a command runs in this shell. See shell_state for the
+        private transport, resource bounds and excluded runtime variables.
+        """
+        from .shell_state import collect_variables
+
+        if self.process.poll() is not None or _is_windows or sys.platform == "darwin":
+            return None
+        return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -911,7 +972,7 @@ class ShellSession:
                 raise RuntimeError("Shell session is closed")
             # Whatever runs before the shell does cannot have inherited its pipes.
             self._cleared_processes = set()
-            with suppress(OSError):  # no /proc: every command keeps the timed wait
+            with suppress(OSError):  # no list: every command keeps the timed wait
                 self._cleared_processes = _running_processes()
             try:
                 self.process = popen_shell(
@@ -962,6 +1023,10 @@ class ShellSession:
         # A shell that dies here cannot be fixed by restarting it.
         self._starting = True
         try:
+            if not self._restarting:
+                # Asked before any command can change $BASH, and of bash itself, since a
+                # sandbox may have another one than Python finds.
+                self._bash_path = self._run('builtin echo "$BASH"', output=False)[1]
             # After a restart, restore cwd and exported variables from the snapshot
             # taken after the last command the previous shell completed. Must run
             # first: the setup command below rewrites the snapshot with the new state.
@@ -972,11 +1037,12 @@ class ShellSession:
                     output=False,
                 )
 
-            # suppress pagers, prevent editors from opening, unbuffer Python output
+            # suppress pagers, prevent editors from opening, unbuffer Python output.
+            # `: ''` leaves `$_` empty, not naming gptme's own last argument.
             self._run(
                 "export PAGER= GH_PAGER= GIT_PAGER=cat"
                 " EDITOR=true GIT_EDITOR=true VISUAL=true"
-                " PYTHONUNBUFFERED=1"
+                " PYTHONUNBUFFERED=1; : ''"
             )
         finally:
             self._starting = False
@@ -1070,6 +1136,11 @@ class ShellSession:
         notice, self._restart_notice = getattr(self, "_restart_notice", None), None
         return notice
 
+    def consume_skipped_notice(self) -> str | None:
+        """Return (and clear) the note about commands that did not run, if any."""
+        notice, self._skipped_notice = getattr(self, "_skipped_notice", None), None
+        return notice
+
     def _queue_restart_notice(self, notice: str) -> None:
         existing = getattr(self, "_restart_notice", None)
         self._restart_notice = notice if not existing else existing + "\n" + notice
@@ -1124,6 +1195,11 @@ class ShellSession:
         # replaces the shell again and the note stays with the interrupt.
         self._list_interrupted = False
 
+    # Whether the next command is the first of this call, or the first of a new shell,
+    # whose $BASH_ENV may have set CDPATH.
+    _cdpath_reset_due = True
+    _bash_path = "bash"  # until bash has said where it is
+
     def run(
         self,
         code: str,
@@ -1143,6 +1219,7 @@ class ShellSession:
         self._terminal_echo.muted = self._echo_muted
         self._echo_filters = (LiveEchoFilter(), LiveEchoFilter())
         self._statement_in_shell = False
+        self._cdpath_reset_due = True
         self._command_deadline = None
         # Jobs of earlier calls, taken before parsing: a stop that lands while
         # this call is still parsing must spare them, and the snapshot kept from
@@ -1226,6 +1303,9 @@ class ShellSession:
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
+        self._skipped_notice = None
+        self._reads_pipestatus = any("PIPESTATUS" in cmd for cmd in commands)
+        reset_errexit = True
         for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
@@ -1233,7 +1313,11 @@ class ShellSession:
                 timeout=timeout,
                 # A replacement shell cannot have any of the original jobs.
                 protected_pids=protected_pids if self.process is process else None,
+                reset_errexit=reset_errexit,
             )
+            # A TTY command uses a separate Bash; wait for this call's first
+            # persistent-shell command before consuming the reset.
+            reset_errexit = reset_errexit and self._command_needs_tty(cmd)
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
@@ -1247,6 +1331,12 @@ class ShellSession:
                 # A closed session still raises: that is a cancellation.
                 res_stderr += "\n[gptme] The remaining commands were not run.\n"
                 res_code = res_code or -1
+            elif res_code != 0 and i + 1 < len(commands):
+                # The result shows the whole script as run. Without this, a grep
+                # that finds nothing reads as a failure of the tests after it.
+                self._skipped_notice = _skipped_commands_notice(
+                    cmd, len(commands) - i - 1
+                )
             if res_code != 0:
                 break
         # Trim presentation-only blank lines after concatenation: each command's
@@ -1327,6 +1417,8 @@ class ShellSession:
             # Inherit session env overrides so sudo commands behave consistently
             # (e.g. no pager, consistent EDITOR) with commands run via _run_pipe
             session_env = os.environ.copy()
+            for name in GREP_VARIABLES:
+                session_env.pop(name, None)
             session_env.update(
                 {
                     "PAGER": "",
@@ -1549,11 +1641,16 @@ class ShellSession:
         timeout: float | None = None,
         *,
         protected_pids: dict[int, int | None] | None = None,
+        reset_errexit: bool = True,
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
+            # This statement runs in a separate bash, whose last argument cannot
+            # be recovered here. Clear the persistent value before running it,
+            # even if it fails or is interrupted, rather than reuse a stale path.
+            self._run_pipe("builtin : ''", output=False)
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
@@ -1563,6 +1660,7 @@ class ShellSession:
             tries=tries,
             timeout=timeout,
             protected_pids=protected_pids,
+            reset_errexit=reset_errexit,
         )
         # Idle again: a Ctrl+C before the next statement must not kill Bash, unless
         # this was the setup of a restart inside `outer`. An interrupt skips this.
@@ -1577,9 +1675,9 @@ class ShellSession:
         timeout: float | None = None,
         *,
         protected_pids: dict[int, int | None] | None = None,
+        reset_errexit: bool = True,
     ) -> tuple[int | None, str, str]:
         assert self.process.stdin
-
         # Diagnostic logging for Issue #408: Log command start
         logger.debug(f"Shell: Running command: {command[:200]}")
 
@@ -1600,6 +1698,8 @@ class ShellSession:
             self._restart_after_death(self.process.returncode, "before this command")
             protected_pids = None
             assert self.process.stdin
+        # Taken after the restart above, since a new shell needs the reset again.
+        reset_cdpath, self._cdpath_reset_due = self._cdpath_reset_due, False
 
         # No per-command stdin rewrite: _encode_command_payload runs the whole
         # block as `eval ... </dev/null`, so every command (background jobs
@@ -1654,12 +1754,18 @@ class ShellSession:
         start_marker_pattern = f"{self.start_marker}_{cmd_id}"
         delimiter_pattern = f"{self.delimiter}_{cmd_id}"
 
-        # Reset errexit after each block so that `set -e` set by the user does
-        # not persist to later blocks. 41% of shell timeouts involve errexit
-        # left on from a prior command. When errexit causes a failure the shell
-        # process dies and is restarted, so we only need to clear it on the
-        # success path.
-        full_command = f"echo {start_marker_pattern}\n"  # Start marker first
+        # Scope errexit to one run(), not one top-level line. Reset before the
+        # next call, even if the previous one stopped before its last command
+        # (e.g. `set -e; false && true`, which fails without killing Bash).
+        full_command = "builtin set +e\n" if reset_errexit else ""
+        full_command += f"echo {start_marker_pattern}\n"
+        # The guards judge one command at a time, so none may leave these variables set
+        # for a later grep. A reset could be undone (a DEBUG trap, a function named
+        # `builtin`), readonly can't. The first command of the shell is gptme's own;
+        # `unset` is for what a startup file set. This is not for a command that replaces
+        # the shell or defines a function named grep: no reset holds against those.
+        variables = " ".join(GREP_VARIABLES)
+        full_command += f"unset {variables} 2>/dev/null || :; readonly {variables}\n"
         # Capture the status before querying the physical cwd. Hex gives
         # arbitrary valid path bytes a portable, single-line encoding.
         # Snapshot cwd + exported env before reporting completion. This
@@ -1670,7 +1776,9 @@ class ShellSession:
         restore_trap = ""
         if self._state_path:
             snapshot = _shell_state_snapshot_cmd(self._state_path) + "; "
-            snapshot_trap = _inflight_state_trap(self._state_path)
+            snapshot_trap = _inflight_state_trap(
+                self._state_path, keep_pipestatus=self._reads_pipestatus
+            )
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
@@ -1686,11 +1794,18 @@ class ShellSession:
         # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
         # here would overwrite the state that a restart is about to restore.
         full_command += (
-            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"; '
         )
-        full_command += f"{command}\n"
+        # The wrapper's own commands changed `$_`: give the user's command the last
+        # argument of the user's previous one. On the same line as the above, because
+        # `set -v` prints every line that is read after it.
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
+        if "PIPESTATUS" in command:
+            full_command += f"; {_RESTORE_PIPESTATUS}"
+        full_command += f"\n{command}\n"
         full_command += (
-            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
+            "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
@@ -1699,13 +1814,59 @@ class ShellSession:
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
         )
-        full_command += "builtin set +e\n"
         # Write via os.write so a BrokenPipeError reports how many bytes the
         # kernel accepted. TextIOWrapper.write() can buffer, then flush() raise,
         # which would look like "never received" after a partial delivery.
         encoding = getattr(self.process.stdin, "encoding", None) or "utf-8"
         errors = getattr(self.process.stdin, "errors", None) or "strict"
         payload = self._encode_command_payload(full_command, encoding, errors)
+        # CDPATH and cdable_vars send `cd src` to another folder than ./src. They are only
+        # reset, because `CDPATH= cd -- "$dir"` is common and fails if it is readonly. If a
+        # command made it readonly, a new bash takes over, with the exports and the folder;
+        # hence a line of its own, before the block that is read as a whole.
+        # Only once per call: its lines are one script, and one may set CDPATH for the next.
+        # Someone who starts gptme with a CDPATH keeps it: `cd src` is not trusted then.
+        if reset_cdpath and "CDPATH" not in os.environ:
+            bash = shlex.quote(self._bash_path.strip()).encode(encoding, errors)
+            payload = (
+                # `unset -v` follows a name reference: `declare -n CDPATH=PATH`. And with
+                # `declare -n OLDPWD=CDPATH`, each `cd` sets CDPATH.
+                b"builtin shopt -u cdable_vars; { "
+                b"! builtin test -R CDPATH || builtin unset -n CDPATH; } 2>/dev/null && "
+                b"{ ! builtin test -R OLDPWD || builtin unset -n OLDPWD; } 2>/dev/null && "
+                b"builtin unset -v CDPATH 2>/dev/null || "
+                # The new bash says this, once it has taken over.
+                b"{ __gptme_notice='[gptme] CDPATH or OLDPWD was readonly, so a new bash took over. "
+                b"Functions, aliases, unexported variables, shell options and traps are "
+                b"gone.'; __gptme_jobs=$(builtin jobs -pr); "
+                b'builtin test -z "$__gptme_jobs" || '
+                b"__gptme_notice+=$'\\n[gptme] Earlier background jobs still run, but this "
+                b"shell cannot list or wait for them.'; "
+                # For _finish_worker_shell: each job with its start time, field 22 of
+                # its stat file, since a finished job's number can be given out again.
+                b"while IFS= builtin read -r __gptme_pid; do "
+                b'{ IFS= builtin read -r __gptme_stat <"/proc/$__gptme_pid/stat"; } '
+                b"2>/dev/null || builtin continue; "
+                b"IFS=' ' builtin read -ra __gptme_stat <<<\"${__gptme_stat##*) }\"; "
+                b'__gptme_prior_jobs+=" $__gptme_pid/${__gptme_stat[19]}"; '
+                b'done <<<"$__gptme_jobs"; '
+                # Not through `env`, which the command's PATH may not have.
+                b"builtin export __gptme_prior_jobs __gptme_notice; "
+                # If no bash can take over, this shell must not go on. With `execfail` it
+                # lives long enough to say why.
+                # `-p`: it reads no $BASH_ENV, BASHOPTS or function, which could set CDPATH
+                # again. Later bashes still do, since `set +p` ends that mode here.
+                b"builtin shopt -s execfail; builtin exec " + bash + b" -p; "
+                b"builtin echo '"
+                + _NO_TAKEOVER.encode()
+                + b"' >&2; builtin exit 1; }\n"
+                # The new bash got an exported CDPATH along, but can unset it.
+                b"builtin set +p; builtin shopt -u cdable_vars && "
+                b"builtin unset -v CDPATH || builtin exit 1; "
+                b"builtin export -n __gptme_prior_jobs; "
+                b'builtin test -z "${__gptme_notice:-}" || '
+                b'{ builtin echo "$__gptme_notice" >&2; builtin unset -v __gptme_notice; }\n'
+            ) + payload
         sent = 0
         fd = self.process.stdin.fileno()
         try:
@@ -1724,7 +1885,11 @@ class ShellSession:
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
                 return self._run_pipe(
-                    command, output=output, tries=tries + 1, timeout=timeout
+                    command,
+                    output=output,
+                    tries=tries + 1,
+                    timeout=timeout,
+                    reset_errexit=reset_errexit,
                 )
             if tries == 0:
                 self._restart_after_death(
@@ -2858,13 +3023,13 @@ class ShellSession:
         interrupted = self._list_interrupted
         # A signal came from somewhere else (memory guard, `kill`), so don't
         # blame what the command itself can do. A sandbox wrapper reports it as
-        # 128 + the signal number.
+        # 128 + the signal number. Nor if it never ran: _NO_TAKEOVER says why.
         signalled = rc is not None and (
             rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
         )
         hint = (
             ""
-            if signalled
+            if signalled or _NO_TAKEOVER in "".join(stderr)
             else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
             "the tool shell: run those in a subshell, `( ... )`."
         )
@@ -3002,6 +3167,23 @@ class ShellSession:
         except Exception as e:
             logger.warning(f"Error terminating process: {e}")
 
+    def adopt_prior_jobs(self, jobs: Iterable[str]) -> None:
+        """Track jobs, as PID/START_TICKS, of a bash that another one replaced.
+
+        The numbers come from a shell variable, which any command can set, and close()
+        kills these jobs. `exec` keeps the process, so real ones are still its children.
+        """
+        with self._lifecycle_lock:
+            children = set(_child_pids(_command_parent_pid(self.process.pid)))
+            for job in jobs:
+                match = re.fullmatch(r"([0-9]{1,18})/([0-9]{1,18})", job)
+                if match is None:
+                    continue
+                pid, ticks = int(match[1]), int(match[2])
+                # A finished job's number may belong to another process by now.
+                if pid in children and _proc_start_ticks(pid) == ticks:
+                    self._prior_jobs[pid] = ticks
+
     def _live_prior_jobs(self) -> list[int]:
         """Check identity and ignore zombies reparented to a slow reaper."""
         with self._lifecycle_lock:
@@ -3110,6 +3292,7 @@ class ShellSession:
             self._init()
         finally:
             self._restarting = False
+            self._cdpath_reset_due = True
 
     def restart(self, *, preserve_jobs: bool = False) -> None:
         with self._lifecycle_lock:
@@ -3170,14 +3353,16 @@ def _finish_worker_shell(shell: ShellSession) -> None:
             marker = "GPTME_JOBS_" + uuid4().hex
             status, prefix_stdout, prefix_stderr = shell.run(
                 "__gptme_jobs=$(builtin jobs -pr); "
+                "__gptme_jobs+=:${__gptme_prior_jobs:-}; "
                 f"builtin printf '\\n{marker}:%s:{marker}\\n' "
                 "\"${__gptme_jobs//$'\\n'/ }\"",
                 output=False,
             )
-            match = re.search(rf"{marker}:([0-9 ]*):{marker}", prefix_stdout)
+            match = re.search(rf"{marker}:([0-9 ]*):([0-9/ ]*):{marker}", prefix_stdout)
             if status != 0 or match is None:
                 raise RuntimeError("Could not enumerate Bash background jobs")
             running = match.group(1).strip()
+            shell.adopt_prior_jobs(match.group(2).split())
             prefix_stdout = (
                 prefix_stdout[: match.start()] + prefix_stdout[match.end() :]
             )
@@ -3323,6 +3508,29 @@ _FAST_BASH_BUILTINS = (
 )
 
 
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_PIPELINE = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+_RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
+)
+
+
 def _shell_state_snapshot_cmd(state_path: str) -> str:
     """Write cwd + exported env to ``state_path`` (best-effort, never fatal)."""
     quoted = shlex.quote(state_path)
@@ -3333,24 +3541,38 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     )
 
 
-def _inflight_state_trap(state_path: str) -> str:
+# Before this version (macOS has 3.2), a DEBUG trap can lose PIPESTATUS: 3.2 does not
+# put it back, and up to 5.0 a fork in the trap breaks the pipeline it runs in.
+_BASH_KEEPS_PIPESTATUS_IN_TRAPS = 501  # 5.1
+
+
+def _inflight_state_trap(state_path: str, keep_pipestatus: bool = False) -> str:
     """Install a DEBUG trap that snapshots before a command that may block.
 
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
     side effects of a still-running compound list (``export X=1; sleep 180``)
     without waiting for the post-command snapshot that only runs at completion.
+
+    The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
+    state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
+
+    With ``keep_pipestatus``, a Bash whose traps lose PIPESTATUS gets no trap.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
         # Under `set -x` the trap body would be traced before every command.
-        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        "{ __gptme_trap_arg=$_; "
+        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac; } 2>/dev/null"
+        'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
-    return (
-        "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
-        f"trap {shlex.quote(body)} DEBUG\n"
-    )
+    install = f"trap {shlex.quote(body)} DEBUG\n"
+    if keep_pipestatus:
+        install = (
+            "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] "
+            f"< {_BASH_KEEPS_PIPESTATUS_IN_TRAPS})) || {install}"
+        )
+    return f"__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n{install}"
 
 
 def _snapshot_promoted_state(shell: ShellSession) -> str | None:
@@ -3385,7 +3607,7 @@ def _apply_promoted_state(shell: ShellSession) -> None:
             output=False,
         )
         if live_cwd:
-            shell.run(f"cd -- {shlex.quote(live_cwd)}", output=False)
+            shell.run(f"cd -- {shlex.quote(live_cwd)} && : ''", output=False)
     finally:
         if fd >= 0:
             os.close(fd)
@@ -3478,7 +3700,10 @@ def close_conversation_shell(conversation_id: str) -> None:
 
 
 def _session_end_shell_cleanup(
-    manager: "LogManager", server_managed: bool = False, **kwargs
+    manager: "LogManager",
+    server_managed: bool = False,
+    idle_cleanup: bool = False,
+    **kwargs,
 ) -> "Generator[Message | StopPropagation, None, None]":
     """Close shell session for a conversation to prevent file descriptor leaks.
 
@@ -3489,10 +3714,14 @@ def _session_end_shell_cleanup(
     if conversation_id:
         close_conversation_shell(conversation_id)
         ended = running_jobs(conversation_id)
+        # The reset drops results that are still waiting for the next step.
+        results = take_undelivered_results(conversation_id) if idle_cleanup else []
         reset_background_jobs(conversation_id, all_conversations=False)
-        # On a server the last closed tab ends the session, and gptme runs on.
-        if ended and not server_managed:
-            yield jobs_ended_with_session(ended)
+        yield from results
+        # A client that ends its server session did so on purpose; an idle
+        # conversation loses its jobs without anybody asking for it.
+        if ended and (idle_cleanup or not server_managed):
+            yield jobs_ended_with_session(ended, idle_cleanup=idle_cleanup)
 
 
 def get_shell_command(
@@ -3972,6 +4201,7 @@ def execute_shell_impl(
     shell = get_shell()
     shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
+    workbooks = workbooks_in(cmd, shell.get_cwd())
 
     start_time = time.monotonic()
     # Classify interactive commands before choosing how to run them. Without a
@@ -4262,6 +4492,16 @@ def execute_shell_impl(
     restart_notice = shell.consume_restart_notice()
     if isinstance(restart_notice, str) and restart_notice:
         workspace_hint_content += "\n\n" + restart_notice
+
+    # The same for a call that stopped before its last command.
+    skipped_notice = shell.consume_skipped_notice()
+    if isinstance(skipped_notice, str) and skipped_notice:
+        workspace_hint_content += "\n\n" + skipped_notice
+
+    # Also when the command failed: it may have saved the file before that.
+    workbook_note = lost_parts_note(workbooks)
+    if workbook_note:
+        workspace_hint_content += "\n\n" + workbook_note
 
     # stdout/stderr were already streamed live by ShellSession (both the
     # persistent-pipe and the TTY path stream as bytes arrive), so the
@@ -4753,8 +4993,20 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            state = get_shell().variables()
+            state_note = ""
+            if state is None:
+                state_note = (
+                    "The foreground shell's variables could not be passed on "
+                    "(too large, or not readable): this job has those "
+                    "gptme was started with.\n\n"
+                )
             try:
-                job = start_background_job(command, memory_limit=_get_memory_limit())
+                job = start_background_job(
+                    command,
+                    memory_limit=_get_memory_limit(),
+                    shell_state=state,
+                )
             except (OSError, RuntimeError) as exc:
                 # RuntimeError: the configured sandbox backend is unavailable.
                 yield Message("system", f"Error: Failed to start background job: {exc}")
@@ -4762,6 +5014,7 @@ def execute_shell(
             yield Message(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
+                f"{state_note}"
                 "Its exit code and output will be reported automatically when "
                 "it finishes. It is stopped when this gptme session ends.\n\n"
                 f"{control_commands_help(job.id)}",
@@ -4838,10 +5091,7 @@ def _shorten_stdout(
         model_name = model.model if model else "gpt-4"
         tokenizer = get_tokenizer(model_name)
         if tokenizer is not None:
-            # Count special token strings (e.g. "<|endoftext|>") as plain text,
-            # matching len_tokens(); default encode() raises ValueError on them,
-            # which would fail the whole tool call.
-            tokens = tokenizer.encode(stdout, disallowed_special=[])
+            tokens = encode_text(tokenizer, stdout)
             stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
@@ -4941,7 +5191,7 @@ def _shorten_stdout(
             model_name = model.model if model else "gpt-4"
             tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
-                tokens = tokenizer.encode(stdout, disallowed_special=[])
+                tokens = encode_text(tokenizer, stdout)
                 stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"
@@ -5006,10 +5256,9 @@ tool = ToolSpec(
             name="background",
             type="boolean",
             description=(
-                "Run the whole tool call in a separate shell with the Python "
-                "parent's cwd/environment. Do not rely on prior foreground "
-                "cd/export or shell-local variables; initialize paths and variables "
-                "in this call. Defaults to false (foreground execution)."
+                "Run the whole tool call in a separate shell that starts with the "
+                "foreground shell's cwd and variables. Defaults to false "
+                "(foreground execution)."
             ),
             required=False,
         ),

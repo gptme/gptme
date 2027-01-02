@@ -86,6 +86,7 @@ def test_tests_naming_a_changed_file_or_its_directory(repo: Path, changed: str) 
         ".github/workflows/test.yml",
         "gptme/__init__.py",
         "scripts/ci_shard_tests.py",
+        "scripts/pytest_shard_filter.py",
     ],
 )
 def test_changes_that_reach_every_test_run_all(repo: Path, changed: str) -> None:
@@ -276,3 +277,16 @@ def test_ran_nothing_tells_an_empty_run_from_a_failure(
         check=False,
     )
     assert cat.main(["--ran-nothing", str(junit)]) == (0 if nothing else 1)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('cmd = f"{shlex.quote(sys.executable)} -m gptme --help"', True),
+        ('cmd = f"{python} -m gptme"', True),
+        ('cmd = f"{executable} -m gptme.server"', True),
+        ('cmd = f"echo {x}"', False),
+    ],
+)
+def test_starts_gptme_fstring_any_interpreter(source: str, expected: bool) -> None:
+    assert cat.starts_gptme(source) is expected

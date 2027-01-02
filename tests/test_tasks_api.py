@@ -7,6 +7,7 @@ and the Flask API endpoints for task management.
 import errno
 import json
 import os
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1161,6 +1162,47 @@ class TestTasksCreateWorkspace:
             )
         assert resp.json["workspace"] == str(project.resolve())
         setup.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("target_repo", "cloned"),
+        [
+            ("acme/widgets", True),
+            ("acme/widgets", False),
+            ("widgets", False),
+            ("acme/..", False),
+        ],
+    )
+    def test_first_message_says_when_the_clone_failed(
+        self, client, logs_dir: Path, target_repo: str, cloned: bool
+    ):
+        run = subprocess.run
+
+        def fake_clone(cmd, *args, **kwargs):
+            if "clone" not in cmd:
+                return run(cmd, *args, **kwargs)
+            # A missing repository must not wait for a login on the terminal.
+            assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+            if not cloned:
+                raise subprocess.CalledProcessError(128, cmd)
+            return run(["git", "init", "-q", cmd[-1]], check=True)
+
+        with patch("gptme.server.tasks_api.subprocess.run", fake_clone):
+            resp = client.post(
+                "/api/v2/tasks",
+                json={
+                    "content": "Fix it",
+                    "target_type": "pr",
+                    "target_repo": target_repo,
+                },
+            )
+        assert resp.status_code == 201, resp.json
+        folder = "workspace/widgets" if cloned else "workspace"
+        assert resp.json["workspace"].endswith(f"/{resp.json['id']}/{folder}")
+        (conversation_id,) = resp.json["conversation_ids"]
+        log = (logs_dir / conversation_id / "conversation.jsonl").read_text()
+        first = json.loads(log.splitlines()[-1])
+        assert first["role"] == "user"
+        assert (f"could not clone {target_repo}" in first["content"]) is not cloned
 
     @pytest.mark.parametrize("workspace", [None, "", "."])
     def test_own_folder_when_none_is_chosen(self, client, tmp_path: Path, workspace):

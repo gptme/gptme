@@ -9,6 +9,7 @@ have irreversible effects (TTS); after invoking one, automatic replay is disable
 Server session_step uses its own stream loop and is not covered by this boundary.
 """
 
+import json
 import logging
 import math
 import os
@@ -24,7 +25,7 @@ from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
-from .constants import OLLAMA_DEFAULT_BASE_URL
+from .constants import OLLAMA_DEFAULT_BASE_URL, parse_api_timeout
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
     _retry_after_seconds,
@@ -39,6 +40,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
+# ChatGPT bills about 4 output tokens for a message without text. A message that
+# billed clearly more has lost its text, even if it was closed properly.
+_EMPTY_MESSAGE_MAX_TOKENS = 16
 T = TypeVar("T")
 # Anthropic error types for HTTP 429/500/529, delivered as SSE error events.
 _ANTHROPIC_SSE_TRANSIENT_TYPES = {"rate_limit_error", "api_error", "overloaded_error"}
@@ -88,10 +92,16 @@ class EmptyStreamError(httpx.RemoteProtocolError):
         # replaying it only repeats the same blank answer.
         output_tokens = (usage or {}).get("output_tokens")
         reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        visible_tokens = (
+            output_tokens - reasoning_tokens if isinstance(output_tokens, int) else 0
+        )
+        # The message did arrive, and there is no text in it.
+        self.empty_message = (
+            bool((metadata or {}).get("empty_message"))
+            and visible_tokens <= _EMPTY_MESSAGE_MAX_TOKENS
+        )
         self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
+            not received_output and not self.empty_message and visible_tokens > 0
         )
         detail = f" (usage: {usage})" if usage else ""
         if self.native_finish_reason:
@@ -120,12 +130,16 @@ class RecoveryBudget:
     The deadline bounds starting retries/waits. SDK adapters also cap network
     phase timeouts to the remaining allowance; this is not a wall-clock watchdog
     for a continuously progressing response.
+
+    ``request_timeout`` is a user's ``LLM_API_TIMEOUT`` longer than the default
+    allowance. A request admitted before the deadline may take that long.
     """
 
     max_attempts: int
     deadline: float
     attempts: int = 0
     requests: int = 0
+    request_timeout: float | None = None
 
 
 class RecoveryBudgetExceeded(RuntimeError):
@@ -248,6 +262,11 @@ def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
         _empty_reply_ends_turn.reset(token)
 
 
+def empty_reply_is_final(error: EmptyStreamError) -> bool:
+    """Whether the caller accepts this empty reply as the end of the turn."""
+    return error.normal_finish and (_empty_reply_ends_turn.get() or error.empty_message)
+
+
 def get_recovery_budget() -> RecoveryBudget | None:
     """Return the current generation's shared budget, if any."""
     return _budget.get()
@@ -256,6 +275,18 @@ def get_recovery_budget() -> RecoveryBudget | None:
 def recovery_active() -> bool:
     """Whether adapter-local retries must be suppressed (one provider attempt)."""
     return get_recovery_budget() is not None
+
+
+def _long_request_timeout() -> float | None:
+    """The configured ``LLM_API_TIMEOUT`` if it exceeds the default allowance."""
+    from ..config import get_config
+
+    try:
+        timeout = parse_api_timeout(get_config().get_env("LLM_API_TIMEOUT"), None)
+    except ValueError:
+        # Providers that use the setting reject it at startup.
+        return None
+    return timeout if timeout and timeout > DEFAULT_RECOVERY_SECONDS else None
 
 
 @contextmanager
@@ -282,9 +313,13 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
             if parsed >= 1:
                 attempts = min(attempts, parsed)
     deadline = time.monotonic() + DEFAULT_RECOVERY_SECONDS
+    request_timeout = None
     if (cap := _deadline_cap.get()) is not None:
+        # An auxiliary reply must end within the enclosing request's deadline.
         deadline = min(deadline, cap)
-    budget = RecoveryBudget(attempts, deadline)
+    else:
+        request_timeout = _long_request_timeout()
+    budget = RecoveryBudget(attempts, deadline, request_timeout=request_timeout)
     token = _budget.set(budget)
     try:
         yield budget
@@ -293,7 +328,7 @@ def recovery_scope() -> Iterator[RecoveryBudget]:
 
 
 @contextmanager
-def independent_recovery_scope() -> Iterator[None]:
+def independent_recovery_scope(*, inherit_deadline: bool = True) -> Iterator[None]:
     """Give an auxiliary reply its own allowance instead of the enclosing one.
 
     A GENERATION_PRE hook that makes its own LLM call (the context selector)
@@ -304,11 +339,13 @@ def independent_recovery_scope() -> Iterator[None]:
     auxiliary reply's own deadline. Its retries are not reported to the bound
     consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
+
+    Set ``inherit_deadline=False`` for a separately submitted request, such as
+    /btw during a long stream, that can outlive the enclosing reply's deadline.
     """
     enclosing = get_recovery_budget()
-    cap_token = _deadline_cap.set(
-        enclosing.deadline if enclosing is not None else _deadline_cap.get()
-    )
+    cap = enclosing.deadline if enclosing is not None else _deadline_cap.get()
+    cap_token = _deadline_cap.set(cap if inherit_deadline else None)
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
     notification_token = _notification.set(None)
@@ -322,9 +359,15 @@ def independent_recovery_scope() -> Iterator[None]:
 
 
 def recovery_remaining_seconds() -> float | None:
-    """Remaining monotonic allowance for adapters to cap their network timeout."""
+    """Allowance for adapters to cap one request's network timeout.
+
+    This is what is left until the deadline, or a longer ``LLM_API_TIMEOUT``.
+    ``reserve_recovery_request`` still refuses a send after the deadline.
+    """
     budget = get_recovery_budget()
-    return max(0.0, budget.deadline - time.monotonic()) if budget else None
+    if budget is None:
+        return None
+    return max(0.0, budget.deadline - time.monotonic(), budget.request_timeout or 0.0)
 
 
 def recovery_request_available() -> bool:
@@ -412,7 +455,9 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
             )
             for code in codes
         )
-    texts = [getattr(error, "message", "")]
+    # The host's own sentence is appended to ``message`` (restore_provider_reason):
+    # its words must not decide whether a request is sent again.
+    texts = [] if _openrouter_upstream_reason(body) else [getattr(error, "message", "")]
     if isinstance(body, str):
         texts.append(body)
     for payload in payloads:
@@ -454,11 +499,17 @@ _OUT_OF_MEMORY_RE = re.compile(
 
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        inner = body["error"] if isinstance(body.get("error"), dict) else body
+        metadata = inner.get("metadata")
+        # OpenRouter names the remote host here, also through a proxy or
+        # gptme.ai. That host's memory is not the user's, and a retry can help.
+        if isinstance(metadata, dict) and metadata.get("provider_name"):
+            return False
     return getattr(error, "status_code", None) == 500 and bool(
         # The text can be just the code, the reason in the body is cut when long.
-        _OUT_OF_MEMORY_RE.search(
-            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
-        )
+        _OUT_OF_MEMORY_RE.search(f"{error} {_reason_in_body(body)}")
     )
 
 
@@ -602,14 +653,18 @@ def describe_connection_failure(error: BaseException) -> str | None:
     return text
 
 
-def _reason_in_body(body: object) -> str | None:
+def _reason_in_body(body: object, *, _depth: int = 0) -> str | None:
     """The provider's sentence in an error body, whatever shape it comes in.
 
     OpenAI's ``{"message": ...}``, a list of those (Gemini), a plain string
     (LM Studio), ``{"detail": ...}`` (FastAPI). HTML pages are no reason.
     """
+    # Error formatting must not replace the original failure with a stack overflow.
+    if _depth >= 20:
+        return None
     if isinstance(body, str):
-        text = " ".join(body.split())
+        # Escape sequences and other control characters must not reach the terminal.
+        text = " ".join("".join(c if c.isprintable() else " " for c in body).split())
         if not text or text.startswith("<"):
             return None
         return text if len(text) <= 400 else text[:399] + "…"
@@ -620,24 +675,75 @@ def _reason_in_body(body: object) -> str | None:
     else:
         return None
     return next(
-        (reason for value in values if (reason := _reason_in_body(value))), None
+        (
+            reason
+            for value in values
+            if (reason := _reason_in_body(value, _depth=_depth + 1))
+        ),
+        None,
     )
 
 
+def _openrouter_upstream_reason(body: object) -> str | None:
+    """What the host behind OpenRouter said, e.g. ``Amazon Bedrock: <reason>``.
+
+    OpenRouter's own message is often just "Provider returned error"; the host
+    and its answer (text or JSON) are in ``metadata``.
+    """
+    if not isinstance(body, dict):
+        return None
+    if isinstance(body.get("error"), dict):
+        body = body["error"]
+    metadata = body.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            reason = _reason_in_body(parsed)
+            # JSON without a sentence in it is still better than nothing, but
+            # not when the sentence was left out for being an HTML page.
+            if reason or isinstance(parsed, str) or "<html" in raw.lower():
+                raw = reason
+        except (ValueError, RecursionError):
+            pass
+    reason = _reason_in_body(raw)
+    if not reason:
+        return None
+    # Same cleanup and cut as the reason: the host chooses this text too.
+    name = _reason_in_body(metadata.get("provider_name"))
+    return f"{name}: {reason}" if name else reason
+
+
 def restore_provider_reason(error: BaseException) -> None:
-    """Put the provider's reason back into an error that says only its status.
+    """Put the provider's reason back into an error that says too little.
 
     openai 3 builds the text from ``error.message`` alone, so every other body
-    shape leaves a bare "Error code: 400" for the user.
+    shape leaves a bare "Error code: 400" for the user, and an error from a host
+    behind OpenRouter a bare "Provider returned error".
     """
+    text = str(error)
+    body = getattr(error, "body", None)
     status = getattr(error, "status_code", None)
-    if status is None or str(error) != f"Error code: {status}":
+    if status is not None and text == f"Error code: {status}":
+        if reason := _reason_in_body(body):
+            text += f" - {reason}"
+    upstream = _openrouter_upstream_reason(body)
+    if upstream:
+        from .credential_errors import PROVIDER_ATTR, without_sent_key
+
+        # Redact first: the sentence already in the text is the redacted one.
+        upstream = without_sent_key(
+            upstream, getattr(error, PROVIDER_ATTR, "openrouter"), error
+        )
+        if upstream not in text and str(body) not in text:
+            text += f" ({upstream})"
+    if text == str(error):
         return
-    if reason := _reason_in_body(getattr(error, "body", None)):
-        text = f"{error} - {reason}"
-        error.args = (text, *error.args[1:])
-        if hasattr(error, "message"):
-            error.message = text
+    error.args = (text, *error.args[1:])
+    if hasattr(error, "message"):
+        error.message = text
 
 
 def describe_failed_attempt(error: BaseException) -> str | None:
@@ -650,6 +756,58 @@ def describe_failed_attempt(error: BaseException) -> str | None:
         return f"Error code: {status}" if status else None
     reason = _reason_in_body(getattr(error, "body", None))
     return f"Error code: {status} - {reason}" if status and reason else None
+
+
+def is_lost_connection(error: BaseException) -> bool:
+    """Whether the connection was cut or timed out, by the type of the error.
+
+    Also true for an error the provider reported itself if its class derives
+    from a protocol error (``ResponsesStreamError``): check for those first.
+    """
+    import requests
+
+    if isinstance(
+        error,
+        (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    ):
+        return True
+    if isinstance(
+        error, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+    ):
+        return True
+    # Anthropic can use httpx2. Keep it optional and avoid loading SDKs at startup.
+    modules = {(c.__module__ or "").split(".", 1)[0] for c in type(error).__mro__}
+    if "httpx2" in modules:
+        import httpx2
+
+        if isinstance(
+            error,
+            (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError),
+        ):
+            return True
+    return bool(modules & {"openai", "anthropic"}) and any(
+        c.__name__ in {"APIConnectionError", "APITimeoutError"}
+        for c in type(error).__mro__
+    )
+
+
+def stream_tail_lost(error: BaseException) -> bool:
+    """Whether only the connection failed, while reading past a finished reply.
+
+    Not when the provider reported a failure of the generation, and not when a
+    Stop or a cancel may have cut the connection itself.
+    """
+    from .openai_responses import ResponsesStreamError
+
+    return (
+        is_lost_connection(error)
+        and not isinstance(error, (ResponsesStreamError, EmptyStreamError))
+        and not retry_wait_aborted()
+    )
 
 
 def is_transient_provider_error(error: BaseException) -> bool:
@@ -674,44 +832,16 @@ def is_transient_provider_error(error: BaseException) -> bool:
         # output: replaying the same request re-bills and repeats the cut-off.
         # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
         return False
-    if (
-        isinstance(error, EmptyStreamError)
-        and _empty_reply_ends_turn.get()
-        and error.normal_finish
-    ):
+    if isinstance(error, EmptyStreamError) and empty_reply_is_final(error):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
+        # So does replaying a message that arrived and is empty, for any caller.
         return False
-    if isinstance(
-        error,
-        (
-            requests.Timeout,
-            requests.ConnectionError,
-            requests.exceptions.ChunkedEncodingError,
-        ),
-    ):
+    if is_lost_connection(error):
         return True
-    if isinstance(
-        error, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
-    ):
-        return True
-    # Anthropic can use httpx2. Keep it optional and avoid loading SDKs at startup.
     modules = {(c.__module__ or "").split(".", 1)[0] for c in type(error).__mro__}
-    if "httpx2" in modules:
-        import httpx2
-
-        if isinstance(
-            error,
-            (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError),
-        ):
-            return True
     sdk = bool(modules & {"openai", "anthropic"})
-    if sdk and any(
-        c.__name__ in {"APIConnectionError", "APITimeoutError"}
-        for c in type(error).__mro__
-    ):
-        return True
     status_error = isinstance(error, (requests.HTTPError, httpx.HTTPStatusError)) or sdk
     if "httpx2" in modules:
         import httpx2
@@ -753,11 +883,15 @@ def recover_generation(generate: Callable[[], T]) -> T:
     """
     if _recovering.get():
         return generate()
-    with recovery_scope() as budget:
+    from .sent_keys import capture_sent_keys
+
+    with capture_sent_keys(), recovery_scope() as budget:
         return _recover_with_budget(generate, budget)
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .partial_reply import pass_on_partial_reply
+    from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
     # Stop at the strict send ceiling without replacing the last provider error
@@ -783,6 +917,11 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
             try:
                 return generate()
             except Exception as error:
+                if request_aborted():
+                    # The cancel itself may have cut the connection.
+                    raise RequestAborted(
+                        "Subagent cancelled during provider request"
+                    ) from error
                 if (
                     not _replay_enabled.get()
                     or not is_transient_provider_error(error)
@@ -825,22 +964,33 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     f". {reason}" if reason else "",
                 )
-                callback = _notification.get()
-                if callback is not None:
-                    callback(notice)
-                # Consumer reset can itself take time; never begin a wait or a
-                # provider attempt after the monotonic budget has expired.
-                if delay >= budget.deadline - time.monotonic():
-                    raise
-                # The third argument (abort predicate) makes the wait end as
-                # soon as Stop arrives instead of sleeping out the delay.
-                if (
-                    backoff_wait(delay, generation, generation_gate_aborted)
-                    or time.monotonic() >= budget.deadline
-                ):
-                    # If the wait ended because of Stop, surface that signal
-                    # instead of the provider error so the caller cancels.
-                    check_generation_gate()
+                try:
+                    callback = _notification.get()
+                    if callback is not None:
+                        callback(notice)
+                    # Consumer reset can itself take time; never begin a wait or a
+                    # provider attempt after the monotonic budget has expired.
+                    if delay >= budget.deadline - time.monotonic():
+                        raise
+                    # The third argument (abort predicate) makes the wait end as
+                    # soon as Stop or a subagent cancel arrives instead of
+                    # sleeping out the delay.
+                    if (
+                        backoff_wait(delay, generation, retry_wait_aborted)
+                        or time.monotonic() >= budget.deadline
+                    ):
+                        # If the wait ended because of Stop, surface that signal
+                        # instead of the provider error so the caller cancels.
+                        check_generation_gate()
+                        if request_aborted():
+                            raise RequestAborted(
+                                "Subagent cancelled during provider retry"
+                            ) from error
+                        raise
+                except KeyboardInterrupt as interrupt:
+                    # No newer attempt began, so the broken-off text is still
+                    # the last thing the reader saw: keep it with the stop.
+                    pass_on_partial_reply(error, interrupt)
                     raise
     finally:
         _recovering.reset(token)

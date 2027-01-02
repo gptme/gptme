@@ -18,7 +18,12 @@ from urllib.parse import quote_plus, urljoin, urlparse
 if TYPE_CHECKING:
     from publicsuffixlist import PublicSuffixList
 
-from ._url_safety import _MAX_INPUT_LENGTH, _get_allow_hosts, _validate_url_scheme
+from ._url_safety import (
+    _MAX_INPUT_LENGTH,
+    PdfResponse,
+    _get_allow_hosts,
+    _validate_url_scheme,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -473,16 +478,45 @@ def read_url(url: str, cookies: dict | None = None) -> str:
             env=env,
             check=True,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=_remaining(deadline),
         )
-        return p.stdout
+        # lynx dumps PDFs verbatim. Keep the bytes intact for pypdf rather than
+        # decoding them as text (or fetching the URL a second time).
+        if p.stdout.startswith(b"%PDF-"):
+            raise PdfResponse(url, p.stdout)
+        return p.stdout.decode("utf-8", errors="replace")
     finally:
         if jar is not None:
             Path(jar.path).unlink(missing_ok=True)
             Path(jar.config_path).unlink(missing_ok=True)
+
+
+# What Google and DuckDuckGo say on the page they send instead of results.
+_SEARCH_REFUSALS = {
+    "google": ("browser isn't supported anymore", "unusual traffic", "not a robot"),
+    "duckduckgo": ("bots use duckduckgo too", "complete the following challenge"),
+}
+
+
+def _results_or_error(page: str, engine: str, query: str) -> str:
+    """Return ``page``, or an ``Error:`` when the engine refused to search.
+
+    A refusal arrives as an ordinary page. Passed on as a result it would keep
+    the caller from asking the next engine.
+    """
+    text = " ".join(page.split()).replace("\u2019", "'").lower()
+    refusals = _SEARCH_REFUSALS[engine]
+    # A page repeats the query, plain and in its address; only the engine's own
+    # words count.
+    text = re.sub(r"https?://\S+", "", text)
+    asked = " ".join(query.split()).lower()
+    # Taking out a query like "browser" would break up the refusal itself.
+    if any(m in asked for m in refusals):
+        text = text.replace(asked, "")
+    # Results come with many links; a page about a refusal has hardly any.
+    if len(text) < 2000 and any(m in text for m in refusals):
+        return f"Error: {engine} refused the search from lynx: {text[:200]}"
+    return page
 
 
 def search(query: str, engine: str = "duckduckgo") -> str:
@@ -491,7 +525,7 @@ def search(query: str, engine: str = "duckduckgo") -> str:
     if not query.strip():
         raise ValueError("Search query must be non-empty.")
 
-    query = quote_plus(query)
+    asked, query = query, quote_plus(query)
     if engine == "google":
         # Use SOCS cookie (newer Google consent format) to bypass GDPR banner,
         # and gl=us to avoid region-specific consent redirects.
@@ -500,18 +534,19 @@ def search(query: str, engine: str = "duckduckgo") -> str:
             raise ValueError(
                 f"Search query URL must be no longer than {_MAX_INPUT_LENGTH} characters."
             )
-        return read_url(
+        page = read_url(
             url,
             cookies={
                 "SOCS": "CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg",
                 "CONSENT": "PENDING+987",
             },
         )
+        return _results_or_error(page, engine, asked)
     if engine == "duckduckgo":
         url = f"https://lite.duckduckgo.com/lite/?q={query}"
         if len(url) > _MAX_INPUT_LENGTH:
             raise ValueError(
                 f"Search query URL must be no longer than {_MAX_INPUT_LENGTH} characters."
             )
-        return read_url(url)
+        return _results_or_error(read_url(url), engine, asked)
     raise ValueError(f"Unknown search engine: {engine}")

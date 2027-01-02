@@ -4,9 +4,12 @@ Creates temporary git worktrees so subagents can work on isolated copies
 of the repository without interfering with the parent's working directory.
 """
 
+import hashlib
 import logging
+import os
 import re
 import shutil
+import stat
 import subprocess
 import uuid
 from pathlib import Path
@@ -109,6 +112,200 @@ def _has_files(directory: Path) -> bool:
         return False  # left out by a sparse checkout
 
 
+def _submodules_have_files(worktree_path: Path) -> bool:
+    """Return True if a submodule has files in it, or when git can't tell."""
+    index = subprocess.run(
+        [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=False,
+        timeout=10,
+    )
+    # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
+    return index.returncode != 0 or any(
+        _has_files(worktree_path / entry.split("\t", 1)[1])
+        for entry in index.stdout.split("\0")
+        if entry.startswith("160000 ")
+    )
+
+
+# git-lfs keeps a pointer like this in the index, and the file's content in the
+# worktree. Pointers are at most 1024 bytes (git-lfs docs/spec.md).
+_LFS_POINTER_MAX = 1024
+_LFS_VERSION = b"version https://git-lfs.github.com/spec/v1"
+
+
+def _lfs_pointer(blob: bytes) -> tuple[str, int] | None:
+    """Return the sha256 and size a git-lfs pointer names, None for other blobs."""
+    if not blob.endswith(b"\n"):
+        return None
+    lines = blob[:-1].split(b"\n")
+    if lines[0] != _LFS_VERSION:
+        return None
+    fields = dict(line.partition(b" ")[::2] for line in lines[1:])
+    oid = re.fullmatch(rb"sha256:([0-9a-f]{64})", fields.get(b"oid", b""))
+    size = re.fullmatch(rb"[0-9]+", fields.get(b"size", b""))
+    if oid is None or size is None:
+        return None
+    return oid.group(1).decode(), int(size.group(0))
+
+
+def _matches_lfs_pointer(path: Path, mode: str, pointer: tuple[str, int]) -> bool:
+    oid, size = pointer
+    try:
+        st = path.lstat()
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_size != size
+            or bool(st.st_mode & stat.S_IXUSR) != (mode == "100755")
+        ):
+            return False
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            while chunk := f.read(1 << 20):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == oid
+
+
+def _paths_still_filtered_by_lfs(worktree_path: Path, names: set[str]) -> set[str]:
+    """Return the names whose working-tree attributes still set ``filter=lfs``.
+
+    ``git lfs untrack`` and an edit of ``.gitattributes`` drop that attribute
+    while the worktree file still matches the old pointer. The file is then a
+    real change, and the next commit has to store its bytes.
+    """
+    if not names:
+        return set()
+    out = subprocess.run(
+        [
+            *git_inspect_cmd(worktree_path),
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+        ],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        input="\0".join(sorted(names)) + "\0",
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=True,
+        timeout=30,
+    ).stdout
+    parts = out.split("\0")
+    return {parts[i] for i in range(0, len(parts) - 2, 3) if parts[i + 2] == "lfs"}
+
+
+def _unchanged_lfs_files(worktree_path: Path, names: list[str]) -> set[str]:
+    """Return those of *names* whose file is the content their index pointer names.
+
+    ``git status`` runs with every filter off (see :func:`git_inspect_cmd`). When
+    it can't tell a file is unchanged from its stat data, for example when the
+    file was checked out in the same second the index was written, it compares
+    the file with the index blob. For git-lfs that blob is a pointer, so each
+    such file looks modified. Instead of running the filter, this checks the
+    file's size and sha256 against the pointer. A path counts only while its
+    attributes still set ``filter=lfs``; otherwise the bytes are a real change.
+    """
+
+    def git(*args: str, stdin: bytes | None = None) -> bytes:
+        return subprocess.run(
+            [*git_inspect_cmd(), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            input=stdin,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    wanted = set(names)
+    index: dict[str, tuple[str, str]] = {}  # name: (mode, blob)
+    for entry in os.fsdecode(git("ls-files", "--stage", "-z")).split("\0"):
+        info, _, name = entry.partition("\t")
+        mode, blob, stage = (info.split(" ") + ["", "", ""])[:3]
+        if name in wanted and stage == "0" and mode in ("100644", "100755"):
+            index[name] = (mode, blob)
+    if not index:
+        return set()
+    blobs = sorted({blob for _, blob in index.values()})
+    small = []
+    for line in git("cat-file", "--batch-check", stdin="\n".join(blobs).encode())[
+        :-1
+    ].split(b"\n"):
+        blob, kind, size = (line.decode().split(" ") + ["", ""])[:3]
+        if kind == "blob" and size.isdigit() and int(size) <= _LFS_POINTER_MAX:
+            small.append(blob)
+    if not small:
+        return set()
+    out = git("cat-file", "--batch", stdin="\n".join(small).encode())
+    pointers: dict[str, tuple[str, int]] = {}
+    while out:
+        header, _, out = out.partition(b"\n")
+        blob, _, size = header.decode().split(" ")
+        content, out = out[: int(size)], out[int(size) + 1 :]
+        if pointer := _lfs_pointer(content):
+            pointers[blob] = pointer
+    matched = {
+        name
+        for name, (mode, blob) in index.items()
+        if blob in pointers
+        and _matches_lfs_pointer(worktree_path / name, mode, pointers[blob])
+    }
+    return matched & _paths_still_filtered_by_lfs(worktree_path, matched)
+
+
+def _status_entries(worktree_path: Path) -> list[str]:
+    """Return ``git status -z`` entries (``XY path``) for uncommitted files.
+
+    Leaves out a git-lfs file that only looks modified because the filters are
+    off (see :func:`_unchanged_lfs_files`). Raises when git fails.
+    """
+    status = subprocess.run(
+        [
+            *git_inspect_cmd(worktree_path),
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=False,
+        timeout=10,
+    )
+    if status.returncode != 0:
+        raise subprocess.CalledProcessError(status.returncode, status.args)
+    entries = [entry for entry in status.stdout.split("\0") if entry]
+    modified = [entry[3:] for entry in entries if entry[1:2] == "M"]
+    if not modified:
+        return entries
+    try:
+        unchanged = _unchanged_lfs_files(worktree_path, modified)
+    except (subprocess.SubprocessError, OSError, UnicodeError, ValueError) as e:
+        logger.debug(f"Could not compare git-lfs files in {worktree_path}: {e}")
+        unchanged = set()  # count them as changed: nothing is lost
+    result = []
+    for entry in entries:
+        if entry[3:] in unchanged and entry[1:2] == "M":
+            if entry[0] == " ":
+                continue
+            entry = f"{entry[0]}  {entry[3:]}"  # only the staged change is real
+        result.append(entry)
+    return result
+
+
 def has_uncommitted_changes(worktree_path: Path) -> bool:
     """Return True if the worktree has staged/unstaged/untracked files.
 
@@ -118,25 +315,85 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
     in a submodule: git is not allowed to look in there (see git_inspect_cmd).
     """
     try:
-        result = subprocess.run(
-            [
-                *git_inspect_cmd(worktree_path),
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignore-submodules=dirty",
-            ],
-            env=git_inspect_env(),
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if result.returncode != 0 or result.stdout:
+        if _status_entries(worktree_path):
             return True
-        index = subprocess.run(
-            [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
+        return _submodules_have_files(worktree_path)
+    except (subprocess.SubprocessError, OSError):
+        return True
+
+
+# Subjects of the commits commit_leftovers makes, and what each one holds.
+_SAVED_STAGED = "Staged work of a subagent, saved by gptme"
+_SAVED_WORKING = "Uncommitted work of a subagent, saved by gptme"
+_SAVED_WHAT = {_SAVED_STAGED: "staged files", _SAVED_WORKING: "working files"}
+
+# Files git keeps in the worktree's admin directory while an operation waits.
+_OPERATIONS = (
+    # A rebase can pause inside a merge or pick; name the enclosing operation.
+    ("rebase-merge", "rebase"),
+    ("rebase-apply/applying", "am"),
+    ("rebase-apply", "rebase"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    # A series of picks or reverts, between two of its commits.
+    ("sequencer", "cherry-pick"),
+)
+
+
+def _admin_dir(worktree_path: Path) -> Path:
+    return _worktree_branch_marker(worktree_path).parent
+
+
+def _next_step(todo: Path) -> str:
+    try:
+        return next(
+            iter(todo.read_text(encoding="utf-8", errors="replace").split()), ""
+        )
+    except OSError:
+        return ""
+
+
+def unfinished_operation(worktree_path: Path) -> tuple[str, str, str] | None:
+    """Return the merge, cherry-pick, revert or rebase that waits in the worktree.
+
+    As (name, command that finishes it, command that undoes it); None if there
+    is none. It waits even when its conflicts are resolved, or it had none
+    (``git merge --no-commit``). Raises when git can't locate the admin directory.
+    """
+    admin = _admin_dir(worktree_path)
+    operation = next((op for name, op in _OPERATIONS if (admin / name).exists()), None)
+    if operation is None:
+        return None
+    if (
+        operation == "cherry-pick"
+        and _next_step(admin / "sequencer" / "todo") == "revert"
+    ):
+        operation = "revert"
+    finish = "git commit" if operation == "merge" else f"git {operation} --continue"
+    return operation, finish, f"git {operation} --abort"
+
+
+def describe_kept_worktree(worktree_path: Path) -> str:
+    """Explain what cleanup left in a worktree it kept, for the parent agent.
+
+    Names an operation that waits there, and commits :func:`commit_leftovers`
+    already made before saving the rest failed. Returns '' when there is neither,
+    or when the path is not a git worktree.
+    """
+    if not (worktree_path / ".git").exists():
+        return ""  # a plain folder: an enclosing repository is not its state
+    lines = []
+    try:
+        operation = unfinished_operation(worktree_path)
+        if operation:
+            name, finish, undo = operation
+            lines.append(
+                f"A {name} is still in progress there; gptme left it unfinished. "
+                f"Finish it with `{finish}` or undo it with `{undo}` in that folder."
+            )
+        log = subprocess.run(
+            [*git_inspect_cmd(), "log", "-z", "-n", "2", "--format=%h %s", "HEAD"],
             env=git_inspect_env(),
             cwd=worktree_path,
             capture_output=True,
@@ -145,14 +402,149 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
             check=False,
             timeout=10,
         )
-        # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
-        return index.returncode != 0 or any(
-            _has_files(worktree_path / entry.split("\t", 1)[1])
-            for entry in index.stdout.split("\0")
-            if entry.startswith("160000 ")
+        saved = []
+        for entry in log.stdout.split("\0") if log.returncode == 0 else []:
+            sha, _, subject = entry.strip("\n").partition(" ")
+            if subject not in _SAVED_WHAT:
+                break
+            saved.append(f"{sha} ({_SAVED_WHAT[subject]})")
+        if saved:
+            # The ownership marker can name the old branch during a rebase.
+            # Attribute the log's commits to the actual HEAD, not that marker.
+            head_ref = subprocess.run(
+                [*git_inspect_cmd(), "symbolic-ref", "--quiet", "HEAD"],
+                env=git_inspect_env(),
+                cwd=worktree_path,
+                capture_output=True,
+                encoding="utf-8",
+                errors="surrogateescape",
+                check=False,
+                timeout=10,
+            )
+            location = "at this retained worktree's HEAD"
+            if head_ref.returncode == 0:
+                branch = head_ref.stdout.strip().removeprefix("refs/heads/")
+                location = f"to branch {branch!r}"
+            lines.append(
+                f"gptme already committed part of the work {location}: "
+                f"{', '.join(reversed(saved))}. Any remaining uncommitted work "
+                "is only in this folder, in its working files and index."
+            )
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.debug(f"Could not describe {worktree_path}: {e}")
+    return "\n".join(lines)
+
+
+def commit_leftovers(worktree_path: Path) -> bool:
+    """Commit uncommitted files to the branch gptme created for the worktree.
+
+    Removing the directory keeps only what that branch has. Returns False if
+    something would still be lost, for example because another branch is checked
+    out, git has no name and email to commit with, a submodule has files, a
+    merge, cherry-pick or revert is unfinished, or a file needs a filter such as
+    git-lfs. :func:`describe_kept_worktree` explains a folder this keeps.
+    """
+
+    def git(*args: str, stdin: str | None = None) -> str:
+        # The subagent could change the repository's config, so none of the
+        # programs named there may run here.
+        return subprocess.run(
+            [*git_inspect_cmd(worktree_path), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            input=stdin,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=True,
+            timeout=60,
+        ).stdout
+
+    try:
+        branch = _owned_branch(worktree_path)
+        head = git("symbolic-ref", "--quiet", "HEAD").strip()
+        # `git add` runs `git status` in a submodule, under its own config.
+        # The marker's first line is the branch. A later line is the opening
+        # commit, and must not become part of the name.
+        if (
+            not branch
+            or head != f"refs/heads/{branch}"
+            or _submodules_have_files(worktree_path)
+        ):
+            return False
+        # Committing would complete the operation the subagent left unfinished.
+        if unfinished_operation(worktree_path):
+            return False
+
+        def names_of(status: list[str]) -> str:
+            return "".join(f"{entry[3:]}\0" for entry in status)
+
+        def blocked(status: list[str]) -> bool:
+            # An unfinished merge: `git add` would call its conflicts resolved.
+            # A nested repository: a commit would name it and leave its files out.
+            # A filter such as git-lfs: filters are off, so the file would be
+            # stored whole.
+            if any(
+                "U" in entry[:2] or entry[:2] in ("AA", "DD") or entry.endswith("/")
+                for entry in status
+            ):
+                return True
+            payload = names_of(status)
+            if not payload:
+                return False
+            attributes = git("check-attr", "-z", "--stdin", "filter", stdin=payload)
+            return bool(set(attributes.split("\0")[2::3]) - {"unspecified", "unset"})
+
+        entries = _status_entries(worktree_path)
+        if blocked(entries):
+            return False
+        names = names_of(entries)
+        if not names:
+            return not has_uncommitted_changes(worktree_path)
+        # Save the existing index before restaging: a partially staged file may
+        # contain a version that no longer exists in the working tree.
+        if git("diff", "--cached", "--name-only", "-z"):
+            git(
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "--no-gpg-sign",
+                "-m",
+                _SAVED_STAGED,
+            )
+            # That commit can remove a path (`git rm`). Adding the old list
+            # then fails, and anything still uncommitted is left in the folder.
+            entries = _status_entries(worktree_path)
+            if blocked(entries):
+                return False
+            names = names_of(entries)
+        # Only these names: `git add -A` would also stage a git-lfs file that
+        # merely looks modified, whole, as the filters are off.
+        if names:
+            git(
+                "--literal-pathspecs",
+                "add",
+                "-A",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                stdin=names,
+            )
+        if git("diff", "--cached", "--name-only", "-z"):
+            git(
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "--no-gpg-sign",
+                "-m",
+                _SAVED_WORKING,
+            )
+    except (subprocess.SubprocessError, OSError) as e:
+        logger.warning(
+            f"Could not commit what is left in {worktree_path}: "
+            f"{getattr(e, 'stderr', None) or e}"
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return True
+        return False
+    return not has_uncommitted_changes(worktree_path)
 
 
 def worktree_is_clean(worktree_path: Path) -> bool:
@@ -244,12 +636,209 @@ def create_worktree(
     )
 
     try:
-        _worktree_branch_marker(worktree_path).write_text(branch_name, encoding="utf-8")
+        marker = _worktree_branch_marker(worktree_path)
+        # The second line is the commit this worktree was opened on. Cleanup
+        # compares against it. The primary worktree's HEAD is a different
+        # commit when this was called from another worktree. The branch name
+        # is still recorded when that commit cannot be read.
+        body = branch_name
+        try:
+            opened = subprocess.run(
+                [*git_inspect_cmd(), "rev-parse", "--verify", "HEAD^{commit}"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+                env=git_inspect_env(),
+            ).stdout.strip()
+            if opened:
+                body = f"{branch_name}\n{opened}\n"
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            pass
+        marker.write_text(body, encoding="utf-8")
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.warning(f"Could not record worktree branch ownership: {e}")
 
     logger.info(f"Created git worktree at {worktree_path} (branch: {branch_name})")
     return worktree_path
+
+
+def _marker_lines(worktree_path: Path) -> list[str]:
+    return (
+        _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").splitlines()
+    )
+
+
+def _owned_branch(worktree_path: Path) -> str | None:
+    """Branch gptme created, the first line of the ownership marker."""
+    lines = _marker_lines(worktree_path)
+    name = lines[0].strip() if lines else ""
+    return name or None
+
+
+def _opening_commit(worktree_path: Path) -> str | None:
+    """The commit this worktree was created from, if the marker recorded one.
+
+    The first line is the branch name. A marker written before the opening
+    commit was recorded has no second line.
+    """
+    try:
+        lines = _marker_lines(worktree_path)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    if len(lines) < 2 or not lines[1].strip():
+        return None
+    return lines[1].strip()
+
+
+def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
+    """Return the branch that holds what was committed in the worktree.
+
+    Usually that is *owned*, the branch gptme created. A subagent can also check
+    out a branch of its own, rename the one it got, or commit on a detached HEAD.
+    No branch holds the commits of a detached HEAD, and removing the worktree
+    would lose them, so they are put on *owned*, or on a new branch beside it
+    when *owned* has other commits. A branch the subagent only looked at isn't
+    its work.
+
+    Returns None if there are no commits to keep. Raises when git fails.
+    """
+
+    def git(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            [*git_inspect_cmd(), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        if result.returncode not in ok:
+            raise subprocess.CalledProcessError(
+                result.returncode, result.args, stderr=result.stderr
+            )
+        return result
+
+    def contains(commit: str, ancestor: str) -> bool:
+        args = ("merge-base", "--is-ancestor", ancestor, commit)
+        return git(*args, ok=(0, 1)).returncode == 0
+
+    # A recreated branch's reflog starts at the new tip, and deleting HEAD's
+    # log makes `git reflog HEAD` show that same line. Neither is the commit
+    # this worktree was opened on, and neither is the primary worktree's HEAD
+    # when the caller was another worktree. The marker records that commit.
+    # An older marker has no second line: fall back to has_changes.
+    opened = _opening_commit(worktree_path)
+
+    def already_here(commit: str) -> bool:
+        if not opened:
+            return True
+        return contains(opened, commit)
+
+    def commits_left_behind() -> str | None:
+        """A branch checked out here that holds a commit made here.
+
+        Going back to the opening branch, or on to another one, leaves those
+        commits where they are. A commit no branch contains, such as one an
+        amend or a rebase replaced, is not given a new branch.
+        """
+        made: list[str] = []
+        seen: list[str] = []
+        reflog = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+        for move in reflog:
+            sha, _, subject = move.partition(" ")
+            if subject.startswith("checkout:"):
+                rest = subject.removeprefix("checkout: moving from ")
+                left, _, right = rest.partition(" to ")
+                for name in (left.strip(), right.strip()):
+                    if name and name != "HEAD" and name not in seen:
+                        seen.append(name)
+                continue
+            if sha and sha not in made and not already_here(sha):
+                made.append(sha)
+        if not made:
+            return None
+        for name in seen:
+            ref = f"refs/heads/{name}"
+            tip = git("rev-parse", "--verify", "--quiet", ref, ok=(0, 1)).stdout.strip()
+            if not tip or already_here(tip):
+                continue
+            if any(contains(tip, sha) for sha in made):
+                return name
+        return None
+
+    owned_ref = f"refs/heads/{owned}"
+    head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
+    head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    if head_ref == owned_ref:
+        if has_changes(worktree_path) or not already_here(head):
+            return owned
+        # A detached commit that was then checked out away from is only in the
+        # HEAD reflog, where an amend also leaves the commit it replaced.
+        return commits_left_behind()
+    tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
+    # A renamed branch takes its reflog along. Without one, assume commits.
+    start_ref = owned_ref if tip else head_ref
+    log = (
+        git("reflog", "show", "--format=%H", start_ref).stdout.split()
+        if start_ref
+        else []
+    )
+    on_owned = (
+        owned if tip and (not log or log[-1] != tip or not already_here(tip)) else None
+    )
+
+    # How HEAD got to this commit: only by checkouts means nothing was made there.
+    moves = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+    subjects = [move.partition(" ")[2] for move in moves if move.startswith(head)]
+    only_visited = bool(subjects) and all(
+        subject.startswith("checkout:") for subject in subjects
+    )
+    if only_visited or (log and log[-1] == head and already_here(head)):
+        return on_owned or commits_left_behind()
+    holder = head_ref or (
+        # Only branches: a tag or stash keeps the commits, but nobody is told of it.
+        git(
+            "for-each-ref",
+            "--count=1",
+            f"--contains={head}",
+            "--format=%(refname)",
+            "refs/heads",
+        ).stdout.strip()
+    )
+    if holder:
+        # Two branches with work: both stay, and the one gptme made is named.
+        if on_owned and not contains(head, tip):
+            return on_owned
+        return holder.removeprefix("refs/heads/")
+    target = owned if not tip or contains(head, tip) else f"{owned}-detached"
+    git("update-ref", f"refs/heads/{target}", head, tip if target == owned else "")
+    return target
+
+
+def _is_merged(repo_path: Path, branch: str | None, into: str) -> bool:
+    """Return True if *into* has every commit of *branch*."""
+    try:
+        result = subprocess.run(
+            [
+                *git_inspect_cmd(),
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                f"refs/heads/{into}",
+            ],
+            env=git_inspect_env(),
+            cwd=repo_path,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return result.returncode == 0
 
 
 def cleanup_worktree(
@@ -272,8 +861,10 @@ def cleanup_worktree(
             merge the changes later.
 
     Returns:
-        The preserved branch name when ``keep_branch_if_changed=True`` and
-        the worktree had changes; ``None`` otherwise.
+        The branch that holds the work when ``keep_branch_if_changed=True`` and
+        the worktree had changes; ``None`` otherwise. It can be another branch
+        than the one gptme created, see :func:`_branch_with_work`.
+        If git can't say, nothing is removed and the worktree's path is returned.
     """
     if not worktree_path.exists():
         logger.debug(f"Worktree already removed: {worktree_path}")
@@ -283,10 +874,7 @@ def cleanup_worktree(
     # basename nor the current HEAD identifies the branch gptme created.
     branch_name: str | None = None
     try:
-        branch_name = (
-            _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").strip()
-            or None
-        )
+        branch_name = _owned_branch(worktree_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(
             f"Worktree branch ownership unavailable; leaving branch refs alone: {e}"
@@ -311,14 +899,21 @@ def cleanup_worktree(
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             repo_path = get_git_root(worktree_path)
 
-    # Smart cleanup: preserve the branch when the worktree has local changes.
-    # The working-tree directory is always removed; only the branch ref is kept.
+    # Smart cleanup: preserve the branch that holds the work. Only the branch ref
+    # is kept; the directory goes unless git can't tell.
     preserved_branch: str | None = None
-    if branch_name and keep_branch_if_changed and has_changes(worktree_path):
-        preserved_branch = branch_name
+    if branch_name and keep_branch_if_changed:
+        try:
+            preserved_branch = _branch_with_work(worktree_path, branch_name)
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(
+                f"Keeping {worktree_path}: no branch is sure to hold it: {e}"
+            )
+            return str(worktree_path)
+    if preserved_branch:
         logger.info(
-            f"Worktree {worktree_path} has changes — preserving branch {branch_name!r} "
-            "for inspection/merge. Directory will still be removed."
+            f"Worktree {worktree_path} has changes — preserving branch "
+            f"{preserved_branch!r} for inspection/merge. Directory will still be removed."
         )
 
     # Try git worktree remove (clean approach)
@@ -342,7 +937,10 @@ def cleanup_worktree(
             except OSError as e2:
                 logger.warning(f"Failed to remove worktree directory: {e2}")
 
-        if preserved_branch:
+        if preserved_branch and (
+            preserved_branch == branch_name
+            or not _is_merged(repo_path, branch_name, preserved_branch)
+        ):
             # Keep the branch — skip deletion so changes remain accessible.
             return preserved_branch
 
@@ -388,4 +986,4 @@ def cleanup_worktree(
         except OSError as e:
             logger.warning(f"Failed to remove worktree directory: {e}")
 
-    return None
+    return preserved_branch

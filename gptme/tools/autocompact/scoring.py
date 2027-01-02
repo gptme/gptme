@@ -22,6 +22,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from ...context.adaptive_compressor import extract_code_blocks
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -296,28 +298,6 @@ def _score_reference_potential(sentence: str) -> float:
     return score
 
 
-def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
-    """
-    Extract code blocks from content, returning cleaned content and blocks.
-
-    Args:
-        content: Message content with potential code blocks
-
-    Returns:
-        Tuple of (content without code blocks, list of (marker, code block) tuples)
-    """
-    code_blocks: list[tuple[str, str]] = []
-    code_block_pattern = r"```[\s\S]*?```"
-
-    def replacer(match):
-        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
-        code_blocks.append((marker, match.group(0)))
-        return marker
-
-    cleaned = re.sub(code_block_pattern, replacer, content)
-    return cleaned, code_blocks
-
-
 # Inline reasoning blocks (<think>…</think> / <thinking>…</thinking>). Their
 # provider signature is computed over the exact bytes, so they must survive
 # compression verbatim and be treated as opaque text.
@@ -406,6 +386,79 @@ def score_sentence(sentence: str, position: int, total: int) -> float:
     return score
 
 
+# The pointers to the full text that the engine appended to a compressed message
+# (see create_master_context_reference). Only whole ones at the very end count:
+# an answer can also quote one.
+_RECOVERY_REFERENCES_RE = re.compile(
+    r"(?:\n\n\[Content truncated - \d+ tokens\]\nMaster context: [^\n]+"
+    r"(?:\nPreview: [^\n]*)?\nTo recover: [^\n]+)+\Z"
+)
+
+# Whitespace between two sentences, or before a list item: items often have no
+# full stop, and a whole list must not count as one sentence.
+_SENTENCE_GAP_RE = re.compile(
+    r"((?<=[.!?])\s+|\n\s{0,80}(?=(?:[-*+]|\d{1,9}[.)])[ \t]))"
+)
+
+# An indented list item: the gap before it, joined with its marker.
+_NESTED_ITEM_RE = re.compile(r"\n(?:[ ]{2,}|[ ]*\t[ \t]*)(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+
+# The number of an ordered-list item, alone on its line.
+_LIST_NUMBER_RE = re.compile(r"(?:^|\n)[ \t]*\d+\.$")
+
+
+def _split_sentences(text: str) -> tuple[list[str], list[str]]:
+    """Split text into sentences and list items, with the whitespace before each.
+
+    A list item stays whole, with its number, all its sentences and the indented
+    items below it: a part alone would seem to belong to another item.
+    """
+    parts = _SENTENCE_GAP_RE.split(text)
+    sentences = [parts[0]]
+    separators = [""]
+    for separator, sentence in zip(parts[1::2], parts[2::2]):
+        starts_item = "\n" in separator and _LIST_ITEM_RE.match(sentence)
+        continues_item = (
+            not starts_item
+            and _LIST_ITEM_RE.match(sentences[-1])
+            # A sentence on the same line is part of the item; one on a new line
+            # only if indented. Otherwise all the text after a single list line
+            # would become one long item that compression never shortens.
+            and ("\n" not in separator or separator.endswith(("  ", "\t")))
+        )
+        if (
+            continues_item
+            or _LIST_NUMBER_RE.search(sentences[-1])
+            or _NESTED_ITEM_RE.search(separator + sentence[:12])
+        ):
+            sentences[-1] += separator + sentence
+        else:
+            sentences.append(sentence)
+            separators.append(separator)
+    return sentences, separators
+
+
+def _join_kept(kept: list[tuple[int, str]], separators: list[str]) -> str:
+    """Join the kept sentences with the line and paragraph breaks between them."""
+    pieces: list[str] = []
+    prev = -1
+    for i, sentence in kept:
+        if pieces:
+            separator = separators[i]
+            breaks = max(sep.count("\n") for sep in separators[prev + 1 : i + 1])
+            if separator.count("\n") < breaks:
+                # The break came before a dropped sentence; keep the indentation
+                # of this one if it starts a line itself.
+                _, newline, indent = separator.rpartition("\n")
+                separator = "\n" * breaks + (indent if newline else "")
+            pieces.append(separator)
+        pieces.append(sentence)
+        prev = i
+    return "".join(pieces)
+
+
 def compress_content(content: str, target_ratio: float = 0.7) -> str:
     """
     Compress content using extractive summarization.
@@ -413,7 +466,8 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     Preserves:
     - Code blocks (always kept)
     - Important sentences based on scoring
-    - Overall structure
+    - Line breaks, paragraphs and list numbers
+    - The pointer to the full text left by an earlier compression
 
     Args:
         content: Content to compress
@@ -422,13 +476,19 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     Returns:
         Compressed content
     """
+    # A message compressed before ends with the pointer to its full text. Scoring
+    # could drop it, and then the removed sentences could not be found again.
+    match = _RECOVERY_REFERENCES_RE.search(content)
+    reference = match.group() if match else ""
+    body = content.removesuffix(reference)
+
     # Extract and preserve code and reasoning blocks. Reasoning blocks are
     # opaque: rewriting them destroys the provider signature.
-    cleaned, code_blocks = extract_code_blocks(content)
+    cleaned, code_blocks = extract_code_blocks(body)
     cleaned, think_blocks = extract_think_blocks(cleaned)
 
     # Split into sentences (simple split on . ! ?)
-    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    sentences, separators = _split_sentences(cleaned)
     if len(sentences) <= 3:
         # Too few sentences to compress meaningfully
         return content
@@ -460,15 +520,16 @@ def compress_content(content: str, target_ratio: float = 0.7) -> str:
     all_selected.sort(key=lambda x: x[0])
 
     # Reconstruct compressed content
-    compressed = " ".join(sent for _, sent in all_selected)
+    compressed = _join_kept(all_selected, separators)
 
-    # Restore code and reasoning blocks
-    for marker, code_block in code_blocks:
-        compressed = compressed.replace(marker, code_block)
+    # Restore reasoning blocks first: they were extracted last, so they can
+    # contain the marker of a code block.
     for marker, think_block in think_blocks:
         compressed = compressed.replace(marker, think_block)
+    for marker, code_block in code_blocks:
+        compressed = compressed.replace(marker, code_block)
 
-    return compressed
+    return compressed + reference
 
 
 # ---------------------------------------------------------------------------

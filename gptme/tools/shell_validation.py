@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..guards._secret_reach import AG_NUMBER
+from ..guards._shell_heredoc import _BASH_BLANKS
 from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
@@ -268,7 +270,9 @@ def _attached_option_value(name: str, token: str) -> str | None:
     return None
 
 
-def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]:
+def _split_search_args(
+    name: str, args: list[str]
+) -> tuple[list[str], set[int], set[int]]:
     """Split a command's arguments into path operands and search-pattern slots.
 
     Reuse the permitted-flag grammar rather than guessing that every non-dash
@@ -277,11 +281,14 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
     match as a regex: the first operand, or the separate value of
     ``-e``/``--regexp``. They are positions, not spellings, so a file operand
     that repeats the pattern's text is not mistaken for it.
+    The third result marks grep's filename-filter arguments, which select
+    basenames rather than reading a file themselves.
     """
     spec = PERMITTED_FLAGS[name]
     operands: list[str] = []
     operand_indices: list[int] = []
     patterns: set[int] = set()
+    filename_filters: set[int] = set()
     pattern_option = False
     end_options = False
     index = 0
@@ -316,25 +323,29 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
                 elif not token.startswith("--"):
                     for char in token[1:]:
                         if char in spec.short_value:
-                            pattern_option |= char in "ef"
+                            # ag -g replaces the search pattern: all operands are paths.
+                            pattern_option |= char in ("g" if name == "ag" else "ef")
                             is_regexp = char == "e"
                             break
             _permitted, consumes_next = _check_flag_token(token, spec)
+            if name == "grep" and option in (
+                "--include",
+                "--exclude",
+                "--exclude-dir",
+            ):
+                if "=" in token:
+                    filename_filters.add(index - 1)
+                elif consumes_next and index < len(args):
+                    filename_filters.add(index)
             if name == "ag" and consumes_next:
-                # ag's long context options accept only an attached value;
-                # short -A/-B/-C give a nonnumeric next word back as the regex.
-                if token.startswith("--"):
-                    if option in ("--after", "--before", "--context"):
-                        consumes_next = False
-                else:
+                # -A/-B/-C give a nonnumeric next word back as the regex.
+                if not token.startswith("--"):
                     value_flag = next(
                         (char for char in token[1:] if char in spec.short_value), ""
                     )
                     if value_flag in ("A", "B", "C"):
-                        consumes_next = (
-                            index < len(args)
-                            and args[index].isascii()
-                            and args[index].isdigit()
+                        consumes_next = index < len(args) and bool(
+                            AG_NUMBER.fullmatch(args[index])
                         )
             if is_regexp and consumes_next and index < len(args):
                 patterns.add(index)
@@ -348,7 +359,7 @@ def _split_search_args(name: str, args: list[str]) -> tuple[list[str], set[int]]
     if name in ("grep", "rg", "ag") and not pattern_option and operands:
         operands.pop(0)
         patterns.add(operand_indices[0])
-    return operands, patterns
+    return operands, patterns, filename_filters
 
 
 def _recursive_roots(name: str, args: list[str]) -> list[str]:
@@ -477,8 +488,8 @@ def _cd_destinations(
     """Directories a ``cd`` with these arguments can move the shell to.
 
     Returns None when the destination cannot be determined statically
-    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a relative target subject
-    to the persistent shell's unknown ``CDPATH``).
+    (``cd -``, ``cd $VAR``, ``cd ~user``, globs, or a plain folder name when
+    ``CDPATH`` may send it elsewhere).
     """
     operands = list(args)
     while operands and re.fullmatch(r"-[LPe@]+", operands[0]):
@@ -504,9 +515,9 @@ def _cd_destinations(
         return None
     if target.startswith("/"):
         return [Path(os.path.normpath(re.sub(r"^/+", "/", target)))]
-    # The persistent bash shell may have changed CDPATH without changing
-    # Python's environment. Only ./ and ../ spellings bypass CDPATH reliably.
-    if not target.startswith(("./", "../")):
+    # Only ./ and ../ spellings bypass CDPATH. ShellSession clears one that an earlier
+    # command set, but leaves alone the one gptme was started with.
+    if "CDPATH" in os.environ and not target.startswith(("./", "../")):
         return None
     destinations: list[Path | None] = []
     for cwd in cwds:
@@ -586,9 +597,24 @@ def _quoted_words(piece: str, count: int) -> list[bool]:
     ]
 
 
+def _tilde_expanded_words(piece: str, tokens: list[str]) -> list[bool]:
+    """Per word of ``piece``: whether the shell reads its leading ``~`` as a home.
+
+    Only in a piece with no quote or escape at all, where splitting on blanks is
+    all the lexing there is, so no word can be shifted against its token. A second
+    lexing is no proof: two lexings can agree on count and on words while the
+    quotes pair differently. Anything else stays a possible name, so a ``~`` there
+    is looked up in the folder. The prefix up to the first ``/`` must also be
+    free of ``$`` and backticks.
+    """
+    if any(char in piece for char in "'\"\\"):
+        return [False] * len(tokens)
+    return [re.match(r"~[^/$`]*(?:/|$)", token) is not None for token in tokens]
+
+
 def _command_segments(
     cmd: str,
-) -> list[tuple[list[str], list[str], list[bool]]]:
+) -> list[tuple[list[str], list[str], list[bool], list[bool]]]:
     """Split a command into simple-command token lists.
 
     Lines are split first (``shlex`` treats a newline as plain whitespace, so
@@ -596,9 +622,10 @@ def _command_segments(
     each line on list and pipeline operators. Input redirection targets are
     returned separately: they are reads, but not program arguments. The third
     element flags each token that was one fully quoted word: the shell does not
-    glob-expand it, so it reaches the program as written.
+    glob-expand it, so it reaches the program as written. The fourth flags each
+    token whose leading ``~`` the shell turns into a home folder.
     """
-    segments: list[tuple[list[str], list[str], list[bool]]] = []
+    segments: list[tuple[list[str], list[str], list[bool], list[bool]]] = []
     for line in _split_lines(strip_transparent_wrappers(cmd)):
         # Split before unquoting. shlex loses the distinction between a shell
         # operator and quoted/escaped data such as the filename '()'.
@@ -626,13 +653,16 @@ def _command_segments(
                 tokens = piece.split()
                 targets = []
                 quoted = [False] * len(tokens)
+                homes = [False] * len(tokens)
             else:
                 try:
                     quoted = _quoted_words(piece, len(tokens))
+                    homes = _tilde_expanded_words(piece, tokens)
                 except ValueError:  # e.g. ``"\""``: only POSIX lexing accepts it
                     quoted = [False] * len(tokens)
+                    homes = [False] * len(tokens)
             if tokens or targets:
-                segments.append((tokens, targets, quoted))
+                segments.append((tokens, targets, quoted, homes))
     return segments
 
 
@@ -670,16 +700,40 @@ def _token_is_sensitive(
     *,
     is_pattern: bool = False,
     skip_name_rule: bool = False,
+    quoted: bool = True,
 ) -> bool:
     """Whether one argument names a sensitive path, read from ``cwd``.
 
     ``is_pattern`` marks a grep/rg/ag search pattern: ``TODO.*`` is a regex
     there, not a glob that could expand to ``TODO.env``. ``skip_name_rule``
     does the same for a metadata-only command whose arguments are never
-    printed as file contents.
+    printed as file contents. ``quoted`` is whether the shell leaves a leading
+    ``~`` alone; it is true when that is not known.
     """
     if token and all(char in ";&|><()" for char in token):
         return False
+    if token.startswith("~") and not is_pattern:
+        prefix = token.split("/", 1)[0]
+        # ``~+``, ``~-`` and ``~1`` are folders of the shell that nobody has looked at.
+        if re.fullmatch(r"~[+-]?\d+|~[+-]", prefix):
+            return True
+        # Quoted, or without such a user, it is a name like any other, and may be a
+        # link to anywhere. An unquoted ``~`` is the home folder, never that name.
+        # ``~?`` or ``~*`` is no home to the shell either, and globs the folder.
+        if any(char in prefix for char in "*?[{"):
+            return True
+        if (quoted or prefix != "~") and os.path.lexists(
+            (cwd if cwd is not None else Path()) / prefix
+        ):
+            return True
+        # Another user's home is ``/`` for some system accounts. If this spelling is
+        # harmless, the checks below still look for ``~name/.ssh``.
+        if prefix != "~":
+            expanded = os.path.expanduser(token)
+            if expanded != token and _token_is_sensitive(
+                expanded, cwd, skip_name_rule=skip_name_rule
+            ):
+                return True
     # Bare root directory — e.g. `find /` or `ls /`
     if token == "/":
         return True
@@ -830,6 +884,9 @@ _PARAMETER_RE = re.compile(
     r"|[0-9@*#?$!-]"
 )
 
+# Each ``cd`` can double the folders that a command may run in.
+_MAX_FOLDERS = 16
+
 # Allowlisted commands that never open a file their arguments name.
 _ARGUMENTS_ARE_TEXT = frozenset({"echo", "pwd", "type", "which"})
 
@@ -960,7 +1017,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
     # so checking all of them never under-approximates.
     cwds: list[Path | None] = [cwd]
     star_reaches_secret: bool | None = None  # listed at most once per command
-    for index, (segment, targets, quoted) in enumerate(segments):
+    for index, (segment, targets, quoted, homes) in enumerate(segments):
         if any(
             _UNKNOWN_VALUE in target or _token_is_sensitive(target, base)
             for target in targets
@@ -970,11 +1027,22 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
         if not segment:
             continue
         name, args = segment[0], segment[1:]
-        candidates: list[tuple[str, bool]] = []
+        candidates: list[tuple[str, bool, bool]] = []
         patterns: set[int] = set()
+        filename_filters: set[int] = set()
         if name in ("grep", "rg", "ag"):
-            patterns = _split_search_args(name, args)[1]
+            _, patterns, filename_filters = _split_search_args(name, args)
         for arg_index, token in enumerate(args):
+            # Attached filters remain option words even if the shell globs
+            # them; a separate unquoted glob can become file operands, so it
+            # still needs the ordinary path check. reads_secret() below
+            # checks the files selected by these filters.
+            if arg_index in filename_filters and (
+                quoted[arg_index + 1]
+                or token.startswith(("--include=", "--exclude=", "--exclude-dir="))
+                or not any(char in token for char in "*?[{")
+            ):
+                continue
             # find's name patterns are matched by find, not read as files.
             # A quoted '*.py' must not become a cwd-wide credential glob.
             if (
@@ -1000,10 +1068,11 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     token,
                     arg_index in patterns
                     and (quoted[arg_index + 1] or not any(c in token for c in "*?[{")),
+                    not homes[arg_index + 1],
                 )
             )
             if (value := _attached_option_value(name, token)) is not None:
-                candidates.append((value, False))
+                candidates.append((value, False, True))
         skip_name_rule = _only_reports_names(name, args)
         # A bare ``*`` can match any visible name, so look at what it matches
         # in the start directory; ``reads_secret`` checks subdirectories for
@@ -1017,12 +1086,13 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
             if star_reaches_secret is None:
                 star_reaches_secret = _star_may_reach_secret(cwd)
             star_is_harmless = not star_reaches_secret
-        for token, is_pattern in candidates:
+        for token, is_pattern, token_quoted in candidates:
             if any(
                 _token_is_sensitive(
                     token,
                     base,
                     is_pattern=is_pattern,
+                    quoted=token_quoted,
                     skip_name_rule=skip_name_rule
                     or (not token.strip("*") and star_is_harmless),
                 )
@@ -1044,13 +1114,19 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
                     return True
             else:
                 cwds.extend(d for d in destinations if d not in cwds)
+                if len(cwds) > _MAX_FOLDERS:
+                    return True
         elif _is_recursive_reader(name, args):
             roots = _recursive_roots(name, args)
             for root in roots:
                 if any(_contains_sensitive_location(root, base) for base in cwds):
                     return True
 
-    return False
+    # After a ``cd``, globs and searches read another folder. is_allowlisted() looks
+    # at the first one.
+    from ..guards.secret_path import reads_secret  # local: avoids a cycle
+
+    return any(reads_secret(cmd, base) for base in cwds[1:] if base is not None)
 
 
 def _resolve_symlinks(normalized: str, home: str) -> str:
@@ -1225,6 +1301,11 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     the command — it falls through to the normal confirmation prompt. See
     ``gptme/tools/shell_flags.py`` for the tables and the rationale.
     """
+    # Bash keeps ``\r``, ``\v``, ``\f`` and the Unicode spaces inside a word, while
+    # ``isspace()``, ``\s`` and ``split()`` below would end the word there.
+    if any(char.isspace() and char not in _BASH_BLANKS for char in cmd):
+        return False
+
     # A command line with more than one heredoc is not modelled by the region
     # finder: a later body can stay unmasked and hide a substitution behind a
     # leading ``#``. Refuse auto-approval rather than risk a bypass.

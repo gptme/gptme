@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,9 +20,80 @@ logger = logging.getLogger(__name__)
 
 NamingStrategy = Literal["random", "llm", "auto"]
 
-# Maximum number of assistant messages after which auto-naming is skipped.
-# Exported so callers can pre-check before spawning threads / doing I/O.
+# While a conversation has no name, each of its first assistant messages is a
+# chance to name it.
 MAX_ASSISTANT_MSGS_FOR_NAMING = 3
+# After that, the first reply to a new request is one more chance, up to this many
+# requests. Tool steps use up the first window within a single turn.
+MAX_REQUESTS_FOR_NAMING = 5
+# Shorter messages ("yes", "go on") neither open a chance nor say what the topic is.
+MIN_REQUEST_LENGTH = 20
+
+
+def _user_requests(messages: list[Message]) -> list[int]:
+    """Indices of the messages a person wrote, without harness nudges."""
+    from ..tools.complete import _is_harness_user_message
+
+    return [
+        i
+        for i, m in enumerate(messages)
+        if m.role == "user" and not _is_harness_user_message(m)
+    ]
+
+
+def in_naming_window(messages: list[Message]) -> bool:
+    """Whether an unnamed conversation should get a naming attempt now.
+
+    Cheap, so callers can check before spawning threads or doing I/O.
+    """
+    replies = sum(1 for m in messages if m.role == "assistant")
+    if replies <= MAX_ASSISTANT_MSGS_FOR_NAMING:
+        return replies > 0
+    requests = _user_requests(messages)
+    if not requests or len(messages[requests[-1]].content.strip()) < MIN_REQUEST_LENGTH:
+        return False
+    substantive = [
+        i for i in requests if len(messages[i].content.strip()) >= MIN_REQUEST_LENGTH
+    ]
+    replies_since = sum(1 for m in messages[requests[-1] :] if m.role == "assistant")
+    return replies_since == 1 and len(substantive) <= MAX_REQUESTS_FOR_NAMING
+
+
+def _clip(text: str, limit: int) -> str:
+    text = text.strip()
+    return text[:limit] + "..." if len(text) > limit else text
+
+
+_CONTEXT_LABEL = re.compile(
+    r"^(?:User's original request|User later|Assistant(?: \(background only\))?): ",
+    re.MULTILINE,
+)
+
+
+def _naming_context(messages: list[Message]) -> str:
+    """What the title is made from: the user's own words first.
+
+    Tool output is left out, and of the assistant only the first reply to the
+    latest request (not to a "yes, go on") is used. Later steps describe a subtask, not the conversation.
+    """
+    turns = [m for m in messages if not (m.metadata or {}).get("context_only")]
+    requests = _user_requests(turns)
+    if not requests:
+        replies = [m for m in turns if m.role == "assistant"]
+        return f"Assistant: {_clip(replies[0].content, 200)}\n" if replies else ""
+
+    context = f"User's original request: {_clip(turns[requests[0]].content, 600)}\n"
+    later = [
+        i for i in requests[1:] if len(turns[i].content.strip()) >= MIN_REQUEST_LENGTH
+    ]
+    for i in later[-3:]:
+        context += f"User later: {_clip(turns[i].content, 300)}\n"
+    reply = next(
+        (m for m in turns[(later or requests[:1])[-1] :] if m.role == "assistant"), None
+    )
+    if reply:
+        context += f"Assistant (background only): {_clip(reply.content, 200)}\n"
+    return context
 
 
 def generate_conversation_name(
@@ -113,15 +185,7 @@ def _generate_llm_name(
         if isinstance(model, ModelMeta):
             model = model.full
 
-        # Create context from recent messages (context-only data is not topic)
-        context = ""
-        turns = [m for m in messages if not (m.metadata or {}).get("context_only")]
-        for msg in turns[-4:]:
-            if msg.role in ["user", "assistant"]:
-                content = (
-                    msg.content[:200] + "..." if len(msg.content) > 200 else msg.content
-                )
-                context += f"{msg.role.title()}: {content}\n"
+        context = _naming_context(messages)
 
         if not context.strip():
             logger.debug("no context for auto-name")
@@ -129,7 +193,7 @@ def _generate_llm_name(
 
         # Check if context has enough substance for meaningful naming
         # Strip role prefixes and check actual content length
-        content_only = context.replace("User:", "").replace("Assistant:", "").strip()
+        content_only = _CONTEXT_LABEL.sub("", context).strip()
         min_context_length = (
             50  # Minimum characters needed for LLM to generate meaningful title
         )
@@ -152,7 +216,7 @@ The name should be 3-6 words describing the conversation, separated by dashes. E
 - implement-game-of-life
 - debug-python-script
 
-Focus on the main and/or initial topic of the conversation. Avoid using names that are too generic or too specific.
+Name the user's overall goal, starting with the distinctive project or subject. A single step, tool or lookup on the way there is not the topic. Avoid using names that are too generic or too specific.
 
 CRITICAL RULES:
 - Output ONLY the name itself, nothing else
@@ -167,15 +231,16 @@ Conversation:
 Rules:
 - Respond with ONLY the title, nothing else
 - Maximum 4 words
-- Capture the main topic
+- Name the user's overall goal, starting with the distinctive project or subject if there is one
+- A single step, tool or lookup on the way there is not the topic
+- Leave out passwords, keys, addresses, people's names and other private details
 - If there is truly insufficient context to generate a meaningful title, return exactly "{no_name_sentinel}" (nothing else)
 - NEVER explain, apologize, or return error messages
 
 Examples of GOOD titles:
 - "Python debugging help"
-- "Website creation task"
+- "Birdwatch app login"
 - "Quick greeting"
-- "General assistance"
 
 Conversation:
 {context}"""
@@ -299,12 +364,11 @@ def try_auto_name(
     config: ChatConfig,
     messages: list[Message],
     model: str,
-    max_assistant_msgs: int = MAX_ASSISTANT_MSGS_FOR_NAMING,
     save_lock: AbstractContextManager | None = None,
 ) -> str | None:
     """Try to auto-generate a conversation name, updating config on success.
 
-    Checks conditions (assistant message count, no existing name) before
+    Checks conditions (:func:`in_naming_window`, no existing name) before
     calling the LLM. Returns the generated name or None.
 
     Used by both CLI (chat.py) and server (session_step.py), each in a
@@ -315,8 +379,7 @@ def try_auto_name(
     if config.name:
         return None
 
-    assistant_count = sum(1 for m in messages if m.role == "assistant")
-    if assistant_count < 1 or assistant_count > max_assistant_msgs:
+    if not in_naming_window(messages):
         return None
 
     try:

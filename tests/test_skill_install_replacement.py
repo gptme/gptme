@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from gptme.lessons import installer
+from gptme.lessons.index import LessonIndex
 
 
 @pytest.fixture(autouse=True)
@@ -194,7 +195,11 @@ def test_initial_install_name_override_and_minimal_metadata(tmp_path: Path) -> N
     ok, message = installer.install_skill(str(source / "SKILL.md"), name="custom")
     assert ok, message
     dest = installer.get_skills_dir() / "custom"
-    assert snapshot(dest) == snapshot(source)
+    expected = snapshot(source)
+    expected["SKILL.md"] = expected["SKILL.md"].replace(
+        b"name: demo", b'name: "custom"', 1
+    )
+    assert snapshot(dest) == expected
     record = installer.get_manifest().skills["custom"]
     assert record.version == "unknown"
     assert record.install_path == str(dest)
@@ -599,7 +604,10 @@ def test_metadata_link_through_final_name_uses_new_tree(
     assert (dest / "SKILL.md").read_text() == (source / "metadata.md").read_text()
 
 
-def test_final_name_metadata_validation_does_not_read_old_bytes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("override", [None, "demo"])
+def test_final_name_metadata_validation_does_not_read_old_bytes(
+    tmp_path: Path, override: str | None
+) -> None:
     dest, _ = installed_pair(tmp_path)
     source = make_skill(tmp_path / "sources" / "demo", "2")
     (dest / "metadata.md").write_bytes((dest / "SKILL.md").read_bytes())
@@ -609,7 +617,7 @@ def test_final_name_metadata_validation_does_not_read_old_bytes(tmp_path: Path) 
     before = snapshot(dest)
     manifest = installer.get_manifest_path().read_bytes()
 
-    ok, message = installer.install_skill(str(source), force=True)
+    ok, message = installer.install_skill(str(source), name=override, force=True)
 
     assert not ok, message
     assert "Missing required field: description" in message
@@ -765,3 +773,78 @@ def test_symlinked_manifest_is_written_through(tmp_path: Path, existing: str) ->
     assert link.is_symlink()
     assert "demo" in installer.SkillManifest.load(target).skills
     assert [p.name for p in store.iterdir()] == [target.name]
+
+
+@pytest.mark.parametrize(
+    "name_field",
+    ["name: demo", "name: 'demo'  # comment", '"name": demo', "name: >-\n  demo"],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_name_override_is_the_name_the_skill_is_found_by(
+    tmp_path: Path, name_field: str, newline: str
+) -> None:
+    source = make_skill(tmp_path / "source")
+    text = (
+        f"\ufeff---\ndescription: A name, demo\n{name_field}\n"
+        "metadata:\n  name: inner\n---\n# Demo\nname: demo\n"
+    ).replace("\n", newline)
+    (source / "SKILL.md").write_bytes(text.encode())
+    before = snapshot(source)
+
+    for name in ("other", "123"):
+        ok, message = installer.install_skill(str(source), name=name)
+        assert ok, message
+
+    assert snapshot(source) == before
+    for name in ("other", "123"):
+        installed = installer.get_skills_dir() / name / "SKILL.md"
+        assert installed.read_bytes().decode() == text.replace(
+            name_field.replace("\n", newline), f'name: "{name}"', 1
+        )
+    index = LessonIndex([installer.get_skills_dir()])
+    assert sorted(lesson.metadata.name or "" for lesson in index.lessons) == [
+        "123",
+        "other",
+    ]
+
+
+def test_name_override_does_not_write_through_a_linked_skill_md(
+    tmp_path: Path,
+) -> None:
+    source = make_skill(tmp_path / "source")
+    shared = tmp_path / "shared.md"
+    (source / "SKILL.md").rename(shared)
+    (source / "SKILL.md").symlink_to(shared)
+    before = shared.read_bytes()
+
+    ok, message = installer.install_skill(str(source), name="other")
+
+    assert ok, message
+    assert shared.read_bytes() == before
+    installed = installer.get_skills_dir() / "other" / "SKILL.md"
+    assert not installed.is_symlink()
+    assert 'name: "other"' in installed.read_text()
+
+
+def test_name_override_refuses_frontmatter_it_cannot_edit(tmp_path: Path) -> None:
+    source = make_skill(tmp_path / "source")
+    (source / "SKILL.md").write_text("---\n{name: demo, description: x}\n---\n")
+
+    ok, message = installer.install_skill(str(source), name="other")
+
+    assert not ok
+    assert "Can't set the name 'other'" in message
+    assert not (installer.get_skills_dir() / "other").exists()
+
+
+def test_name_override_reaches_every_spelling_of_skill_md(tmp_path: Path) -> None:
+    source = make_skill(tmp_path / "source")
+    if (source / "skill.md").exists():
+        pytest.skip("Requires a case-sensitive filesystem")
+    (source / "skill.md").write_bytes((source / "SKILL.md").read_bytes())
+
+    ok, message = installer.install_skill(str(source), name="other")
+
+    assert ok, message
+    index = LessonIndex([installer.get_skills_dir()])
+    assert {lesson.metadata.name for lesson in index.lessons} == {"other"}

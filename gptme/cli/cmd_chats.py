@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -58,7 +59,8 @@ def _ensure_tools():
     if not get_tools():
         from ..tools import init_tools
 
-        init_tools()
+        # Saved chats need no MCP server, and starting them can take seconds.
+        init_tools(include_mcp=False)
 
 
 def _conv_to_dict(conv: ConversationMeta) -> dict:
@@ -93,12 +95,21 @@ def _format_size(size_bytes: int) -> str:
 
 def _init_summary_model() -> None:
     """Set up the provider in use, whose summary model writes the summaries."""
-    from ..init import NoProviderError, init  # fmt: skip
+    from ..init import init  # fmt: skip
 
     try:
         init(None, interactive=False, tool_allowlist=[], tool_format="markdown")
-    except (NoProviderError, KeyError) as e:  # KeyError: the model's key is missing
+    # KeyError: the model's key is missing. ValueError: no provider, or a mistyped model.
+    except (ValueError, KeyError) as e:
         raise click.ClickException(str(e.args[0] if e.args else e)) from e
+
+
+def _warn_no_json_summary() -> None:
+    click.echo(
+        "Warning: --summarize is not supported with --json; "
+        "no summaries will be included.",
+        err=True,
+    )
 
 
 @click.group()
@@ -126,6 +137,8 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
     _ensure_tools()
 
     if output_json:
+        if summarize:
+            _warn_no_json_summary()
         from ..logmanager import list_conversations  # fmt: skip
 
         conversations = list_conversations(limit)
@@ -175,7 +188,9 @@ def chats_search(
     matches: int | None,
     all_agents: bool,
 ):
-    """Search conversation logs.
+    """Search conversation logs for a phrase, or else for all of its words.
+
+    With --json, only the exact phrase counts.
 
     JSON snippets center on the first literal case-insensitive match. The
     normal 200-character budget expands for longer queries or when surrounding
@@ -187,19 +202,25 @@ def chats_search(
 
     if output_json:
         snippet_limit = 3 if matches is None else matches
+        if summarize:
+            _warn_no_json_summary()
         if all_agents:
             click.echo(
                 "Warning: --all-agents is not supported with --json; "
                 "only gptme native sessions will be included.",
                 err=True,
             )
-        from ..logmanager import LogManager, get_user_conversations  # fmt: skip
-        from ..tools.chats import _get_matching_messages, _matching_excerpt  # fmt: skip
+        from ..logmanager import get_user_conversations  # fmt: skip
+        from ..tools.chats import (  # fmt: skip
+            _get_matching_messages,
+            _load_log,
+            _matching_excerpt,
+        )
 
         results = []
         for conv in get_user_conversations():
             log_path = Path(conv.path)
-            log_manager = LogManager.load(log_path, lock=False)
+            log_manager = _load_log(log_path)
             matching = _get_matching_messages(log_manager, query)
             if matching:
                 entry = _conv_to_dict(conv)
@@ -233,6 +254,27 @@ def chats_search(
     )
     if all_agents:
         search_external_chats(query, max_results=limit)
+
+
+# read_chat() arguments and the `chats read` flags that set them. "max_results=1"
+# comes before its bare name so the whole phrase is replaced.
+_READ_FLAGS = {
+    "max_results=1": "--limit 1",
+    "max_results": "--limit",
+    "full=True": "--full",
+    "start_message": "--start",
+    "context_messages": "--context",
+    "content_offset": "--content-offset",
+    "max_chars": "--max-chars",
+    "incl_system": "--system",
+}
+
+
+def _spell_read_flags(message: str) -> str:
+    """Rewrite a read_chat() argument error in terms of the CLI's own flags."""
+    for arg, flag in _READ_FLAGS.items():
+        message = message.replace(arg, flag)
+    return message
 
 
 @chats.command("read")
@@ -302,6 +344,16 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
+    def next_page(number: int) -> str:
+        args = f"--start {number}"
+        if limit != 20:
+            args += f" --limit {limit}"
+        if full:
+            args += " --full"
+            if max_chars != 10000:
+                args += f" --max-chars {max_chars}"
+        return args + (" --system" if system else "")
+
     from ..session_adapters import resolve
 
     try:
@@ -327,9 +379,11 @@ def chats_read(
             content_offset=content_offset,
             max_chars=max_chars,
             continuation=continuation,
+            next_page=next_page,
+            whole_text="--full",
         )
     except ValueError as e:
-        raise click.UsageError(str(e)) from e
+        raise click.UsageError(_spell_read_flags(str(e))) from e
     except TimeoutError as e:  # a hung harness adapter
         raise click.ClickException(str(e)) from e
 
@@ -450,7 +504,11 @@ def chats_send(
     help="Export format (default: markdown).",
 )
 @click.option(
-    "-o", "--output", type=click.Path(), default=None, help="Output file path."
+    "-o",
+    "--output",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Output file path, or - to print the export.",
 )
 @click.option(
     "--safety-check",
@@ -509,6 +567,8 @@ def chats_export(
 
         gptme-util chats export my-conversation -f jsonl
 
+        gptme-util chats export my-conversation -f jsonl -o - | jq .content
+
         gptme-util chats export my-conversation --safety-check
 
         gptme-util chats export my-conversation --safety-json
@@ -522,15 +582,20 @@ def chats_export(
         export_chat_to_markdown,
     )
 
+    # Only the export itself may go to stdout then; the rest goes to stderr.
+    to_stdout = output == "-"
+
     logdir = get_logs_dir() / id
     if not _is_valid_id(id) or not logdir.exists():
-        click.echo(f"Chat '{id}' not found")
+        click.echo(f"Chat '{id}' not found", err=to_stdout)
         raise SystemExit(1)
 
     try:
         from ..logmanager import LogManager
 
-        log = LogManager.load(logdir, lock=False)
+        manager = LogManager.load(logdir, lock=False)
+        # Not .log: after a compaction, that is a summary and what came after it.
+        log = manager.full_log
     except FileNotFoundError as exc:
         raise click.ClickException(f"Chat '{id}' not found") from exc
     except OSError as exc:
@@ -542,29 +607,44 @@ def chats_export(
         from ..util.safety import CALIBRATED_JUDGE_MODEL, check_messages  # fmt: skip
 
         judge_model = CALIBRATED_JUDGE_MODEL if judge else None
-        report = check_messages(log.log.messages, source=id, judge_model=judge_model)
+        report = check_messages(log.messages, source=id, judge_model=judge_model)
         if safety_json:
             click.echo(_json.dumps(report.to_dict(), indent=2))
             return
-        click.echo(report.to_text())
-        click.echo()
+        click.echo(report.to_text(), err=to_stdout)
+        click.echo(err=to_stdout)
         if report.flags:
-            click.echo(f"⚠  Safety flags: {', '.join(report.flags)}")
+            click.echo(f"⚠  Safety flags: {', '.join(report.flags)}", err=to_stdout)
 
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    try:
-        # The default JSONL filename can coincide with conversation.jsonl.
-        if output_path.exists() and output_path.samefile(log.logfile):
-            raise click.ClickException("Cannot overwrite the source conversation log")
-
+    def export(path: Path) -> None:
         if fmt == "jsonl":
-            export_chat_to_jsonl(log.log, output_path)
+            export_chat_to_jsonl(log, path)
         elif fmt == "html":
-            export_chat_to_html(id, log.log, output_path)
+            export_chat_to_html(id, log, path)
         else:
-            export_chat_to_markdown(id, log.log, output_path)
+            export_chat_to_markdown(id, log, path)
+
+    try:
+        if to_stdout:
+            # Via a file, so that a failed export prints nothing and the bytes
+            # are the same as with a file name.
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp) / "export"
+                export(tmp_path)
+                data = tmp_path.read_bytes()
+            click.echo(data, nl=False)
+            return
+
+        # The default JSONL filename can coincide with conversation.jsonl.
+        if output_path.exists() and output_path.samefile(manager.logfile):
+            raise click.ClickException("Cannot overwrite the source conversation log")
+        export(output_path)
+    except BrokenPipeError:
+        # A reader that stops early, such as head. Click exits quietly.
+        raise
     except (OSError, RuntimeError) as exc:
         # RuntimeError: the HTML export could not fetch its display assets.
         raise click.ClickException(f"Export failed: {exc}") from exc
@@ -810,7 +890,12 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
         new_name = fork_name
     else:
         ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        new_name = f"{id}-fork-{ts}"
+        new_name = base_name = f"{id}-fork-{ts}"
+        # A second fork within the same second gets a number.
+        n = 2
+        while (logs_dir / new_name).exists():
+            new_name = f"{base_name}-{n}"
+            n += 1
 
     name_err = conversation_name_error(new_name)
     if name_err:

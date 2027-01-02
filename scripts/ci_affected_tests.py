@@ -58,6 +58,7 @@ FULL_RUN_PATHS: frozenset[str] = frozenset(
         "gptme/__init__.py",
         "scripts/ci_affected_tests.py",
         "scripts/ci_shard_tests.py",
+        "scripts/pytest_shard_filter.py",
     }
 )
 FULL_RUN_BASENAMES: frozenset[str] = frozenset({"conftest.py"})
@@ -254,13 +255,12 @@ def starts_gptme(source: str) -> bool:
                     and _is_gptme_module(module)
                 ):
                     return True
-        # f"{sys.executable} -m gptme" in a command line.
+        # f"{python} -m gptme" in a command line (any interpreter expression).
         elif isinstance(node, ast.JoinedStr):
             values = node.values
             for head, tail in zip(values, values[1:]):
                 if (
                     isinstance(head, ast.FormattedValue)
-                    and ast.unparse(head.value) == "sys.executable"
                     and isinstance(tail, ast.Constant)
                     and isinstance(tail.value, str)
                     and re.match(r" -m gptme\b", tail.value)

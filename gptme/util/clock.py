@@ -23,6 +23,19 @@ def to_local(dt: datetime) -> datetime:
     return dt.astimezone()
 
 
+def isoformat_with_offset(dt: datetime) -> str:
+    """ISO 8601 with a UTC offset, for times sent to a client.
+
+    A client in another timezone reads a time without an offset as its own local
+    time. Naive datetimes are local time here, see :func:`to_local`; aware ones
+    keep the offset they have.
+
+    The ``fold`` bit distinguishes the two passes through a repeated local hour.
+    Preserve it so a fresh message retains its actual instant.
+    """
+    return (dt if dt.tzinfo else to_local(dt)).isoformat()
+
+
 def format_tz(dt: datetime) -> str:
     """Format the timezone of ``dt`` as e.g. ``CEST (UTC+02:00)`` or ``UTC+00:00``."""
     dt = to_local(dt)
@@ -40,6 +53,18 @@ def format_timestamp(dt: datetime) -> str:
     """Format as e.g. ``2026-09-28 11:35 CEST (UTC+02:00)``."""
     dt = to_local(dt)
     return f"{dt.strftime('%Y-%m-%d %H:%M')} {format_tz(dt)}"
+
+
+def format_stored(timestamp: str) -> str:
+    """Show a stored ISO timestamp in a list, as local time to the second.
+
+    One that can't be parsed or converted (an edited file) is shown as it is stored.
+    """
+    try:
+        dt = to_local(datetime.fromisoformat(timestamp))
+    except (ValueError, OverflowError, OSError):  # OSError: Windows, before 1970
+        return timestamp[:19].replace("T", " ")
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def format_duration(delta: timedelta) -> str:

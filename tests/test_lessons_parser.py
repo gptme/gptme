@@ -481,7 +481,7 @@ class TestNullFrontmatterFields:
             "match:\n  keywords: [ok]\n  patterns:\n",  # null patterns
             "match:\n",  # null match block
             "match: patch\n",  # scalar match block
-            "match:\n  keywords: 5\n  patterns: 7\n",  # scalar keywords/patterns
+            "match:\n  keywords: true\n  patterns: false\n",  # bool keywords/patterns
             "name: my-skill\ndescription: d\nmatch:\n",  # skill with empty match
             "- just\n- a list\n",  # non-mapping frontmatter
         ],
@@ -638,6 +638,38 @@ class TestGlobToKeywords:
     def test_brace_directories_glob(self):
         """Every directory in a brace list gives a keyword."""
         assert _glob_to_keywords("{src,tests}/**") == ["src", "tests"]
+
+    @pytest.mark.parametrize(
+        ("glob", "expected"),
+        [
+            ("**/*.test.ts", ["test", "typescript", "typescript code"]),
+            ("*.{test,spec}.{js,py}", ["test", "spec", "javascript", "python"]),
+            ("**/*_test.go", ["go", "golang"]),
+            ("src/main.rs", ["rust", "src"]),
+            ("{Cargo.toml,**/*_test.rb}", ["toml", "ruby"]),
+            ("{main.rs,{a,b}/**}", ["rust"]),
+            ("{core,next.js}/**/*_test.go", ["go", "golang"]),
+        ],
+    )
+    def test_extension_at_the_end_of_the_name(self, glob: str, expected: list[str]):
+        """The file type counts wherever the `*` of the name is."""
+        assert set(expected) <= set(_glob_to_keywords(glob))
+
+    @pytest.mark.parametrize(
+        "glob",
+        [
+            "Dockerfile",
+            ".github/**",
+            "v1.ts/**",
+            "packages/{core,next.js}/**",
+            "packages/{next.js,core}/**",
+            "packages/{next.js,lib-{a,b}}/**",
+            "packages/{core,next.{js,ts}}/**",
+        ],
+    )
+    def test_no_extension_at_the_end_of_the_name(self, glob: str):
+        """A folder or a name without a known extension gives no file type."""
+        assert _glob_to_keywords(glob) == []
 
 
 class TestTranslateCursorMetadata:

@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from gptme.tools import _browser_lynx
 from gptme.tools._browser_lynx import _validate_url_scheme, read_url, search
 
 lynx_available = shutil.which("lynx") is not None
@@ -18,7 +19,6 @@ lynx_available = shutil.which("lynx") is not None
 @pytest.fixture(autouse=True)
 def real_config_lookup(monkeypatch):
     """Keep subprocess mocks to the fetch itself; yield the real config lookup."""
-    from gptme.tools import _browser_lynx
 
     real = _browser_lynx._primary_lynx_config
     monkeypatch.setattr(
@@ -31,8 +31,6 @@ def test_header_probe_bounds_bytes_before_decoding(monkeypatch):
     """A large raw body must not be captured or decoded in full."""
     import subprocess
     import time
-
-    from gptme.tools import _browser_lynx
 
     real_popen = subprocess.Popen
     children = []
@@ -68,8 +66,6 @@ def test_header_probe_rejects_oversized_or_stalled_headers(monkeypatch, mode):
     import subprocess
     import time
 
-    from gptme.tools import _browser_lynx
-
     real_popen = subprocess.Popen
     children = []
     code = (
@@ -95,12 +91,12 @@ def test_header_probe_rejects_oversized_or_stalled_headers(monkeypatch, mode):
 @pytest.fixture
 def mock_probe_via_run(monkeypatch):
     """Keep redirect-policy mocks separate from the real pipe-reader tests."""
-    from gptme.tools import _browser_lynx
 
     def probe(cmd, env, deadline):
-        return _browser_lynx.subprocess.run(
+        stdout = _browser_lynx.subprocess.run(
             cmd, env=env, timeout=_browser_lynx._remaining(deadline)
         ).stdout
+        return stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
     monkeypatch.setattr(_browser_lynx, "_probe_headers", probe)
 
@@ -161,7 +157,7 @@ def test_read_url_cookie_file_is_private(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock page content"
+        result.stdout = b"mock page content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -288,20 +284,60 @@ def test_search_rejects_query_that_exceeds_limit_after_encoding(monkeypatch, eng
 
 @pytest.mark.slow
 @pytest.mark.skipif(not lynx_available, reason="lynx not installed")
-def test_read_url():
+def test_read_url(local_text_page, local_links_page):
     """Test reading URLs with lynx backend."""
-    content = read_url("https://gptme.org/")
-    assert "gptme" in content
-    content = read_url("https://github.com/gptme/gptme/issues/205")
-    assert "lynx-backed browser tool" in content
+    content = read_url(local_text_page)
+    assert "Example Domain" in content
+    content = read_url(local_links_page)
+    # Not the "ä": how lynx prints it depends on the locale.
+    assert "Projects:" in content
+    assert "https://activitywatch.net/" in content
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(not lynx_available, reason="lynx not installed")
-def test_search():
-    """Test search with lynx backend."""
+def test_read_url_one_time_link_after_refused_head(
+    local_one_time_page_url, monkeypatch
+):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "Address confirmed" in browser.read_url(local_one_time_page_url)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_read_url_one_time_pdf_after_refused_head(local_one_time_pdf_url, monkeypatch):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "--- Page 3 ---" in browser.read_url(local_one_time_pdf_url)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_read_url_pdf_after_refused_head(local_pdf_head_refused_url, monkeypatch):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "--- Page 3 ---" in browser.read_url(local_pdf_head_refused_url, max_pages=3)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_search(local_links_page, monkeypatch):
+    """Exercise search through real lynx without depending on a search engine."""
+
+    def read_local_results(url, cookies=None):
+        assert url.startswith("https://lite.duckduckgo.com/lite/?q=")
+        return read_url(local_links_page, cookies=cookies)
+
+    monkeypatch.setattr(_browser_lynx, "read_url", read_local_results)
     result = search("Erik Bjäreholt", "duckduckgo")
-    assert "erik.bjareholt.com" in result
+    assert "https://activitywatch.net/" in result
 
 
 def test_read_url_cookie_file(mock_probe_via_run):
@@ -331,7 +367,7 @@ def test_read_url_cookie_file(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock page content"
+        result.stdout = b"mock page content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -359,7 +395,7 @@ def test_search_google_consent_cookies(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "search results"
+        result.stdout = b"search results"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -376,6 +412,69 @@ def test_search_google_consent_cookies(mock_probe_via_run):
         assert "PENDING+987" in captured_cookies
 
 
+GOOGLE_REFUSAL = """   Update your browser
+   Your browser isn't supported anymore. To continue your search, upgrade
+   to a recent version. [1]Learn more
+
+References
+
+   1. https://support.google.com/websearch/answer/16515119
+"""
+DUCKDUCKGO_REFUSAL = """   DuckDuckGo
+
+   Unfortunately, bots use DuckDuckGo too. Please complete the following
+   challenge to confirm this search was made by a human.
+"""
+
+
+@pytest.mark.parametrize(
+    ("engine", "page"),
+    [("google", GOOGLE_REFUSAL), ("duckduckgo", DUCKDUCKGO_REFUSAL)],
+)
+def test_search_reports_a_refusal_as_error(monkeypatch, engine, page):
+    monkeypatch.setattr(_browser_lynx, "read_url", lambda url, cookies=None: page)
+    assert search("query", engine).startswith("Error:")
+
+
+@pytest.mark.parametrize("query", ["browser", "a"])
+def test_search_reports_a_refusal_that_contains_the_query(monkeypatch, query):
+    monkeypatch.setattr(
+        _browser_lynx, "read_url", lambda url, cookies=None: GOOGLE_REFUSAL
+    )
+    assert search(query, "google").startswith("Error:")
+
+
+def test_search_keeps_results_that_quote_a_refusal(monkeypatch):
+    page = "1. Why Google says 'unusual traffic'\n" + "A result. " * 300
+    monkeypatch.setattr(_browser_lynx, "read_url", lambda url, cookies=None: page)
+    assert search("google unusual traffic", "google") == page
+
+
+def test_search_ignores_its_own_query_when_looking_for_a_refusal(monkeypatch):
+    nothing = "Your search - not a robot zxqv - did not match any documents."
+    monkeypatch.setattr(_browser_lynx, "read_url", lambda url, cookies=None: nothing)
+    assert search("not a robot zxqv", "google") == nothing
+
+    def captcha(url, cookies=None):
+        return "Our systems have detected unusual traffic.\n" + f"   URL: {url}\n" * 3
+
+    monkeypatch.setattr(_browser_lynx, "read_url", captcha)
+    assert search("long query " * 80, "google").startswith("Error:")
+
+
+def test_search_asks_duckduckgo_when_google_refuses_lynx(monkeypatch):
+    from gptme.tools import browser
+
+    def read_url(url, cookies=None):
+        return GOOGLE_REFUSAL if "google.com" in url else "1. A real result"
+
+    monkeypatch.setattr(_browser_lynx, "read_url", read_url)
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "has_perplexity", False)
+    monkeypatch.setattr(browser, "search_lynx", search, raising=False)
+    assert browser.search("query") == "1. A real result"
+
+
 def test_read_url_no_cookies():
     """Test that no cookie file is created when cookies is None."""
     captured_cmd = None
@@ -389,7 +488,7 @@ def test_read_url_no_cookies():
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock content"
+        result.stdout = b"mock content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -509,7 +608,7 @@ def test_read_url_cookies_stay_scoped_to_requested_host(mock_probe_via_run):
         cookie_arg = next(a for a in cmd if a.startswith("-cookie_file="))
         with open(cookie_arg.split("=", 1)[1], encoding="utf-8") as f:
             cookie_contents.append(f.read())
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["start.example.com", "other.example.org"])
@@ -529,7 +628,6 @@ def test_read_url_redirect_chain_shares_one_deadline(mock_probe_via_run):
     """Redirect probes and the final fetch draw on one timeout budget."""
     from subprocess import CompletedProcess
 
-    from gptme.tools import _browser_lynx
     from gptme.tools._url_safety import set_session_allow_hosts
 
     clock = [1000.0]
@@ -547,7 +645,7 @@ def test_read_url_redirect_chain_shares_one_deadline(mock_probe_via_run):
             )
         if "-mime_header" in cmd:
             return CompletedProcess(cmd, 0, stdout="HTTP/1.1 200 OK\n", stderr="")
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["example.com"])
@@ -637,7 +735,7 @@ def test_read_url_redirect_probes_send_cookies(mock_probe_via_run):
                 )
             return CompletedProcess(cmd, 0, stdout="HTTP/1.1 200 OK\n", stderr="")
         assert any(a.startswith("-cookie_file=") for a in cmd)
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["www.google.com"])
@@ -695,7 +793,6 @@ def test_allowlisted_redirect_hops_carry_session_cookie(
     import http.server
     import threading
 
-    from gptme.tools import _browser_lynx
     from gptme.tools._url_safety import set_session_allow_hosts
 
     # The installed lynx.cfg is included, so ours must still override it.
@@ -749,8 +846,6 @@ def test_cookie_fetch_keeps_lynx_site_config(monkeypatch, tmp_path, real_config_
     """``-cfg`` replaces lynx.cfg, so the user's settings must be included."""
     import http.server
     import threading
-
-    from gptme.tools import _browser_lynx
 
     cookie_headers: list[str] = []
 

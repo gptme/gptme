@@ -270,12 +270,18 @@ def uninstall(workspace: Path, global_install: bool, codex: bool) -> None:
         entries = hooks_cfg.get(event, [])
         new_entries = _without_gptme_hooks(entries)
         if new_entries != entries:
-            hooks_cfg[event] = new_entries
             changed = True
+            if new_entries:
+                hooks_cfg[event] = new_entries
+            else:
+                del hooks_cfg[event]
 
     if not changed:
         click.echo(f"ℹ  No gptme hooks found in {settings_path}.")
         return
+
+    if not hooks_cfg:
+        settings.pop("hooks", None)
 
     settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     click.echo(f"✅ gptme lesson hooks removed from {settings_path}")

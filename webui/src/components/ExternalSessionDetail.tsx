@@ -35,6 +35,7 @@ export function useExternalSessionDetail(sessionId: string | null | undefined, d
   const isConnected = use$(api.isConnected$);
   const serverId = use$(serverRegistry$.activeServerId);
   const credentials = conversationsCredentialsScope({
+    baseUrl: api.baseUrl,
     useAuthToken: !!api.authHeader,
     authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
   });
@@ -96,6 +97,7 @@ interface Props {
 export const ExternalSessionDetail: FC<Props> = (props) => {
   const { api } = useApi();
   const credentials = conversationsCredentialsScope({
+    baseUrl: api.baseUrl,
     useAuthToken: !!api.authHeader,
     authToken: api.authHeader?.replace(/^Bearer /, '') ?? null,
   });

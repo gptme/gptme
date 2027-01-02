@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from gptme.tools.jobs import job_output, jobs_list
 from gptme.tools.shell_background import (
     _MAX_BUFFER_SIZE,
     BackgroundJob,
@@ -149,12 +150,42 @@ class TestJobLifecycle:
         time.sleep(0.3)
         assert not job.is_running()
 
-    def test_elapsed_time_increases(self):
-        job = _make_job()
-        t1 = job.elapsed_time()
-        time.sleep(0.05)
-        t2 = job.elapsed_time()
-        assert t2 > t1
+    @pytest.mark.slow
+    def test_elapsed_time_increases(self) -> None:
+        job = start_background_job("sleep 60")
+        try:
+            t1 = job.elapsed_time()
+            time.sleep(0.05)
+            t2 = job.elapsed_time()
+            assert t2 > t1
+        finally:
+            job.kill()
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("command", ["echo quick", "exit 7", "sleep 60"])
+    def test_finished_job_duration_stops_before_later_queries(
+        self, command: str
+    ) -> None:
+        job = start_background_job(command)
+        if command == "sleep 60":
+            job.kill()
+        else:
+            job.process.wait(timeout=5)
+        assert job._reader_thread is not None
+        job._reader_thread.join(timeout=5)
+        assert not job._reader_thread.is_alive()
+
+        # Query well after completion: the first query must not set the duration.
+        later = time.time() + 60
+        with patch("gptme.tools.shell_background.time.time", return_value=later):
+            duration = job.elapsed_time()
+            output = job_output(job.id).content
+            jobs = jobs_list().content
+        assert duration < later - job.start_time - 30
+        with patch("gptme.tools.shell_background.time.time", return_value=later + 60):
+            assert job.elapsed_time() == duration
+            assert job_output(job.id).content == output
+            assert jobs_list().content == jobs
 
     def test_kill_terminates_process(self):
         job = start_background_job("sleep 60")

@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from ..provider_plugins import discover_provider_plugins, get_provider_plugin
 from .data import MODELS
-from .resolution import get_model
+from .resolution import get_model, log_warn_once
 from .types import (
     CustomProvider,
     ModelMeta,
@@ -80,14 +80,16 @@ def _get_models_for_provider(
             dynamic_models = get_available_models(provider)
             models_to_show = dynamic_models
         except Exception as e:
-            from ..llm_gptme import GptmeAuthError  # fmt: skip
+            from ..llm_gptme import GptmeAuthError, sign_in_expired  # fmt: skip
 
             if isinstance(e, GptmeAuthError):
-                # Auth error: one actionable line, not the full multi-line hint
-                logger.warning(
-                    "gptme provider: not logged in "
-                    "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
-                )
+                # Auth error: one actionable line, not the full multi-line hint.
+                # An expired sign-in was already reported when it was loaded.
+                if not sign_in_expired():
+                    log_warn_once(
+                        "gptme provider: not logged in "
+                        "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
+                    )
             else:
                 # Fall back to static models (only for built-in providers)
                 logger.debug(
@@ -429,7 +431,7 @@ def list_models(
             if (not provider_filter or provider == provider_filter)
             and (not available_only or provider in configured_set)
         ]
-
+        printed = False
         for provider, models in zip(
             selected, _fetch_models_parallel(selected, dynamic_fetch), strict=True
         ):
@@ -448,3 +450,16 @@ def list_models(
                 dynamic_fetch,
                 is_configured=is_configured,
             )
+            printed = True
+
+        if available_only and not printed:
+            if not configured_set:
+                print("  None. Run `gptme-onboard` to set up a provider.")
+            elif provider_filter and provider_filter not in configured_set:
+                print(f"  None: provider '{provider_filter}' is not set up.")
+            else:
+                names = provider_filter or ", ".join(sorted(configured_set))
+                print(f"  None: no matching models from {names}.")
+        elif provider_filter and not selected:
+            known = ", ".join(get_known_providers())
+            print(f"  None: no provider is called '{provider_filter}'. Known: {known}")

@@ -24,8 +24,9 @@ from typing import Any, BinaryIO
 
 import tomlkit
 
-from ..config import ChatConfig, get_project_config
+from ..config import ChatConfig
 from ..config.chat import chat_config_lock
+from ..config.project import get_agent_config
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
 from ..util.generate_name import display_name_from_id
@@ -170,12 +171,19 @@ def _strip_think_blocks(content: str) -> str:
     return "".join(parts)
 
 
+# Tools that run ``command``. The others run ``code``, and a call can carry both
+# (the same list as ``_COMMAND_TOOLS`` in gptme/tui/app.py and the web UI's
+# toolCallParser.ts).
+_COMMAND_TOOLS = ("shell", "tmux", "gh", "mcp", "todo")
+
+
 def _short_tool_calls(content: str) -> str:
     """Replace native tool calls (``@name(call_id): {...}``) with a short form.
 
     A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
     ``save: fib.py`` (the tool name and its first string argument) says the
-    same thing. Text around the calls is kept.
+    same thing. For a call that carries both ``code`` and ``command``, the
+    argument the tool runs is shown. Text around the calls is kept.
     """
     if "@" not in content:
         return content
@@ -206,9 +214,13 @@ def _short_tool_calls(content: str) -> str:
             args = json.loads(content[json_start:json_end])
         short = match.group(1)
         if isinstance(args, dict):
-            first = next(
-                (v for v in args.values() if isinstance(v, str) and v.strip()), None
-            )
+            # Prefer what runs, but never fall back to the unused run argument:
+            # ipython runs ``code`` even when the call also carries ``command``.
+            run_key = "command" if short.lower() in _COMMAND_TOOLS else "code"
+            values = [args.get(run_key)] + [
+                v for k, v in args.items() if k not in ("code", "command")
+            ]
+            first = next((v for v in values if isinstance(v, str) and v.strip()), None)
             if first:
                 short += ": " + first.strip().splitlines()[0]
         parts.append(f" {short} ")
@@ -430,20 +442,23 @@ def _full_scan(
                         conv_output_tokens += out_tok
                         conv_cache_read_tokens += cache_read
 
-                        # Accumulate per-model nested usage dictionary
-                        target_model = msg_model or conv_model or "unknown"
-                        if target_model not in models_usage:
-                            models_usage[target_model] = {
-                                "cost": 0.0,
-                                "input_tokens": 0,
-                                "output_tokens": 0,
-                                "cache_read_tokens": 0,
-                            }
-                        mu = models_usage[target_model]
-                        mu["cost"] += cost
-                        mu["input_tokens"] += in_tok
-                        mu["output_tokens"] += out_tok
-                        mu["cache_read_tokens"] += cache_read
+                        # Accumulate per-model nested usage dictionary. Rows can
+                        # carry other metadata, such as the first system
+                        # message's: those are no use of an unknown model.
+                        if msg_model or cost or in_tok or out_tok:
+                            target_model = msg_model or conv_model or "unknown"
+                            if target_model not in models_usage:
+                                models_usage[target_model] = {
+                                    "cost": 0.0,
+                                    "input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "cache_read_tokens": 0,
+                                }
+                            mu = models_usage[target_model]
+                            mu["cost"] += cost
+                            mu["input_tokens"] += in_tok
+                            mu["output_tokens"] += out_tok
+                            mu["cache_read_tokens"] += cache_read
                 except TypeError:
                     # Wrong-typed numbers in an otherwise valid row: skip its
                     # accounting rather than failing the scan.
@@ -703,24 +718,10 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         tags = user_meta.tags
         pinned_order = user_meta.pinned_order
 
-    agent_project_config = (
-        get_project_config(agent_path, quiet=True) if agent_path else None
-    )
-    agent_name = (
-        agent_project_config.agent.name
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_avatar = (
-        agent_project_config.agent.avatar
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
-    agent_urls = (
-        agent_project_config.agent.urls
-        if agent_project_config and agent_project_config.agent
-        else None
-    )
+    agent_config = get_agent_config(agent_path)
+    agent_name = agent_config.name if agent_config else None
+    agent_avatar = agent_config.avatar if agent_config else None
+    agent_urls = agent_config.urls if agent_config else None
 
     return ConversationMeta(
         id=conv_id,

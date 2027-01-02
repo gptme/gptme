@@ -17,7 +17,7 @@ Paths below are relative to the repository root.
 | CLI interactive: `chat._chat` → `chat.step` → `llm.reply` | Adapter retries only before output; tagged failures return control to the user and clear queued prompts. | `reply()` retries an uncommitted generation below tools. Exhaustion parks remaining prompts on disk and returns control; they are not auto-drained under a fresh budget. |
 | CLI headless: same generation path | Provider failure propagates to `cli.main`, records terminal error and exits nonzero. | Same bounded generation recovery; remaining prompts are parked on disk, then this process still exits nonzero. |
 | TUI: `GptmeApp._generation_body` → `chat.step` | Failure ends the worker; app stays open and may dispatch the next queued turn. | Shared `reply()` recovery and `_on_retry` preview reset stay inside the worker; committed messages and queued steering are not reset. |
-| Server: `server/session_step.py::step` | Custom `_stream` / `_chat_complete` loop, overflow recovery, epoch-guarded commit; failure emits error and releases generation. | **No automatic transport replay**: bypasses `reply()`. Needs server-specific preview reset, cancellation and `step_seq` ownership integration. |
+| Server: `server/session_step.py::step` | Custom `_stream` / `_chat_complete` loop, overflow recovery, epoch-guarded commit; failure emits error and releases generation. | Bypasses `reply()`, but runs the provider request in the same `recover_generation` and budget. `generation_retry` tells clients to drop the partial reply. A stop or replaced step ends the replay. Empty replies are not replayed. |
 | ACP-backed server/session paths | ACP streams `chat.step` previews via `on_token` in an executor thread. | **Automatic replay explicitly disabled** with `recovery_disabled()` around step creation and consumption in that worker: ACP has no preview-reset protocol. Shared request accounting and adapter-retry suppression remain active; failures retain ACP's error/cancelled response. |
 | Thread/subprocess subagents | Thread generation uses core chat; subprocess monitor reports nonzero exit as failure, without respawn. | Generation through `reply()` inherits recovery. Process-level restart remains explicit `subagent_continue`, not automatic recovery. |
 | Scheduled agent: `agent.workspace.generate_run_script`, `agent.service` | One noninteractive invocation per scheduled run. | A later timer run is new scheduled work, not guaranteed resumption of the failed turn. |
@@ -36,7 +36,9 @@ Paths below are relative to the repository root.
 - `GPTME_LLM_MAX_RETRIES` supplies the allowance (default 11, including initial
   attempt). The **600-second monotonic deadline bounds admission and backoff,
   not an already-blocking provider request**. It is not a hard in-flight timeout;
-  adapter network timeouts remain relevant.
+  adapter network timeouts remain relevant. They are capped to the time left, or
+  to `LLM_API_TIMEOUT` if that is set to more than 600 seconds: a request that
+  starts before the deadline may take that long, and none starts after it.
 - `chat._reply_with_overflow_recovery()` establishes the scope outside
   `tools/autocompact/recovery.py::recover_reply`: smaller context views must not
   reset the send allowance or deadline. Overflow recovery remains a separate
@@ -63,13 +65,19 @@ Paths below are relative to the repository root.
 
 ## Completion and side-effect safety
 
-`llm._reply_stream()` can break on a complete runnable tool and drain remaining
-provider events for metadata before returning. A drain failure must not execute
-the failed attempt's tool. Server custom streaming has a separate early-break
-path; it does not inherit this safety contract automatically.
+`llm._reply_stream()` can break on a complete runnable tool, or before a tool
+result that the model wrote itself, and drain remaining provider events for
+metadata before returning. The drained text is always dropped, so nothing in it
+can change the reply or its call. If only the connection is lost during the
+drain (`recovery.stream_tail_lost`), the reply is kept without the final token
+usage, instead of paying for the generation again.
+A failure that the provider reports, any other error, and a connection cut by
+Stop or a cancel still discard the attempt, and its tool must not run. Server
+custom streaming has a separate early-break path that doesn't read the rest.
 
 `ToolUse._iter_from_tool` requires a complete JSON boundary before parsing;
-Responses native calls are withheld until reconciliation. Neither syntactic
+Responses native calls are withheld until reconciliation. Except for the lost
+tail above, where a complete call was already seen, neither syntactic
 completeness nor natural iterator exhaustion proves provider completion.
 Chat Completions requires a non-null `finish_reason`, Anthropic requires
 `message_stop`, and Responses requires a terminal completed/done/incomplete

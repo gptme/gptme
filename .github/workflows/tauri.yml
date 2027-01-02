@@ -86,6 +86,8 @@ jobs:
       tauri: ${{ steps.filter.outputs.tauri == 'true' || steps.filter.outputs.workflow == 'true' || steps.filter.outputs.apt == 'true' }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: dorny/paths-filter@v4
       id: filter
       with:
@@ -116,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Rust
@@ -178,6 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -233,6 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -346,6 +351,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -438,6 +444,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -598,6 +605,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -807,6 +815,10 @@ jobs:
         with:
           projectPath: tauri
           releaseId: ${{ steps.release.outputs.id }}
+          # Tauri notarizes the .app but not the .dmg around it (#7698).
+          # Notarize and staple the .dmg before the action uploads it. Runs
+          # the workflow's copy, so a recovery of an older tag gets it too.
+          tauriScript: bash ../.workflow-actions/tauri/scripts/release-macos.sh
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
       - name: Write Windows signing --config override
@@ -937,6 +949,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up JDK 21
@@ -1058,6 +1071,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up JDK 21

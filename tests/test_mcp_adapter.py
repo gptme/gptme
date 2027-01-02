@@ -600,6 +600,53 @@ def test_get_mcp_server_info_not_found():
         assert "not found" in result
 
 
+@pytest.mark.parametrize(
+    ("asked", "exact"), [("com.example/actionopen", True), ("nope", False)]
+)
+def test_info_says_when_the_server_is_not_the_one_asked_for(asked, exact) -> None:
+    """The registry matches any part of a name, so "nope" finds "actionopen"."""
+    from click.testing import CliRunner
+
+    from gptme.cli.util import main
+
+    response = MagicMock()
+    response.json.return_value = {
+        "servers": [
+            {"server": {"name": "com.example/actionopen", "description": "Poker"}}
+        ]
+    }
+    with patch("gptme.mcp.registry.requests.get", return_value=response):
+        shown = CliRunner().invoke(main, ["mcp", "info", asked]).output
+        told_model = get_mcp_server_info(asked)
+
+    for text in (shown, told_model):
+        assert "# com.example/actionopen" in text
+        assert ("Found no server with exactly that name" in text) is not exact
+
+
+def test_server_details_are_those_of_the_latest_version() -> None:
+    """The registry lists every version, the oldest first, unless asked not to."""
+
+    def registry(url, params, timeout):
+        versions = (
+            ["0.1.5"] if params.get("version") == "latest" else ["0.1.2", "0.1.5"]
+        )
+        response = MagicMock()
+        response.json.return_value = {
+            "servers": [
+                {"server": {"name": "com.example/files", "version": version}}
+                for version in versions
+            ]
+        }
+        return response
+
+    with patch("gptme.mcp.registry.requests.get", side_effect=registry):
+        info = MCPRegistry().get_server_details("com.example/files")
+
+    assert info is not None
+    assert (info.version, info.partial_match) == ("0.1.5", False)
+
+
 def test_load_mcp_server_registers_toolspecs(mock_config, mock_mcp_client):
     """load_mcp_server must register ToolSpecs in the available-tools cache.
 
@@ -800,7 +847,7 @@ def test_load_mcp_server_from_registry(query: str) -> None:
                 == f"Successfully loaded server '{canonical}' with 1 tools: ping"
             )
             # one lookup serves both the confirmation and the load
-            search.assert_called_once_with(query, limit=50)
+            search.assert_called_once_with(query, limit=100, latest=True)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
             assert (params.command, params.args) == ("npx", ["tiny@1.2.3"])

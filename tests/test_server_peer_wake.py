@@ -240,6 +240,7 @@ def test_interrupted_session_defers(
         SessionManager.remove_session(session.id)
 
 
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_step_resume_clears_stale_sibling_interrupt_for_peer_wake(
     armed, client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { execFileSync } from 'child_process';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
+import { buildApp } from './build-app';
 
 // The UI mounted at /chat/ (a VITE_BASE_PATH production build) behind an
 // emulated prefix-stripping proxy: everything outside /chat/ on the origin
@@ -17,11 +17,7 @@ test.beforeAll(() => {
   const { config, workerIndex } = test.info();
   const webui = path.dirname(config.configFile!);
   dist = path.join(webui, 'node_modules/.cache', `dist-subpath-${workerIndex}`);
-  execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir'], {
-    cwd: webui,
-    env: { ...process.env, VITE_BASE_PATH: '/chat/' },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
+  buildApp(webui, dist, { VITE_BASE_PATH: '/chat/' });
 });
 
 test.use({ storageState: { cookies: [], origins: [] } });

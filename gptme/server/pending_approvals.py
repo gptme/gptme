@@ -36,6 +36,8 @@ from ..dirs import get_logs_dir, get_state_dir
 from ..logmanager import LogManager
 from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..tools import ToolUse
+from .risk_approval import pending_save_diff
+from .session_cwd import published_cwd
 from .session_models import ConversationSession, SessionManager, ToolExecution
 
 if TYPE_CHECKING:
@@ -121,6 +123,7 @@ def _to_record(tool: ToolExecution) -> dict | None:
         "max_tokens": tool.max_tokens,
         "temperature": tool.temperature,
         "top_p": tool.top_p,
+        "stream": tool.stream,
         "guardrail_warning": tool.guardrail_warning,
         "tooluse": {name: getattr(tool.tooluse, name) for name in _TOOLUSE_FIELDS},
     }
@@ -330,6 +333,7 @@ def _restore_call(
         max_tokens=record["max_tokens"],
         temperature=record["temperature"],
         top_p=record["top_p"],
+        stream=record.get("stream"),
         guardrail_warning=record.get("guardrail_warning"),
         step_seq=step_seq,
         restored=True,
@@ -396,6 +400,14 @@ def restore_pending_approvals(
     restored = _read_record(
         conversation_id, partial(_restore_call, step_seq=session.step_seq)
     )
+    if restored:
+        # Not from the record: the file can have changed since. Paths resolve
+        # where the call would start, see start_cwd.
+        first = restored[0]
+        published = published_cwd(conversation_id, first.branch)
+        workspace, cwd = published or (first.workspace, first.workspace)
+        if cwd is not None:
+            first.save_diff = pending_save_diff(first.tooluse, workspace, cwd)
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
 

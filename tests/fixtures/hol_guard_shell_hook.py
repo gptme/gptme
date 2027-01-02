@@ -40,8 +40,9 @@ HOOK_NAME = "hol_guard.shell_classify"
 #   guardrails                 200
 #   anomaly_watchdog.confirm   150
 #   watch.sleep_poll_guard     150
-#   server_confirm / tui_confirm 100
+#   server_confirm             100
 #   shell.allowlist / watch.allowlist 10  (these auto-confirm)
+#   tui_confirm                5
 #   cli_confirm / auto_confirm 0
 # Returning None for a benign classification still lets those hooks run.
 HOOK_PRIORITY = 250

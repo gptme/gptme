@@ -7,6 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -246,3 +247,70 @@ def test_save_viewed_write_error_keeps_existing_markers(
     assert key in loaded
     assert not is_unviewed(loaded, tmp_path, "main", child)
     assert not list(tmp_path.glob("tui-work-viewed.json.*.tmp"))
+
+
+# --- background shell jobs ---------------------------------------------------
+
+
+@pytest.fixture
+def fake_jobs(tmp_path: Path):
+    """Register stand-in jobs for the conversation named like ``tmp_path``."""
+    from gptme.tools import shell_background
+
+    conv = tmp_path.name
+
+    def add(job_id: int, command: str, *, running: bool = True, branch: str = "main"):
+        job = SimpleNamespace(
+            id=job_id,
+            command=command,
+            branch=branch,
+            is_running=lambda: running,
+            elapsed_time=lambda: 83.0,
+        )
+        with shell_background._job_lock:
+            shell_background._background_jobs.setdefault(conv, {})[job_id] = cast(
+                "shell_background.BackgroundJob", job
+            )
+        return job
+
+    yield add
+    with shell_background._job_lock:
+        shell_background._background_jobs.pop(conv, None)
+
+
+def test_format_work_indicator_counts_jobs() -> None:
+    assert format_work_indicator(jobs=1) == "Work: 1 job · Ctrl+T"
+    assert format_work_indicator(jobs=3) == "Work: 3 jobs · Ctrl+T"
+    assert (
+        format_work_indicator(running=1, jobs=2, armed=1)
+        == "Work: 1 running · 2 jobs · 1 armed · Ctrl+T"
+    )
+
+
+def test_running_background_jobs_only_lists_running_in_this_conversation(
+    tmp_path: Path, fake_jobs
+) -> None:
+    from gptme.tui.work import running_background_jobs
+
+    assert running_background_jobs(tmp_path, "main") == []
+    fake_jobs(1, "sleep 100")
+    fake_jobs(2, "done already", running=False)
+    fake_jobs(3, "other branch", branch="alt")
+    assert [j.id for j in running_background_jobs(tmp_path, "main")] == [1]
+    assert running_background_jobs(None, "main") == []
+    assert running_background_jobs(tmp_path.parent / "other-conv", "main") == []
+
+
+def test_work_sections_list_running_job(tmp_path: Path, fake_jobs) -> None:
+    fake_jobs(7, "npm run   dev\n--port 3000")
+    children, monitors = _build_work_sections(tmp_path, "main", children=[], watches=[])
+    assert children == ""
+    assert "Background jobs:" in monitors
+    assert "Job #7 [running] 1m23s  npm run dev --port 3000" in monitors
+
+
+def test_work_sections_drop_finished_job(tmp_path: Path, fake_jobs) -> None:
+    job = fake_jobs(7, "sleep 100")
+    job.is_running = lambda: False
+    _, monitors = _build_work_sections(tmp_path, "main", children=[], watches=[])
+    assert monitors == ""

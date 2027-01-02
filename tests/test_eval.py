@@ -21,6 +21,7 @@ from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
 from gptme.eval.main import main, resolve_eval_names, results_to_json
 from gptme.eval.run import (
+    LogForwarding,
     ProcessError,
     SyncedDict,
     _write_result_unless_success,
@@ -29,6 +30,7 @@ from gptme.eval.run import (
 )
 from gptme.eval.suites import suites, tests_map
 from gptme.eval.types import CaseResult, EvalResult, ModelConfig, Status
+from gptme.llm.models import get_model
 from gptme.message import Message
 
 # importlib.import_module returns the actual module object from sys.modules,
@@ -38,6 +40,7 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
 
 if TYPE_CHECKING:
     from gptme.eval.types import EvalSpec
+    from gptme.tools import ToolFormat
 
 
 def test_no_duplicate_test_names():
@@ -438,6 +441,11 @@ tests = [
 
     runner = CliRunner()
     saved_path = list(sys.path)
+    # The CLI starts a multiprocessing Manager for worker log forwarding; import
+    # its stdlib modules first so the cleanup below does not evict them (a later
+    # re-import creates duplicate classes that cannot be pickled).
+    import multiprocessing.managers  # noqa: F401
+
     modules_before = frozenset(sys.modules)
     try:
         with (
@@ -495,25 +503,18 @@ def test_eval_cli_user_context_flag_propagation():
         assert captured == [True]
 
 
-def test_eval_cli_restores_root_log_handlers():
-    """multiprocessing_logging wrappers must not outlive the eval run.
+def test_eval_cli_leaves_root_log_handlers_untouched():
+    """Forwarding worker logs must not swap or wrap the parent's root handlers.
 
-    Leaked ``MultiProcessingHandler`` wrappers on the root logger clear
+    The previous ``multiprocessing_logging`` wrappers replaced them and cleared
     ``exc_info`` on every later record, which broke unrelated caplog-based
     tests running in the same pytest worker.
     """
-    import multiprocessing_logging
-
     root = logging.getLogger()
-    seen_during_run: list[bool] = []
+    seen_during_run: list[tuple[list[logging.Handler], LogForwarding | None]] = []
 
     def fake_run_evals(evals, *args, **kwargs):
-        seen_during_run.append(
-            any(
-                isinstance(h, multiprocessing_logging.MultiProcessingHandler)
-                for h in root.handlers
-            )
-        )
+        seen_during_run.append((list(root.handlers), kwargs["log_forwarding"]))
         return {}
 
     handlers_before = list(root.handlers)
@@ -526,10 +527,10 @@ def test_eval_cli_restores_root_log_handlers():
     ):
         result = runner.invoke(main, ["hello", "--model", "anthropic"])
     assert result.exit_code == 0, result.output
-    assert seen_during_run == [True]
-    # handlers_before comparison already guarantees no new wrappers remain;
-    # a standalone MultiProcessingHandler check would false-fail if the ambient
-    # environment already had such a handler before the test.
+    assert len(seen_during_run) == 1
+    handlers_during, log_forwarding = seen_during_run[0]
+    assert handlers_during == handlers_before
+    assert log_forwarding is not None
     assert root.handlers == handlers_before
 
 
@@ -677,7 +678,10 @@ def test_eval(test):
     See pytest_generate_tests() below.
     """
     provider = _detect_model()
-    agent = GPTMe(provider)
+    # The format a user gets by default. GPTMe alone defaults to markdown, which a
+    # tool-format model (gpt-6-luna) answers with "I'll read the file" and no call.
+    tool_format = get_model(provider).default_tool_format or "markdown"
+    agent = GPTMe(provider, tool_format=cast("ToolFormat", tool_format))
     result = execute(test, agent, timeout=30, parallel=False)
     assert result.results
     assert all(case.passed for case in result.results)

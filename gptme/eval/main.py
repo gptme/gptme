@@ -7,6 +7,7 @@ Inspired by a document by Anton Osika and Axel Theorell.
 from __future__ import annotations
 
 import csv
+import difflib
 import importlib.util
 import json
 import keyword
@@ -19,10 +20,11 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_args
+from typing import TYPE_CHECKING, TextIO, cast, get_args
 
 import click
 
+from ..dirs import get_eval_results_dir, get_source_checkout
 from ..util.git_cmd import GIT_CMD
 from .types import (
     TOOL_FORMATS,
@@ -36,6 +38,8 @@ from .types import (
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from logging.handlers import QueueListener
+    from multiprocessing.managers import SyncManager
 
     from ..tools import ToolFormat
 
@@ -88,7 +92,7 @@ if TYPE_CHECKING:
     from ..config import get_config
     from ..llm.models import get_model
     from ..message import len_tokens
-    from .run import run_evals
+    from .run import LogForwarding, run_evals
 else:
 
     def get_config(*args, **kwargs):
@@ -282,9 +286,6 @@ def docker_reexec(argv: list[str]) -> None:
                 pass
 
 
-project_dir = Path(__file__).parent.parent.parent
-
-
 def sort_tests(test_names):
     from .suites import tests_map  # deferred
 
@@ -323,7 +324,12 @@ def resolve_eval_names(eval_names: list[str]) -> list[EvalSpec]:
         elif suite := suites.get(eval_name) or suites.get(eval_name.replace("-", "_")):
             evals.extend(suite)
         else:
-            raise ValueError(f"Test or results '{eval_name}' not found")
+            close = difflib.get_close_matches(eval_name, [*tests_map, *suites], n=1)
+            hint = f" Did you mean '{close[0]}'?" if close else ""
+            raise ValueError(
+                f"Eval, suite or results '{eval_name}' not found.{hint} "
+                "Use --list to see the evals and suites."
+            )
 
     # Deduplicate while preserving order
     seen_names: set[str] = set()
@@ -668,9 +674,7 @@ def main(
     cli_logging = configure_logging()
 
     if leaderboard:
-        results_dir = Path(
-            os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
-        )
+        results_dir = get_eval_results_dir()
 
         if trends:
             from .leaderboard import (
@@ -745,23 +749,18 @@ def main(
     if config.get_env("ANTHROPIC_API_KEY"):
         default_models.extend(
             [
-                "anthropic/claude-sonnet-4-6@tool",
-                "anthropic/claude-sonnet-4-6@markdown",
-                "anthropic/claude-sonnet-4-6@xml",
-                "anthropic/claude-haiku-4-5@tool",
-                "anthropic/claude-haiku-4-5@xml",
-            ]
-        )
-    if config.get_env("OPENROUTER_API_KEY"):
-        default_models.extend(
-            [
-                "openrouter/meta-llama/llama-3.1-70b-instruct@xml",
-                # "openrouter/meta-llama/llama-3.3-70b-instruct",
+                "anthropic/claude-haiku-5-5@tool",
+                "anthropic/claude-haiku-5-5@markdown",
+                "anthropic/claude-haiku-5-5@xml",
             ]
         )
     if config.get_env("GEMINI_API_KEY"):
         # Resolve centrally, but persist the concrete version in eval results.
         default_models.append(get_model("gemini").full)
+    if not default_models and config.get_env("OPENROUTER_API_KEY"):
+        # Preserve OpenRouter-only setups without adding a paid row to runs
+        # that already have direct-provider defaults. The old Llama row is dead.
+        default_models.append("openrouter/openai/gpt-4o-mini@tool")
 
     # Process model specifications into typed ModelConfig objects
     model_configs: list[ModelConfig] = []
@@ -798,22 +797,42 @@ def main(
     # the same paid run. Keep only the first occurrence across the full CLI input.
     model_configs = list(dict.fromkeys(model_configs))
 
-    results_files = []
+    results_files: list[str] = []
+    eval_names: list[str] = []
     for f in eval_names_or_result_files:
         p = Path(f)
-        if p.suffix == ".csv":
-            results_files.append(f)
-        if (p / "eval_results.csv").exists():
+        if (p / "eval_results.csv").is_file():
             results_files.append(str(p / "eval_results.csv"))
-    eval_names = [f for f in eval_names_or_result_files if f not in results_files]
-    if len(results_files) >= 2:
-        aggregate_and_display_results(results_files)
+        elif p.suffix == ".csv":
+            if not p.is_file():
+                problem = "is not a file" if p.exists() else "not found"
+                raise click.UsageError(f"Results file '{f}' {problem}.")
+            results_files.append(f)
+        else:
+            eval_names.append(f)
+    if results_files:
+        try:
+            if len(results_files) >= 2:
+                aggregate_and_display_results(results_files)
+            else:
+                model_results = read_results_from_csv(results_files[0])
+                print_model_results(model_results)
+                print_model_results_table(model_results)
+        except ValueError as e:
+            raise click.ClickException(str(e)) from e
         sys.exit(0)
-    elif results_files:
-        model_results = read_results_from_csv(results_files[0])
-        print_model_results(model_results)
-        print_model_results_table(model_results)
-        sys.exit(0)
+
+    try:
+        evals_to_run = resolve_eval_names(eval_names)
+    except ValueError as e:
+        raise click.UsageError(str(e)) from e
+
+    if not model_configs:
+        raise click.UsageError(
+            "No model to evaluate. Pass one with --model, or set an API key "
+            "(OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY or "
+            "OPENROUTER_API_KEY) to use the default models."
+        )
 
     # Load evals from external module files (e.g. generated by speckit-eval gen)
     external_evals: list[EvalSpec] = []
@@ -829,7 +848,7 @@ def main(
         # which requires the name to be both a valid identifier AND not a reserved
         # keyword (e.g. __import__("class") raises SyntaxError on spawn workers).
         if not mod_name.isidentifier() or keyword.iskeyword(mod_name):
-            raise ValueError(
+            raise click.UsageError(
                 f"Eval module filename '{module_path.name}' produces module name "
                 f"'{mod_name}' which is not a usable Python module name "
                 f"(must be a valid identifier and not a reserved keyword). "
@@ -850,18 +869,18 @@ def main(
             if mod_name in sys.modules and getattr(
                 sys.modules[mod_name], "__file__", None
             ) != str(module_path):
-                raise ValueError(
+                raise click.UsageError(
                     f"Eval module stem collision: '{mod_name}' is already loaded from a "
                     f"different file. Rename your eval module to use a unique filename."
                 )
             mod_spec = importlib.util.spec_from_file_location(mod_name, module_path)
             if mod_spec is None or mod_spec.loader is None:
-                raise ValueError(f"Could not load eval module: {module_path}")
+                raise click.UsageError(f"Could not load eval module: {module_path}")
             mod = importlib.util.module_from_spec(mod_spec)
             sys.modules[mod_name] = mod  # register so pickle can find it
             mod_spec.loader.exec_module(mod)
             if not hasattr(mod, "tests") or not isinstance(mod.tests, list):
-                raise ValueError(
+                raise click.UsageError(
                     f"Eval module '{module_path}' must define a 'tests' list of EvalSpec dicts"
                 )
         except Exception:
@@ -881,21 +900,19 @@ def main(
             existing_names = {e["name"] for e in external_evals}
             for spec in loaded:
                 if spec["name"] in existing_names:
-                    raise ValueError(
+                    raise click.UsageError(
                         f"External eval name '{spec['name']}' from '{module_path}' "
                         f"collides with an eval from another --eval-module file. "
                         f"Rename the eval to use a unique name."
                     )
         external_evals.extend(loaded)
 
-    evals_to_run = resolve_eval_names(eval_names)
-
     # Detect name collisions between external module tests and named/suite evals
     if evals_to_run and external_evals:
         named_set = {e["name"] for e in evals_to_run}
         for ext in external_evals:
             if ext["name"] in named_set:
-                raise ValueError(
+                raise click.UsageError(
                     f"External eval name '{ext['name']}' collides with a named/suite eval. "
                     f"Rename the external eval to use a unique name."
                 )
@@ -924,7 +941,7 @@ def main(
 
     exit_code = 0
     try:
-        with _multiprocessing_logging():
+        with _forward_worker_logs() as log_forwarding:
             model_results = run_evals(
                 evals_to_run,
                 model_configs,
@@ -936,6 +953,7 @@ def main(
                 no_lessons=no_lessons,
                 system_prompt=system_prompt,
                 cli_logging=cli_logging,
+                log_forwarding=log_forwarding,
             )
     except EvalInterrupted as e:
         # Write the evals that finished; they were already paid for (#5902).
@@ -959,58 +977,142 @@ def main(
     # Write results to CSV (and JSON if flag set)
     write_results(model_results, write_json=json_output, json_data=json_data)
 
+    silent = [
+        str(config)
+        for config, results in model_results.items()
+        if results and all(r.never_answered for r in results)
+    ]
+    if silent:
+        print(
+            f"\nWarning: no reply from {', '.join(silent)}. See the errors above. "
+            "These evals don't count for the leaderboard.",
+            file=sys.stderr,
+        )
+        if not exit_code and len(silent) == sum(map(bool, model_results.values())):
+            print("Error: no model replied, so nothing was tested.", file=sys.stderr)
+            exit_code = 1
+
     sys.exit(exit_code)
 
 
 @contextmanager
-def _multiprocessing_logging() -> Generator[None, None, None]:
-    """Route root-logger output through multiprocess-safe handlers while evals run.
+def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
+    """Collect log records from eval worker processes into the root handlers.
 
-    ``multiprocessing_logging.install_mp_handler()`` replaces every root handler
-    with a ``MultiProcessingHandler`` wrapper that, on emit, mutates the record in
-    place (clearing ``exc_info`` after caching ``exc_text``). Left installed, the
-    wrappers outlive the eval run: in a long-lived process (e.g. a pytest worker)
-    they keep wrapping whatever handlers were on the root logger at install time
-    and strip ``exc_info`` from every later record before other handlers see it.
-    Scope the wrappers to the eval run and restore the original handlers after.
+    Workers get a ``QueueHandler`` (see ``LogForwarding``); a ``QueueListener``
+    here replays their records through the handlers currently on the root
+    logger. Nothing is installed on the root logger itself, so there is
+    nothing to undo afterwards (the third-party ``multiprocessing-logging``
+    wrappers it replaces had to be unwound by hand, and are not usable with
+    spawn workers). Yields ``None`` when the root logger has no handlers:
+    there is nowhere to forward to, and workers keep their own policy.
     """
-    import multiprocessing_logging  # deferred: only needed while evals run
+    import logging.handlers
+    import multiprocessing
 
     root = logging.getLogger()
-    before = list(root.handlers)
-    multiprocessing_logging.install_mp_handler(root)
-    wrappers = [
-        h
-        for h in root.handlers
-        if isinstance(h, multiprocessing_logging.MultiProcessingHandler)
-        and h not in before
-    ]
+    if not root.handlers:
+        yield None
+        return
+
+    from .run import LogForwarding  # deferred: pulls in the eval runner
+
+    # A Manager queue is a picklable proxy, so it can be passed through
+    # ProcessPoolExecutor.submit() (a plain multiprocessing.Queue cannot).
+    manager = multiprocessing.Manager()
+    listener = None
     try:
-        yield
+        starting = logging.handlers.QueueListener(
+            manager.Queue(-1), *root.handlers, respect_handler_level=True
+        )
+        starting.start()
+        listener = starting
+        logger_levels = {
+            name: lg.level
+            for name, lg in logging.root.manager.loggerDict.items()
+            if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
+        }
+        yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
     finally:
-        # Restore the original handler list first so no new records are routed
-        # to the wrappers while we drain and halt their receive threads.
-        # Replace in-place so references held by e.g. pytest's LogCaptureFixture
-        # remain valid.
-        root.handlers[:] = before
-        # Now stop each wrapper's receive thread.  MultiProcessingHandler.close()
-        # would also close the wrapped handler which we don't own, so only
-        # signal the receive thread and wait for it to drain.
-        for wrapper in wrappers:
-            wrapper._is_closed = True
-            wrapper._receive_thread.join(5.0)
+        _stop_log_forwarding(listener, manager)
 
 
-def _read_case_results(cases_file: Path) -> Generator[CaseResult, None, None]:
-    if cases_file.exists():
-        with open(cases_file, encoding="utf-8", newline="") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                yield CaseResult(
-                    name=row["Case"],
-                    passed=row["Passed"] == "true",
-                    duration=float(row["Duration"]),
-                )
+def _stop_log_forwarding(listener: QueueListener | None, manager: SyncManager) -> None:
+    """Stop the listener, if it was started, and its manager without raising.
+
+    The finished results are not written yet at this point, so neither a second
+    Ctrl-C nor a dead manager may replace ``EvalInterrupted`` and discard them
+    (gptme/gptme#5902). Ctrl-C is therefore ignored until both have stopped.
+    Catching it around ``Thread.join()`` is not enough: on Python 3.11 and 3.12
+    the interrupted join marks a running thread as finished (bpo-45274).
+    """
+    import signal
+    import threading
+
+    # Only the main thread can set signal handlers, or gets a Ctrl-C.
+    in_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN) if in_main else None
+    try:
+        if listener is not None:
+            # Drains records already queued before the sentinel, then joins.
+            listener.stop()
+    except (EOFError, OSError) as e:
+        logger.warning("Lost the last eval worker logs: %r", e)
+    finally:
+        try:
+            manager.shutdown()
+        finally:
+            if in_main:
+                # None: the handler was not installed from Python.
+                signal.signal(signal.SIGINT, previous or signal.SIG_DFL)
+
+
+_CASE_COLUMNS = frozenset({"Case", "Passed", "Duration"})
+_RESULT_COLUMNS = frozenset(
+    {"Model", "Test", "Passed", "Generation Time", "Run Time", "Eval Time"}
+)
+
+
+class _DamagedCSV(ValueError):
+    """The message names the damaged file, so a reader around it adds nothing."""
+
+
+@contextmanager
+def _csv_rows(
+    csvfile: TextIO, filename: str | Path, columns: frozenset[str]
+) -> Generator[csv.DictReader[str], None, None]:
+    """Yield the rows of a file gptme-eval wrote; errors name the file and line."""
+    reader = csv.DictReader(csvfile)
+    try:
+        if missing := columns.difference(reader.fieldnames or ()):
+            raise _DamagedCSV(
+                f"'{filename}' is not a gptme-eval results file "
+                f"(missing columns: {', '.join(sorted(missing))})."
+            )
+        yield reader
+    except _DamagedCSV:
+        raise
+    except (ValueError, TypeError) as e:  # TypeError: a row that was cut off
+        raise _DamagedCSV(
+            f"Can't read '{filename}', line {reader.line_num}: {e}"
+        ) from e
+
+
+def _read_case_results(cases_file: Path) -> list[CaseResult]:
+    if not cases_file.exists() or not cases_file.stat().st_size:
+        return []
+    with (
+        open(cases_file, encoding="utf-8", errors="replace", newline="") as csvfile,
+        _csv_rows(csvfile, cases_file, _CASE_COLUMNS) as rows,
+    ):
+        return [
+            CaseResult(
+                name=row["Case"],
+                passed=row["Passed"] == "true",
+                duration=float(row["Duration"]),
+            )
+            for row in rows
+        ]
 
 
 def _write_case_results(cases_file: Path, results: list[CaseResult]):
@@ -1038,8 +1140,10 @@ def read_log_file(file_path: Path) -> str:
 def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
     model_results: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     results_dir = Path(filename).parent
-    with open(filename, encoding="utf-8", errors="replace", newline="") as csvfile:
-        reader = csv.DictReader(csvfile)
+    with (
+        open(filename, encoding="utf-8", errors="replace", newline="") as csvfile,
+        _csv_rows(csvfile, filename, _RESULT_COLUMNS) as reader,
+    ):
         for row in reader:
             model_name = row["Model"]
             tool_format = row.get("Tool Format", "")
@@ -1073,7 +1177,7 @@ def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
             if csv_status in get_args(Status):
                 status = cast(Status, csv_status)
             cases_file = test_dir / "cases.csv"
-            cases = list(_read_case_results(cases_file))
+            cases = _read_case_results(cases_file)
             if not cases:
                 # Without checker details, retain the CSV's aggregate outcome.
                 cases = [
@@ -1184,19 +1288,21 @@ def results_to_json(
 
 def _get_commit_hash() -> str:
     """Get current commit hash and dirty status, like: a8b2ef0-dirty."""
-    try:
-        git_result = subprocess.run(
-            [GIT_CMD, "describe", "--always", "--dirty", "--exclude", "'*'"],
-            check=False,
-            text=True,
-            capture_output=True,
-            cwd=project_dir,
-            timeout=10,
-        )
-        if git_result.returncode == 0 and git_result.stdout.strip():
-            return git_result.stdout.strip()
-    except subprocess.TimeoutExpired:
-        pass
+    # Installed in a virtualenv inside another repo, git would describe that repo.
+    if checkout := get_source_checkout():
+        try:
+            git_result = subprocess.run(
+                [GIT_CMD, "describe", "--always", "--dirty", "--exclude", "'*'"],
+                check=False,
+                text=True,
+                capture_output=True,
+                cwd=checkout,
+                timeout=10,
+            )
+            if git_result.returncode == 0 and git_result.stdout.strip():
+                return git_result.stdout.strip()
+        except subprocess.TimeoutExpired:
+            pass
     # not in a git repo or timed out, use package version
     from importlib.metadata import PackageNotFoundError, version
 
@@ -1213,10 +1319,7 @@ def write_results(
 ):
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     commit_hash = _get_commit_hash()
-    eval_results_dir = Path(
-        os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
-    )
-    results_dir = eval_results_dir / timestamp
+    results_dir = get_eval_results_dir() / timestamp
     results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"

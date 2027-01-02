@@ -1,5 +1,6 @@
 """Tests for the gptme memory write tool (cross-runtime memory store)."""
 
+from contextvars import copy_context
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from gptme.tools.memory import (
     save_memory,
     tool,
 )
+from gptme.util.workspace import set_workspace_cwd
 
 
 @pytest.fixture(autouse=True)
@@ -349,6 +351,59 @@ class TestMemoryTypeGuidance:
         for kind in ("user", "feedback", "project", "reference"):
             assert kind in text
 
+    @pytest.mark.parametrize(
+        "guidance",
+        [
+            "same name and scope",
+            "gptme-util memory show",
+            "leave a dropped fact out without a remark",
+            "never patch/edit the note file: memory.md keeps the old line",
+            "memory delete",
+        ],
+    )
+    def test_instructions_say_how_to_take_one_fact_out(self, guidance):
+        """Patching the note alone leaves the fact in MEMORY.md (#7665)."""
+        text = " ".join(tool.instructions.lower().split())
+        assert guidance in text
+
+    @pytest.mark.parametrize("scope", ["project", "cc", "user"])
+    @pytest.mark.parametrize("native", [False, True])
+    def test_saving_again_under_the_same_name_updates_the_index_line(
+        self, tmp_path, monkeypatch, scope, native
+    ):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import MemoryStore
+
+        (tmp_path / "memory").mkdir()
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        store = MemoryStore.from_workspace(tmp_path)
+        root = store.root(scope).path
+
+        def save(content):
+            if native:
+                messages = list(
+                    execute_memory(
+                        None,
+                        None,
+                        {"name": "diet", "content": content, "scope": scope},
+                    )
+                )
+            else:
+                messages = list(execute_memory(content, ["diet", "--scope", scope]))
+            assert "saved" in messages[-1].content.lower()
+
+        save("User is vegetarian and allergic to walnuts\nCooks for three.")
+        assert "walnut" in (root / "MEMORY.md").read_text()
+
+        save("User is vegetarian\nCooks for three.")
+        assert "walnut" not in (root / "MEMORY.md").read_text()
+        assert "walnut" not in (root / "diet.md").read_text()
+        assert "Cooks for three." in (root / "diet.md").read_text()
+        assert (root / "MEMORY.md").read_text().count("diet.md") == 1
+        for other in store.roots:
+            if other.path != root:
+                assert not (other.path / "diet.md").exists()
+
 
 class TestConfirmationText:
     @pytest.mark.parametrize(
@@ -392,3 +447,77 @@ class TestToolSpec:
 
     def test_tool_has_execute(self):
         assert tool.execute is not None
+
+
+def test_a_server_chat_saves_in_its_own_workspace(tmp_path, monkeypatch):
+    """The server's start folder is not the chat's; ``get_workspace`` returns it."""
+    monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    server = tmp_path / "server"
+    chat = tmp_path / "logs" / "a-chat" / "workspace"
+    server.mkdir()
+    chat.mkdir(parents=True)
+    monkeypatch.chdir(server)
+
+    def save() -> list:
+        set_workspace_cwd(str(chat))
+        return list(execute_memory("Dates as 24.12.2026.", ["dates", "--scope", "cc"]))
+
+    messages = copy_context().run(save)
+    assert "saved (scope: cc)" in messages[-1].content
+    assert (get_cc_memory_dir(chat) / "dates.md").exists()
+    assert not get_cc_memory_dir(server).exists()
+
+    # without a chosen folder there is no project to save for, and it says so
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    messages = copy_context().run(save)
+    assert "available: user" in messages[-1].content
+    assert "Save with scope user" in messages[-1].content
+
+    # the advice is left out where that scope is not offered
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path / "notes"))
+    messages = copy_context().run(save)
+    assert "available: explicit" in messages[-1].content
+    assert "Save with scope user" not in messages[-1].content
+
+
+def test_chats_inside_a_repo_do_not_share_its_scope(tmp_path, monkeypatch):
+    """With ``~`` in git, every chat without a folder has it as project root."""
+    from gptme.memory.roots import resolve_roots
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    chat = tmp_path / "logs" / "a-chat" / "workspace"
+    project = tmp_path / "project"
+    for folder in (chat, project):
+        folder.mkdir(parents=True)
+    env = {"HOME": str(tmp_path)}
+    assert [r.scope for r in resolve_roots(chat, env=env)] == ["user"]
+    assert [r.scope for r in resolve_roots(project, env=env)] == ["cc", "user"]
+
+
+def test_a_wrong_scope_names_the_scope_that_has_the_memory(tmp_path, monkeypatch):
+    """Models guess ``explicit``; without the right scope they gave up (#7665)."""
+    monkeypatch.delenv("GPTME_MEMORY_DIRS", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(
+        "gptme.memory.roots.get_config_dir", lambda: tmp_path / "config" / "gptme"
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    save_memory("diet", "Allergic to walnuts.", workspace, scope="user")
+
+    def error(name: str) -> str:
+        return list(execute_memory("Eats all.", [name, "--scope", "explicit"]))[
+            -1
+        ].content
+
+    assert "no memory root for scope 'explicit'" in error("diet")
+    assert "'diet' is saved in scope user" in error("diet")
+    assert "is saved in" not in error("unknown")

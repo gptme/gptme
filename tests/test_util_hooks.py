@@ -214,6 +214,21 @@ def test_uninstall_preserves_other_hooks(runner: CliRunner, workspace: Path) -> 
     assert entries[0]["hooks"][0]["command"] == "other.py"
 
 
+@pytest.mark.parametrize("before", [{}, {"model": "x"}, {"hooks": {"Stop": []}}])
+def test_uninstall_restores_the_settings_from_before_install(
+    runner: CliRunner, workspace: Path, before: dict
+) -> None:
+    """No empty event lists or empty "hooks" object stay behind."""
+    settings_path = workspace / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(json.dumps(before))
+    runner.invoke(main, ["hooks", "install", "--workspace", str(workspace)])
+    assert json.loads(settings_path.read_text()) != before
+    result = runner.invoke(main, ["hooks", "uninstall", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(settings_path.read_text()) == before
+
+
 def test_uninstall_no_settings_is_ok(runner: CliRunner, workspace: Path) -> None:
     result = runner.invoke(main, ["hooks", "uninstall", "--workspace", str(workspace)])
     assert result.exit_code == 0, result.output
@@ -282,7 +297,7 @@ def test_codex_lifecycle_keeps_other_hooks(
     result = runner.invoke(main, ["hooks", "uninstall", "--codex", *where])
     assert result.exit_code == 0, result.output
     cfg = json.loads(hooks_file.read_text())["hooks"]
-    assert cfg == {"UserPromptSubmit": [other], "PreToolUse": []}
+    assert cfg == {"UserPromptSubmit": [other]}
 
 
 @pytest.mark.parametrize("command", ["install", "uninstall"])

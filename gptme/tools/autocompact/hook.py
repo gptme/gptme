@@ -129,10 +129,16 @@ def _owes_model_response(messages: list[Message]) -> bool:
     )
     if last_assistant_idx is None:
         return False
-    return any(
-        msg.role == "system" and not msg.ui_only
-        for msg in messages[last_assistant_idx + 1 :]
-    )
+    from ..complete import is_turn_end_marker  # fmt: skip
+
+    since = messages[last_assistant_idx + 1 :]
+    # An empty reply answered the results: the turn is over, until a new prompt.
+    for msg in reversed(since):
+        if msg.role == "user":
+            break
+        if is_turn_end_marker(msg):
+            return False
+    return any(msg.role == "system" and not msg.ui_only for msg in since)
 
 
 def _effective_message_count(messages: list[Message]) -> int:
@@ -302,7 +308,7 @@ def autocompact_hook(
     budget = (
         get_context_budget(
             model.context,
-            max_output=model.max_output or 8192,
+            max_output=model.max_output,
             model_id=model.full,
             model_context_budget=model.context_budget,
         )
@@ -684,6 +690,27 @@ def autocompact_hook(
             _effective_message_count(manager.log.messages),
         )
         _failed_summarize.pop(conv_key, None)
+        if (
+            budget is not None
+            and should_auto_compact(
+                manager.log.messages, limit=budget, keep_head=_get_keep_head()
+            )
+            == "summarize"
+        ):
+            # What a summary keeps (instructions, summary, recent messages) is
+            # over the budget by itself, so the next one would not help either.
+            # Wait as after a failure instead of summarizing after every answer.
+            _failed_summarize[conv_key] = _effective_message_count(manager.log.messages)
+            _prune_attempts(current_time)
+            yield Message(
+                "system",
+                "The conversation is still over its context budget "
+                f"({budget:,} tokens) after a summary. Its instructions and recent "
+                "messages alone take that much, so it won't be summarized again "
+                f"for the next {_FAILURE_RETRY_GROWTH_MESSAGES} messages. "
+                "A model with a larger context window avoids this.",
+                ui_only=True,
+            )
 
         try:
             compacted_tokens = len_tokens(manager.log.messages, m.model) if m else 0

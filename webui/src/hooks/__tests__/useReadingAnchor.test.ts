@@ -77,7 +77,7 @@ function setup(options: { height?: number; streaming?: boolean } = {}) {
   const { result } = renderHook(() =>
     useReadingAnchor({ current: virtualizer }, 'c', () => options.streaming ?? true)
   );
-  result.current(list);
+  result.current.listRef(list);
 
   const scrollTo = (top: number) => {
     layout.scrollTop = top;
@@ -90,7 +90,7 @@ function setup(options: { height?: number; streaming?: boolean } = {}) {
     resizeCallback();
   };
 
-  return { layout, container, row, virtualizer, scrollTo, resize, ref: result.current };
+  return { layout, container, row, virtualizer, scrollTo, resize, place: result.current };
 }
 
 let resizeCallback: () => void;
@@ -277,6 +277,18 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(0);
   });
 
+  it('lets a loaded chat scroll to its end when a scrollbar appears', () => {
+    const { layout, scrollTo, resize, virtualizer } = setup({ height: 100, streaming: false });
+
+    layout.forcedHeight = 900;
+    resize(785, 0);
+    expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
+    scrollTo(800);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(800);
+  });
+
   it('keeps following a first streaming reply when a scrollbar appears', () => {
     // The same growth while a reply streams is a reader following it down.
     const { layout, resize } = setup({ height: 100, streaming: true });
@@ -333,7 +345,7 @@ describe('useReadingAnchor', () => {
     const { result } = renderHook(() =>
       useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
     );
-    result.current(container.firstElementChild as HTMLElement);
+    result.current.listRef(container.firstElementChild as HTMLElement);
     scrollTo(300);
     resize(600, 70);
     expect(container.style.overflowAnchor).toBe('none');
@@ -355,7 +367,7 @@ describe('useReadingAnchor', () => {
     const { result } = renderHook(() =>
       useReadingAnchor({ current: {} as Virtualizer<Element, Element> }, 'c', () => false)
     );
-    result.current(container.firstElementChild as HTMLElement);
+    result.current.listRef(container.firstElementChild as HTMLElement);
     scrollTo(300);
     resize(600, 70);
 
@@ -419,10 +431,47 @@ describe('useReadingAnchor', () => {
     expect(virtualizer.shouldAdjustScrollPositionOnItemSizeChange).toBeUndefined();
   });
 
+  describe('when the log is replaced', () => {
+    const replaced = (scrolledUp: boolean) => {
+      const view = setup();
+      view.row.dataset.messageIndex = '7';
+      view.scrollTo(300);
+      view.place.beforeReplace(scrolledUp);
+      return view;
+    };
+
+    it('puts the message in view back where it was', () => {
+      const { layout, place } = replaced(true);
+      layout.shift = 70; // older messages above
+      place.afterReplace(() => 0);
+      runFrames();
+      expect(layout.scrollTop).toBe(370);
+    });
+
+    it('leaves a reader at the end alone, whatever was remembered before', () => {
+      // The first replacement was never rendered, e.g. the chat was switched.
+      const { layout, place } = replaced(true);
+      place.beforeReplace(false);
+      layout.shift = 70;
+      place.afterReplace(() => 0);
+      expect(frames.size).toBe(0);
+      expect(layout.scrollTop).toBe(300);
+    });
+
+    it('forgets the place when the app moves the view itself', () => {
+      const { layout, place } = replaced(true);
+      place.release();
+      layout.shift = 70;
+      place.afterReplace(() => 0);
+      expect(frames.size).toBe(0);
+      expect(layout.scrollTop).toBe(300);
+    });
+  });
+
   it('stops listening once the list is detached', () => {
-    const { layout, scrollTo, ref } = setup();
+    const { layout, scrollTo, place } = setup();
     scrollTo(300);
-    ref(null);
+    place.listRef(null);
 
     // A live listener would see the new width on this scroll and start holding.
     layout.width = 600;

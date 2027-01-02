@@ -257,9 +257,10 @@ def test_external_read_rejects_unsupported_options(adapter, kwargs):
 def test_external_read_cli_reports_unsupported_option(adapter):
     from gptme.cli.cmd_chats import chats
 
-    result = CliRunner().invoke(chats, ["read", "fakeh:s1", "--start", "2"])
+    result = CliRunner().invoke(chats, ["read", "fakeh:s1", "--start", "2", "--system"])
     assert result.exit_code == 2
-    assert "start_message not supported" in result.output
+    assert "--start, --system not supported" in result.output
+    assert "use --limit, --full and --max-chars" in " ".join(result.output.split())
 
 
 def test_catalog_liveness_without_agent_scan(adapter):

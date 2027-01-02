@@ -647,25 +647,22 @@ def auto_compact_log(
             and msg_tokens > 1000  # Only compress long messages
         ):
             compressed_content = compress_content(msg.content, target_ratio=0.7)
+            if master_logfile is not None and (byte_range := master_ranges.get(idx)):
+                # Get first line as preview
+                preview = msg.content.split("\n")[0] if msg.content else None
+                master_ref = create_master_context_reference(
+                    logfile=master_logfile,
+                    byte_range=byte_range,
+                    original_tokens=msg_tokens,
+                    preview=preview,
+                )
+                compressed_content += f"\n\n{master_ref}"
+
+            # Count the reference too: a message that is mostly code can save
+            # less than the reference costs, and is then better left whole.
             compressed_tokens = len_tokens(compressed_content, model.model)
 
             if compressed_tokens < msg_tokens:
-                if master_logfile is not None and (
-                    byte_range := master_ranges.get(idx)
-                ):
-                    # Get first line as preview
-                    preview = msg.content.split("\n")[0] if msg.content else None
-                    master_ref = create_master_context_reference(
-                        logfile=master_logfile,
-                        byte_range=byte_range,
-                        original_tokens=msg_tokens,
-                        preview=preview,
-                    )
-                    compressed_content += f"\n\n{master_ref}"
-                    logger.debug(
-                        f"Added master context reference for compressed idx {idx}"
-                    )
-
                 compacted_log[idx] = msg.replace(content=compressed_content)
                 compression_saved = msg_tokens - compressed_tokens
                 compression_tokens_saved += compression_saved

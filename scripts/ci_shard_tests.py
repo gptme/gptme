@@ -120,12 +120,44 @@ def discover_test_files(
     return sorted(found)
 
 
-def _node_references_slow(node: ast.AST) -> bool:
-    """Return True if an AST expression references a ``slow`` pytest mark."""
+def _node_references_mark(node: ast.AST, mark_name: str) -> bool:
+    """Return True if an AST expression references a ``<mark_name>`` pytest mark."""
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Attribute) and sub.attr == "slow":
+        if isinstance(sub, ast.Attribute) and sub.attr == mark_name:
             return True
     return False
+
+
+def _node_references_slow(node: ast.AST) -> bool:
+    """Return True if an AST expression references a ``slow`` pytest mark."""
+    return _node_references_mark(node, "slow")
+
+
+def discover_perf_test_files(
+    roots: Sequence[Path | str] = DEFAULT_ROOTS,
+    *,
+    base_dir: Path | None = None,
+) -> list[str]:
+    """Return sorted test files under *roots* that reference a ``perf`` pytest mark."""
+    cwd = (base_dir or Path.cwd()).resolve()
+    matched: list[str] = []
+    for rel_path in discover_test_files(roots, base_dir=cwd):
+        full_path = cwd / rel_path
+        try:
+            raw = full_path.read_bytes()
+        except OSError:
+            continue
+        if b"perf" not in raw:
+            continue
+        try:
+            tree = ast.parse(raw.decode("utf-8", errors="ignore"), filename=rel_path)
+        except SyntaxError:
+            # Fail open so pytest reports syntax errors instead of silently skipping.
+            matched.append(rel_path)
+            continue
+        if _node_references_mark(tree, "perf"):
+            matched.append(rel_path)
+    return matched
 
 
 def _has_slow_decorator(decorators: Sequence[ast.expr]) -> bool:
@@ -306,8 +338,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--total",
         type=int,
-        required=True,
-        help="Total number of shards.",
+        help="Total number of shards (required unless --perf-files).",
+    )
+    parser.add_argument(
+        "--perf-files",
+        action="store_true",
+        help="Output only test files referencing a @pytest.mark.perf mark.",
     )
     parser.add_argument(
         "--slow",
@@ -346,7 +382,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.total < 1:
+    if args.perf_files:
+        perf_files = discover_perf_test_files(args.roots)
+        sep = "\n" if args.format == "lines" else " "
+        if perf_files:
+            sys.stdout.write(sep.join(perf_files) + "\n")
+        return 0
+
+    if args.total is None or args.total < 1:
         parser.error("--total must be >= 1")
     if not args.summary:
         if args.shard is None:

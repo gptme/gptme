@@ -270,6 +270,29 @@ it('keeps ownership through tool completion until the server continuation finish
   expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
 });
 
+it('tells the panel to empty the half reply when the server asks the provider again', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  onConnect.listeners[0]({
+    name: 'gptme-stream',
+    onDisconnect: hook(),
+    onMessage: fromPanel,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+  });
+
+  await attachAndEmit(fromPanel, posted, {
+    type: 'connected',
+    session_id: 's1',
+    generating: true,
+  });
+  emit({ type: 'generation_progress', token: 'Day 1:' });
+  emit({ type: 'generation_retry', attempt: 2, max_attempts: 11, delay: 1, reason: 'x' });
+  emit({ type: 'generation_progress', token: 'Day 1: Alfama' });
+  await tick();
+  const types = posted.map((m) => m.type);
+  expect(types.slice(-3)).toEqual(['TOKEN', 'GENERATING', 'TOKEN']);
+});
+
 it('forwards tool state, running calls and their completion', async () => {
   const fromPanel = hook();
   const posted: Record<string, unknown>[] = [];

@@ -39,9 +39,9 @@ BUILTIN_TOOL_CONFIRM_PRIORITIES = {
     "anomaly_watchdog.confirm": 150,
     "watch.sleep_poll_guard": 150,
     "server_confirm": 100,
-    "tui_confirm": 100,
     "shell.allowlist": 10,
     "watch.allowlist": 10,
+    "tui_confirm": 5,
     "cli_confirm": 0,
     "auto_confirm": 0,
 }

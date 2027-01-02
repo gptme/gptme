@@ -14,6 +14,12 @@ if typing.TYPE_CHECKING:
 
 # Global cache mapping hashes to token counts
 _token_cache: dict[tuple[str, str], int] = {}
+_token_cache_lock = threading.Lock()
+
+# A conversation is counted from its first message to its last. With more messages
+# than entries here, each lookup finds that its entry was just dropped, and every
+# count starts from nothing. An entry takes about 300 bytes.
+_TOKEN_CACHE_MAX = 20_000
 
 # Cache for successfully loaded tokenizers (keyed by model name).
 # Unlike @lru_cache, failed loads (timeout / offline) are NOT stored here,
@@ -34,6 +40,8 @@ _retry_after: dict[str, float] = {}
 _RETRY_SECONDS = 600.0
 
 _warned_models: set[str] = set()
+
+_ENCODE_PIECE_CHARS = 100_000
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +299,26 @@ def has_known_tokenizer(model: str) -> bool:
 
 def _hash_content(content: str) -> str:
     """Create a hash of the content"""
-    return hashlib.sha256(content.encode()).hexdigest()
+    return hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def encode_text(tokenizer: "tiktoken.Encoding", text: str) -> list[int]:
+    """Tokenize ``text``, with special tokens like ``<|endoftext|>`` as plain text.
+
+    tiktoken's regex gives up with a ValueError on about a million blanks in a row,
+    which a command or a file can contain. Such text is tokenized in pieces: where
+    two pieces meet, the tokens can differ slightly from those of the whole.
+    """
+    try:
+        return tokenizer.encode(text, disallowed_special=[])
+    except ValueError:
+        return [
+            token
+            for start in range(0, len(text), _ENCODE_PIECE_CHARS)
+            for token in tokenizer.encode(
+                text[start : start + _ENCODE_PIECE_CHARS], disallowed_special=[]
+            )
+        ]
 
 
 def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
@@ -312,21 +339,24 @@ def len_tokens(content: "str | Message | list[Message]", model: str) -> int:
     # Check cache using hash
     content_hash = _hash_content(content)
     cache_key = (content_hash, model)
-    if cache_key in _token_cache:
-        return _token_cache[cache_key]
+    with _token_cache_lock:
+        cached = _token_cache.get(cache_key)
+    if cached is not None:
+        return cached
 
     # Calculate and cache
     tokenizer = get_tokenizer(model)
     if tokenizer is not None:
-        count = len(tokenizer.encode(content, disallowed_special=[]))
+        count = len(encode_text(tokenizer, content))
         # Only cache real token counts — approximations are not cached so that
         # accurate counts are used if the tokenizer later becomes available
         # (e.g. after network recovery in an offline environment).
-        _token_cache[cache_key] = count
-        # Limit cache size by removing oldest entries if needed
-        if len(_token_cache) > 1000:
-            # Remove first item (oldest in insertion order)
-            _token_cache.pop(next(iter(_token_cache)))
+        with _token_cache_lock:
+            _token_cache[cache_key] = count
+            # Limit cache size by removing oldest entries if needed
+            while len(_token_cache) > _TOKEN_CACHE_MAX and _token_cache:
+                # Remove first item (oldest in insertion order)
+                _token_cache.pop(next(iter(_token_cache)), None)
     else:
         # Approximate: ~4 characters per token for English text
         count = len(content) // 4

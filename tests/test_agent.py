@@ -31,6 +31,10 @@ from gptme.agent.workspace import (
 )
 from gptme.hooks.workspace_agents import AgentInfo
 
+# Agent creation commits for real (the fork script, _reset_git_history); the
+# developer's signing settings must not decide whether those commits work.
+pytestmark = pytest.mark.usefixtures("git_signing_off")
+
 
 def _make_scanned_agent(
     pid: int = 1234,
@@ -540,6 +544,18 @@ class TestSystemdManager:
         assert not manager._timer_path("test").exists()
 
 
+class TestSystemdUnknownAgent:
+    def test_status_is_none(self, tmp_path, monkeypatch):
+        """systemctl show succeeds for a unit that doesn't exist."""
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        manager = SystemdManager()
+        answer = subprocess.CompletedProcess(
+            [], 0, stdout="LoadState=not-found\nActiveState=inactive\nMainPID=0\n"
+        )
+        monkeypatch.setattr(manager, "_run_systemctl", lambda *args: answer)
+        assert manager.status("nosuch") is None
+
+
 class TestLaunchdManager:
     """Tests for LaunchdManager."""
 
@@ -909,12 +925,17 @@ class TestCLI:
     @pytest.mark.timeout(
         240
     )  # clones from GitHub + submodules; 120s was too tight in CI
+    @pytest.mark.skipif(
+        os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "merge_group"),
+        reason="needs github.com; required checks must not (runs nightly)",
+    )
     def test_create_template_mode_e2e(self, runner, tmp_path, monkeypatch):
         """Test full `gptme-agent create` using the real gptme-agent-template repo.
 
         This exercises the actual critical path: clone real template, run real
         fork.sh, verify real workspace structure and name substitution.
         Marked slow because it clones from GitHub.
+        ``test_create_workspace_leaves_no_clone_behind`` covers a local template.
         """
         # Set git identity for CI environments where it's not configured
         monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
@@ -1073,6 +1094,68 @@ class TestCLI:
             result = runner.invoke(main, ["uninstall", "test-agent", "--yes"])
             assert result.exit_code == 1
             assert "Failed to uninstall" in result.output
+
+    def test_uninstall_unknown_agent_says_so(self, runner):
+        """A mistyped name must not look like the agent is gone."""
+        with patch("gptme.agent.cli.get_service_manager") as mock_get:
+            mock_manager = mock_get.return_value
+            mock_manager.status.return_value = None
+            mock_manager.list_agents.return_value = ["bob"]
+
+            result = runner.invoke(main, ["uninstall", "bbo", "--yes"])
+        assert result.exit_code == 1
+        assert "No agent 'bbo' is installed" in result.output
+        mock_manager.uninstall.assert_not_called()
+
+    @staticmethod
+    def _workspace(path: Path) -> Path:
+        script = path / "scripts/runs/autonomous/autonomous-run.sh"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        return path
+
+    def test_install_keeps_another_workspace_s_agent(self, runner, tmp_path):
+        """Two folders called "agent": the second must not replace the first."""
+        first = self._workspace(tmp_path / "one" / "agent")
+        second = self._workspace(tmp_path / "two" / "agent")
+        with patch("gptme.agent.cli.get_service_manager") as mock_get:
+            mock_manager = mock_get.return_value
+            mock_manager.launcher.return_value = (first, first / "run.sh")
+
+            result = runner.invoke(main, ["install", "-w", str(second)])
+            assert result.exit_code == 1
+            assert "already installed for another workspace" in result.output
+            assert str(first) in result.output
+            mock_manager.install.assert_not_called()
+
+            # The same workspace again (a new schedule), or one that was moved
+            assert runner.invoke(main, ["install", "-w", str(first)]).exit_code == 0
+            first.rename(tmp_path / "moved")
+            assert runner.invoke(main, ["install", "-w", str(second)]).exit_code == 0
+
+    @pytest.mark.parametrize(
+        ("manager", "name", "ok"),
+        [
+            ("systemd", "a/b", False),
+            ("systemd", "My Helper", False),
+            ("systemd", "my.helper_2-x", True),
+            ("launchd", "a/b", False),
+            ("launchd", "My Helper", True),
+        ],
+    )
+    def test_install_refuses_a_name_no_service_can_have(
+        self, runner, tmp_path, manager, name, ok
+    ):
+        workspace = self._workspace(tmp_path / "ws")
+        with (
+            patch("gptme.agent.cli.get_service_manager") as mock_get,
+            patch("gptme.agent.cli.detect_service_manager", return_value=manager),
+        ):
+            mock_get.return_value.launcher.return_value = None
+            result = runner.invoke(main, ["install", "-w", str(workspace), "-n", name])
+        assert (result.exit_code == 0) is ok
+        assert mock_get.return_value.install.called is ok
+        assert ("--name" in result.output) is not ok
 
     def test_install_detects_existing_workspace(self, runner, tmp_path):
         """Test install command validates workspace has run script."""

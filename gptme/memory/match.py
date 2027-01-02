@@ -40,8 +40,8 @@ class MemoryMatch:
 def _keyworded_entries(store: MemoryStore) -> dict[Path, MemoryEntry]:
     return {
         entry.path: entry
-        for entry in store.entries(status="living")
-        if entry.keywords and entry.path is not None
+        for entry in store.keyworded_entries()
+        if entry.path is not None
     }
 
 
@@ -140,7 +140,7 @@ def _lesson_search_dirs(
 
 
 def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:
-    from ..lessons.index import LessonIndex
+    from ..lessons.index import LessonIndex, _save_disk_cache
     from ..lessons.parser import LessonMetadata
 
     index = LessonIndex(lesson_dirs=dirs)
@@ -149,7 +149,7 @@ def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:
         manifest_keywords: list[str] = []
         if lesson.is_stub:
             manifest_keywords = list(lesson.metadata.keywords)
-            lesson = index.materialize_lesson(lesson)
+            lesson = index.materialize_lesson(lesson, persist=False)
         meta = lesson.metadata
         # Re-check status: a stub's manifest entry defaults to active, so the
         # index admits it before SKILL.md (which may be archived) is read.
@@ -168,6 +168,7 @@ def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:
                 ),
             )
         )
+    _save_disk_cache()  # once for all stubs: each save rewrites the whole cache
     return candidates
 
 

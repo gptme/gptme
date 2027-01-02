@@ -40,6 +40,20 @@ export function parsePathToken(text: string, inlineCode: boolean): string | null
   return path;
 }
 
+/**
+ * The file path a markdown link such as `[Download the table](out/table.csv)` points
+ * to, or null for web addresses and anchors. Its text says nothing about the path.
+ */
+export function parseLinkHref(href: string): string | null {
+  const path = href.replace(/#.*$/, '').replace(LINE_SUFFIX, '');
+  if (!path || path.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(path)) return null;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path; // A bare `%` in a file name.
+  }
+}
+
 /** Locate `path` in the workspace, known by any of `roots`; null when it is outside. */
 export function toWorkspacePath(path: string, roots: string[]): WorkspacePath | null {
   let relative = path;
@@ -63,9 +77,10 @@ export function toWorkspacePath(path: string, roots: string[]): WorkspacePath | 
 
 type Candidate =
   | { kind: 'code'; node: HTMLElement; path: string }
+  | { kind: 'link'; node: HTMLAnchorElement; path: string }
   | { kind: 'text'; run: Text[]; start: number; end: number; path: string };
 
-// Fenced blocks, existing links, and everything React renders into the message.
+// Fenced blocks, links to anything but a file, and everything React renders into the message.
 const SKIP =
   `pre, a, button, summary, .inline-codeblock, .tabbed-code-block-placeholder, ` +
   `[data-tool-preview], .${WORKSPACE_PATH_LINK_CLASS}`;
@@ -94,6 +109,9 @@ function collect(el: Element, found: Candidate[]): void {
         const end = start + token.length;
         found.push({ kind: 'text', run, start, end, path });
       }
+    } else if (child instanceof HTMLAnchorElement) {
+      const path = parseLinkHref(child.getAttribute('href') ?? '');
+      if (path) found.push({ kind: 'link', node: child, path });
     } else if (child instanceof HTMLElement && !child.matches(SKIP) && !isToolBlock(child)) {
       if (child.tagName === 'CODE') {
         const path = parsePathToken(child.textContent ?? '', true);
@@ -130,9 +148,9 @@ export interface WorkspacePathLinkOptions {
 }
 
 /**
- * Turn the file paths in a finished message into links, in inline code and plain
- * text but not in fenced blocks. Only files that exist in the workspace are linked;
- * anything else, including a failed lookup, stays as it is.
+ * Turn the file paths in a finished message into links, in inline code, plain text
+ * and markdown links but not in fenced blocks. Only files that exist in the workspace
+ * are linked; anything else, including a failed lookup, stays as it is.
  */
 export async function linkWorkspacePaths(
   root: HTMLElement,
@@ -164,12 +182,16 @@ export async function linkWorkspacePaths(
 
   // Last to first, so splitting a text node keeps the earlier offsets valid.
   for (const { candidate, target } of located.reverse()) {
-    const node = candidate.kind === 'code' ? candidate.node : candidate.run[0];
+    const node = candidate.kind === 'text' ? candidate.run[0] : candidate.node;
     if (!files.get(target.dir)?.has(target.name) || !root.contains(node)) continue;
     const link = createLink(target, onOpen);
     if (candidate.kind === 'code') {
       candidate.node.replaceWith(link);
       link.append(candidate.node);
+    } else if (candidate.kind === 'link') {
+      // The browser would resolve the path against the page and open an empty chat.
+      link.append(...candidate.node.childNodes);
+      candidate.node.replaceWith(link);
     } else {
       // Candidates of one run share the array, so it is joined only once.
       for (const rest of candidate.run.splice(1)) {

@@ -55,6 +55,7 @@ from ..util.gh import (
 )
 from ..util.workspace import get_workspace_cwd
 from . import Parameter, ToolSpec, ToolUse
+from .base import get_current_tool_use
 
 logger = logging.getLogger(__name__)
 
@@ -607,8 +608,8 @@ def _handle_pr_merge(
         cmd.append("--delete-branch")
     if match_head:
         cmd += ["--match-head-commit", match_head]
-    if not _confirm_gh(cmd):
-        yield Message("system", "Cancelled.")
+    if refused := _refused_gh(cmd):
+        yield refused
         return
 
     result = merge_github_pr(
@@ -1035,10 +1036,13 @@ def _is_api_read(args: list[str]) -> bool:
     return True
 
 
-def _confirm_gh(cmd: list[str]) -> bool:
-    from ..hooks import confirm
+def _refused_gh(cmd: list[str]) -> Message | None:
+    """Ask before running ``cmd``; return the result to report if refused."""
+    from ..hooks import ConfirmAction, get_confirmation
+    from ..hooks.confirm import declined_message
 
-    return confirm(f"Run `{shlex.join(cmd)}`?")
+    answer = get_confirmation(preview=f"Run `{shlex.join(cmd)}`?")
+    return None if answer.action == ConfirmAction.CONFIRM else declined_message(answer)
 
 
 def _passthrough_gh(
@@ -1066,8 +1070,8 @@ def _passthrough_gh(
         )
         return
 
-    if not _is_read_only(cmd[1:]) and not _confirm_gh(cmd):
-        yield Message("system", "Cancelled.")
+    if not _is_read_only(cmd[1:]) and (refused := _refused_gh(cmd)):
+        yield refused
         return
 
     _group_list_search(cmd)
@@ -1314,6 +1318,18 @@ def _apply_repo_flag(args: list[str]) -> tuple[list[str], str | None]:
     return [*args[:2], *positional], None
 
 
+def _typed_arguments() -> bool:
+    """Whether the running call has its arguments as the model typed them.
+
+    A fence line arrives cut at every space, with its quotes, and an XML ``args``
+    attribute as one string. Arguments from anywhere else are already split.
+    """
+    use = get_current_tool_use()
+    if use is None or use.kwargs:
+        return False
+    return use._format == "xml" or (use._format == "markdown" and use.start is not None)
+
+
 def execute_gh(
     code: str | None,
     args: list[str] | None,
@@ -1331,6 +1347,12 @@ def execute_gh(
     if not args and kwargs and kwargs.get("command"):
         try:
             args = shlex.split(kwargs["command"])
+        except ValueError as e:
+            yield Message("system", f"Error parsing command: {e}")
+            return
+    elif args and _typed_arguments():
+        try:
+            args = shlex.split(" ".join(args))
         except ValueError as e:
             yield Message("system", f"Error parsing command: {e}")
             return

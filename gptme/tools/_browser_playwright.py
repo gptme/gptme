@@ -3,8 +3,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -19,11 +17,13 @@ from playwright.sync_api import (
     BrowserContext,
     ElementHandle,
     Page,
+    Response,
 )
 from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from ..util.install import get_extras_install_command
 from ..util.workspace import current_workspace
 from ._browser_format import format_snapshot as _format_snapshot
 from ._browser_thread import (
@@ -33,7 +33,7 @@ from ._browser_thread import (
     set_storage_state_override,
 )
 from ._computer_gate import sensitive_action_gate
-from ._url_safety import _validate_entry_url, _validate_page_url
+from ._url_safety import PdfResponse, _validate_entry_url, _validate_page_url
 
 _browser: BrowserThread | None = None
 # Console logs from each conversation's most recent page load, keyed by
@@ -272,10 +272,41 @@ def _execute_with_retry(
     raise last_error
 
 
+# Navigation and PDF fetching share a budget below the browser thread's 20s
+# TIMEOUT, leaving time to close the page and return the outside-browser fallback.
+_PDF_LOAD_BUDGET = 15
+_PDF_WAIT = 8
+
+
+def _pdf_bytes(page: Page, url: str, deadline: float) -> bytes | None:
+    """Fetch a PDF with the page's cookies and user agent; None if that fails.
+
+    The page load itself can't be used: depending on the browser it ends in a
+    download or in a PDF viewer, and the viewer doesn't hand out the file.
+    """
+    remaining = min(_PDF_WAIT, deadline - _monotonic())
+    if remaining <= 0:
+        return None
+    try:
+        # No redirects: only this address was checked against the allowlist.
+        answer = page.context.request.get(
+            url, max_redirects=0, timeout=remaining * 1000
+        )
+        return answer.body() if answer.ok else None
+    except Exception as e:
+        logger.debug("Could not fetch the PDF from the browser: %s", e)
+        return None
+
+
 def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
-    """Load a page and return its content plus whether it is Markdown."""
+    """Load a page and return its content plus whether it is Markdown.
+
+    Raises ``PdfResponse`` when the server answered with a PDF: the browser
+    shows no text for one, so the caller has to read it as a PDF.
+    """
     global _last_logs
 
+    pdf_deadline = _monotonic() + _PDF_LOAD_BUDGET
     managed = _create_page(
         browser,
         **get_context_options(),
@@ -310,6 +341,16 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     page.on("console", on_console)
     page.on("pageerror", on_page_error)
 
+    # page.goto() raises for a download, so note the answer as it comes in.
+    documents: list[Response] = []
+
+    def on_response(response):
+        request = response.request
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            documents.append(response)
+
+    page.on("response", on_response)
+
     # Navigate to the page
     nav_response = None
     try:
@@ -326,6 +367,13 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
     content_type = nav_response.headers.get("content-type", "") if nav_response else ""
     is_markdown = content_type.partition(";")[0].strip().lower() == "text/markdown"
 
+    document = nav_response or (documents[-1] if documents else None)
+    pdf_url = None
+    if document is not None and document.ok:
+        document_type = document.headers.get("content-type", "")
+        if document_type.partition(";")[0].strip().lower() == "application/pdf":
+            pdf_url = document.url
+
     try:
         # A server redirect, meta-refresh, or JS navigation can land on a host
         # outside the allowlist; re-check the live document URL (page.url, not
@@ -337,7 +385,8 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         # below still closes the managed page.
         owner = _conversation_key()
         try:
-            _validate_page_url(page.url)
+            # A PDF can end in a download, which leaves page.url at about:blank.
+            _validate_page_url(pdf_url or page.url)
         except ValueError:
             # Keep nothing from a blocked landing page: its console output and
             # page errors can both carry internal host names or token-bearing
@@ -353,6 +402,9 @@ def _load_page(browser: Browser, url: str) -> tuple[str, bool]:
         _last_logs[owner] = {"logs": logs, "errors": page_errors, "url": url}
         while len(_last_logs) > _MAX_LOG_ENTRIES:
             _last_logs.pop(next(iter(_last_logs)))
+
+        if pdf_url:
+            raise PdfResponse(url, _pdf_bytes(page, pdf_url, pdf_deadline))
 
         # Server returned markdown directly — preserve source whitespace and skip HTML extraction
         if is_markdown:
@@ -417,36 +469,44 @@ def _extract_main_content(page: Page) -> str:
         "[data-hide-on-error]",
     ]
 
-    # Find the first matching content selector
+    # Only a unique outermost container can stand for the page. Nested matches
+    # belong to it; sibling articles or content classes must not be discarded.
     main_content = None
     found_content_selector = False
-    for selector in content_selectors:
-        try:
-            elem = page.query_selector(selector)
-            if elem and elem.inner_text().strip():
+    # For SPAs, retry once if no non-empty content candidates have appeared.
+    for attempt in range(2):
+        if attempt:
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                pass
+        required_content: list[ElementHandle] = []
+        for selector in content_selectors:
+            try:
+                matches = page.query_selector_all(
+                    f"{selector}:not({selector} {selector})"
+                )
+                matches = [match for match in matches if match.inner_text().strip()]
+                if len(matches) != 1:
+                    required_content.extend(matches)
+                    continue
+                elem = matches[0]
+                # A later wrapper must contain every earlier unselected match,
+                # rather than narrowing the page to just one sibling.
+                if required_content and not elem.evaluate(
+                    "(el, others) => others.every(other => el.contains(other))",
+                    required_content,
+                ):
+                    required_content.append(elem)
+                    continue
                 main_content = elem
                 found_content_selector = True
                 logger.debug(f"Found main content with selector: {selector}")
                 break
-        except Exception:
-            continue
-
-    # For SPAs: if nothing found yet, wait briefly and retry
-    if not found_content_selector:
-        try:
-            page.wait_for_timeout(1000)
-        except Exception:
-            pass
-        for selector in content_selectors:
-            try:
-                elem = page.query_selector(selector)
-                if elem and elem.inner_text().strip():
-                    main_content = elem
-                    found_content_selector = True
-                    logger.debug(f"Found content after wait with selector: {selector}")
-                    break
             except Exception:
                 continue
+        if found_content_selector or required_content:
+            break
 
     if main_content is None:
         # Fall back to body
@@ -460,12 +520,20 @@ def _extract_main_content(page: Page) -> str:
     if found_content_selector:
         return main_content.inner_html()
 
-    # Fell back to body: strip noise elements first
+    # Fell back to body: strip noise outside the candidate content containers.
+    # Keep their descendants, as with a unique match, and their ancestors.
     for selector in noise_selectors:
         try:
             page.evaluate(
-                "(selector) => document.querySelectorAll(selector).forEach((el) => el.remove())",
-                selector,
+                """([selector, candidates]) => {
+                    document.querySelectorAll(selector).forEach((el) => {
+                        if (!candidates.some(candidate =>
+                            candidate.contains(el) || el.contains(candidate))) {
+                            el.remove();
+                        }
+                    });
+                }""",
+                [selector, required_content],
             )
         except Exception:
             pass
@@ -481,8 +549,17 @@ def read_url(url: str) -> str:
     _validate_entry_url(url)
     body_content, is_markdown = _execute_with_retry(_load_page, url)
     if is_markdown:
-        return _inline_data_image.sub("", body_content)
-    return html_to_markdown(body_content)
+        text = _inline_data_image.sub("", body_content)
+    else:
+        text = html_to_markdown(body_content)
+    if not text.strip():
+        # A failed load or a download leaves an empty page; an empty answer
+        # would look like a page with nothing on it.
+        entry = _last_logs.get(_conversation_key())
+        errors = entry["errors"] if entry and entry["url"] == url else []
+        if errors:
+            return f"Error: no text could be read from {url}\n" + "\n".join(errors)
+    return text
 
 
 def read_logs() -> str:
@@ -1566,38 +1643,12 @@ def screenshot_url(url: str, path: Path | str | None = None) -> Path:
     return path
 
 
-def html_to_markdown(html):
-    # check that pandoc is installed
-    if not shutil.which("pandoc"):
-        raise Exception("Pandoc is not installed. Needed for browsing.")
-
-    p = subprocess.Popen(
-        [
-            "pandoc",
-            "-f",
-            "html-native_divs-native_spans",
-            "-t",
-            "markdown-inline_code_attributes-fenced_code_attributes",
-            "--lua-filter",
-            str(Path(__file__).with_name("_browser_markdown.lua")),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+def html_to_markdown(html: str) -> str:
     try:
-        stdout, stderr = p.communicate(input=html.encode(), timeout=30)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.communicate()
-        raise Exception("Pandoc timed out while converting HTML to markdown") from None
-
-    if p.returncode != 0:
-        raise Exception(
-            f"Pandoc returned error code {p.returncode}: "
-            f"{stderr.decode('utf-8', errors='replace')}"
-        )
-
-    # Reader options and the AST filter remove presentation noise before writing;
-    # global text rewrites would also corrupt fenced, indented and inline code.
-    return stdout.decode("utf-8", errors="replace")
+        from ._browser_markdown import convert
+    except ImportError as e:
+        raise RuntimeError(
+            f"{e}. It belongs to gptme's browser extra. Install it with: "
+            + get_extras_install_command("browser")
+        ) from e
+    return convert(html)

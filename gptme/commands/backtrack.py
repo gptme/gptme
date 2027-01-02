@@ -26,6 +26,7 @@ from ..logmanager.conv_checkpoints import (
     resolve_conv_checkpoint,
     save_conv_checkpoint,
 )
+from ..util.clock import format_stored
 from .base import CommandContext, command
 
 # Separator used in /backtrack help output
@@ -72,7 +73,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
       /backtrack list                  List checkpoints
       /backtrack <label|N> [--reason]  Rewind to checkpoint/index
     """
-    from ..message import Message  # fmt: skip
+    from ..message import Message, conversation_start  # fmt: skip
 
     args = list(ctx.args)
     if not args or args[0] in {"help", "-h", "--help"}:
@@ -113,7 +114,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
             return
         print(f"{'#':>3}  {'Label':<16}  {'Index':>5}  Timestamp")
         for i, r in enumerate(records, start=1):
-            ts = r.timestamp[:19].replace("T", " ")
+            ts = format_stored(r.timestamp)
             print(f"{i:>3}  {r.label:<16}  {r.index:>5}  {ts}")
         return
 
@@ -172,6 +173,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
                 "conversation prefix; switch to the original branch/view or re-mark it."
             )
             return
+    rewind_to = max(rewind_to, conversation_start(ctx.manager.log.messages))
     if rewind_to == current_len:
         print(f"backtrack: already at message index {current_len} — nothing to rewind.")
         return
@@ -196,5 +198,7 @@ def cmd_backtrack(ctx: CommandContext) -> Generator[Message, None, None]:
         summary_parts.append(f"\n{reason}")
     summary = "".join(summary_parts)
 
-    summary_msg = Message("system", summary, hide=True)
+    summary_msg = Message(
+        "system", summary, hide=True, metadata={"backtrack_summary": True}
+    )
     yield summary_msg

@@ -45,6 +45,7 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
+from ..util.env_file import load_user_dotenv
 from ..util.install import (
     detect_install_environment,
     get_browser_install_command,
@@ -703,11 +704,6 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
             "pdftoppm",
             "PDF page rasterizer - enables PDF preview in browser tool",
             "Usually provided by the poppler-utils package",
-        ),
-        (
-            "pandoc",
-            "Document converter - enables HTML→Markdown for browser tool",
-            "Install from https://pandoc.org/installing.html or your package manager",
         ),
         (
             "convert",
@@ -1596,6 +1592,17 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
     if not importlib.util.find_spec("playwright"):
         return results
 
+    # `pip install -U gptme` does not install what an extra has gained since.
+    if not importlib.util.find_spec("markdownify"):
+        results.append(
+            CheckResult(
+                name="Browser: markdownify",
+                status=CheckStatus.WARNING,
+                message="Not installed, so web pages can't be read",
+                fix_hint=get_extras_install_command("browser"),
+            )
+        )
+
     # Check if browsers are installed by looking at the standard cache directory
     # Playwright stores browsers in PLAYWRIGHT_BROWSERS_PATH or a platform-specific default
     browsers_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
@@ -2416,7 +2423,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 "budget, so its source was not fully inspected; "
                                 "there is no setting to raise the budget. The "
                                 "budget is shared across the package's files, so "
-                                "reduce its repetitive code overall (run with "
+                                "reduce its overall size or repetitive code (run with "
                                 "--verbose to see where the budget ran out), or "
                                 "remove it"
                             )
@@ -2754,6 +2761,10 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
     allow_unencodable_stdout()
+    # gptme reads keys and settings from the user's .env files; diagnose the
+    # same environment it runs in (gptme/gptme#7672). The /doctor chat command
+    # skips this: init() has already loaded them.
+    load_user_dotenv()
     sys.exit(doctor(verbose, output_json, fix))
 
 
@@ -2845,7 +2856,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
             save_default_model(selected_model)
-    except (KeyboardInterrupt, click.Abort):
+    except (KeyboardInterrupt, EOFError, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code
     except Exception as exc:

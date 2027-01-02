@@ -27,7 +27,7 @@ def test_queued_wav_uses_command_then_sounddevice(
     resample = Mock(return_value=resampled)
     device = Mock()
 
-    def command(file: Path, volume: float) -> bool:
+    def command(file: Path, volume: float, stops: int) -> bool:
         commands.append((file, volume))
         return bool(command_works)
 
@@ -64,7 +64,9 @@ def test_queued_wav_uses_command_then_sounddevice(
     output.assert_called_once_with()
     if device_rate != 44100:
         resample.assert_called_once_with(float32, 44100, device_rate)
-        device.assert_called_once_with(resampled, device_rate, 0.4)
+        device.assert_called_once_with(
+            resampled, device_rate, 0.4, stops=sound.stop_count()
+        )
     else:
         resample.assert_not_called()
-        device.assert_called_once_with(float32, 44100, 0.4)
+        device.assert_called_once_with(float32, 44100, 0.4, stops=sound.stop_count())

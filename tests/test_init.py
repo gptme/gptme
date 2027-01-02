@@ -476,7 +476,7 @@ class TestInitModelParsing:
         mock_set_default,
         dummy_model_meta,
     ):
-        """Bare grok-subscription after auth must resolve grok-4.6, not raise.
+        """Bare grok-subscription after auth must resolve grok-4.7, not raise.
 
         Regression: get_recommended_model() had no grok-subscription case, so
         `gptme` after `gptme-auth grok-subscription` failed with
@@ -494,7 +494,7 @@ class TestInitModelParsing:
         init_model(model=None, interactive=False)
 
         mock_init_llm.assert_called_once_with("grok-subscription")
-        mock_get_model.assert_called_once_with("grok-subscription/grok-4.6")
+        mock_get_model.assert_called_once_with("grok-subscription/grok-4.7")
 
     @patch("gptme.init.set_default_model")
     @patch("gptme.init.get_model")
@@ -1984,7 +1984,7 @@ class TestInitEdgeCases:
     @patch("gptme.init.init_model")
     @patch("gptme.init.set_tool_format")
     @patch("gptme.init.load_user_dotenv")
-    def test_init_double_call_logs_warning(
+    def test_init_double_call_is_not_a_warning(
         self,
         mock_dotenv,
         mock_set_fmt,
@@ -1994,12 +1994,14 @@ class TestInitEdgeCases:
         mock_init_commands,
         caplog,
     ):
-        """Second init() call should log a warning."""
+        """Every in-process subagent calls init() again, so that is no problem."""
         from gptme.init import init
 
         init(model="m", interactive=False, tool_allowlist=None, tool_format="markdown")
 
-        with caplog.at_level(logging.WARNING, logger="gptme.init"):
+        with caplog.at_level(logging.DEBUG, logger="gptme.init"):
             init(model="m", interactive=False, tool_allowlist=None, tool_format="xml")
 
-        assert "init() called twice" in caplog.text
+        (record,) = [r for r in caplog.records if "init() called twice" in r.message]
+        assert record.levelno == logging.DEBUG
+        mock_set_fmt.assert_called_with("xml")

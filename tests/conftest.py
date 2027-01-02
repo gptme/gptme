@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,10 @@ logger = logging.getLogger(__name__)
 
 # From here on no test can signal a process that this test run didn't start.
 kill_guard.install()
+
+# ``shutdown()`` waits until ``serve_forever`` looks for it, by default every half
+# second. Tests start and stop hundreds of local servers.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
@@ -119,8 +124,23 @@ def _check_anthropic_quota_exhausted() -> bool:
 
     Returns True if quota is exhausted or the API key is invalid/missing,
     False if the API is available or ANTHROPIC_API_KEY is not configured.
-    Runs whenever ANTHROPIC_API_KEY is configured, regardless of MODEL env var.
+    Runs whenever ANTHROPIC_API_KEY is configured, unless MODEL names another
+    provider: a key that MODEL never uses must not skip that model's tests.
     """
+    model = os.environ.get("MODEL", "")
+    if model:
+        provider = model.split("/", 1)[0]
+        if "/" not in model:
+            from gptme.llm.models import get_model
+
+            try:
+                provider = get_model(model).provider
+            except ValueError:
+                # An invalid selection must fail its own tests, not skip them
+                # because of a key it may never use.
+                return False
+        if provider != "anthropic":
+            return False
     api_key = os.environ.get("GPTME_ANTHROPIC_API_KEY") or os.environ.get(
         "ANTHROPIC_API_KEY", ""
     )
@@ -180,6 +200,9 @@ def pytest_configure(config):
     os.environ["GPTME_CHAT_HISTORY"] = "false"
     # Conversations the suite starts (also in subprocesses) are not work
     os.environ["GPTME_RUN_KIND"] = "test"
+    # A developer's own setting: it would report the suite's runs, and adds
+    # 1.5 seconds to each gptme process that a test starts
+    os.environ.pop("GPTME_TELEMETRY_ENABLED", None)
 
 
 def pytest_exception_interact(node, call, report):
@@ -337,6 +360,37 @@ def download_model():
 def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the server ask about every tool, including read-only ones."""
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
+def no_step_startup_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer step requests at once instead of waiting 5 s for a first token.
+
+    For tests whose step never sends one, usually because they replace the step
+    thread with a mock. Don't use it where the test expects an early error in
+    the response. One look at the events remains, so an error that was already
+    sent is still returned.
+    """
+    pytest.importorskip("flask")
+    monkeypatch.setattr("gptme.server.api_v2_sessions._STEP_STARTUP_TIMEOUT", 0.05)
+
+
+@pytest.fixture
+def git_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every git commit and tag in the test unsigned.
+
+    Code under test may commit with only its own ``-c`` flags, and then inherits
+    the developer's ``commit.gpgsign``. Git reads ``GIT_CONFIG_COUNT`` entries
+    like ``-c``, above the global and repository config, so this wins over both
+    without changing what the code itself asks for (gptme/gptme#8188). Entries
+    already in the environment (a container's ``safe.directory``) are kept.
+    """
+    base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pairs = [("commit.gpgsign", "false"), ("tag.gpgsign", "false")]
+    for i, (key, value) in enumerate(pairs, start=base):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(base + len(pairs)))
 
 
 @pytest.fixture
@@ -922,6 +976,23 @@ def no_leaked_current_log():
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_cost_warning_state():
+    """Start without a pending cost warning or a recorded start of a turn.
+
+    A test that runs a chat turn in-process leaves the turn start behind. Later
+    tests on the same xdist worker then count all costs of their session as one
+    turn, and get a warning they don't expect.
+    """
+    from gptme.hooks.cost_awareness import (
+        _pending_warning_var,
+        _turn_start_entry_count_var,
+    )
+
+    _pending_warning_var.set(None)
+    _turn_start_entry_count_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
@@ -1304,6 +1375,8 @@ _LOCAL_TEXT_HTML = """\
 <body>
 <h1>Example Domain</h1>
 <p>This domain is for use in documentation examples.</p>
+<p><a href="#more">More information...</a></p>
+<p id="more">Anchor target.</p>
 </body>
 </html>
 """
@@ -1340,6 +1413,202 @@ def _serve_local_html(html: str):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+_LOCAL_LINKS_HTML = """\
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Test Links</title></head>
+<body>
+<h1>Erik Bjäreholt</h1>
+<p>Projects: <a href="https://activitywatch.net/">ActivityWatch</a></p>
+</body>
+</html>
+"""
+
+
+def make_text_pdf(pages: int) -> bytes:
+    """Build a minimal PDF whose page ``n`` reads ``Page n of N. Abstract
+    introduction method result.`` (text that pypdf can extract)."""
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(pages))
+        + f"] /Count {pages} >>".encode(),
+    ]
+    font_id = 3 + 2 * pages
+    for i in range(pages):
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            + f"/Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode()
+        )
+        text = f"Page {i + 1} of {pages}. Abstract introduction method result."
+        stream = f"BT /F1 10 Tf 10 50 Td ({text}) Tj ET".encode()
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
+
+
+@contextmanager
+def _serve_local_resource(
+    body: bytes,
+    content_type: str,
+    head_status: int = 200,
+    extra_headers: dict[str, str] | None = None,
+    browsers_only: bool = False,
+    works_once: bool = False,
+    stall_browsers: bool = False,
+    browser_header_delay: float = 0,
+):
+    """Serve one fixed resource; HEAD answers ``head_status`` (with no body).
+
+    ``browsers_only``: python-requests gets a 403. ``works_once``: the first GET
+    gets it, later ones a 410. ``stall_browsers``: a browser gets half the
+    body and then nothing more; python-requests gets all of it.
+    """
+    gets: list[str] = []
+    closing = threading.Event()
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            self.send_response(head_status)
+            if head_status == 200:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+            else:
+                self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            agent = self.headers.get("User-Agent", "")
+            if browsers_only and "python-requests" in agent:
+                self.send_error(403)
+                return
+            if works_once and self.path == "/file":
+                gets.append(agent)
+                if len(gets) > 1:
+                    self.send_error(410)
+                    return
+            if browser_header_delay and "python-requests" not in agent:
+                closing.wait(browser_header_delay)
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            if stall_browsers and "python-requests" not in agent:
+                self.wfile.write(body[: len(body) // 2])
+                self.wfile.flush()
+                closing.wait(30)
+                return
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/file"
+    finally:
+        closing.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.fixture()
+def local_pdf_url():
+    """URL of a local 12-page PDF; stands in for a paper on arxiv.org."""
+    with _serve_local_resource(make_text_pdf(12), "application/pdf") as url:
+        yield url
+
+
+@pytest.fixture()
+def local_pdf_head_refused_url():
+    """Like ``local_pdf_url``, but the server answers HEAD with 403."""
+    with _serve_local_resource(
+        make_text_pdf(12), "application/pdf", head_status=403
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_browsers_only_pdf_url():
+    """A PDF the server gives only to a browser; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, browsers_only=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture(params=[0, 11.7], ids=["immediate-headers", "slow-headers"])
+def local_slow_pdf_url(request):
+    """A PDF that stalls in a browser, optionally using up its navigation budget."""
+    with _serve_local_resource(
+        make_text_pdf(3),
+        "application/pdf",
+        head_status=405,
+        stall_browsers=True,
+        browser_header_delay=request.param,
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_pdf_url():
+    """A PDF behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        make_text_pdf(3), "application/pdf", head_status=405, works_once=True
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_one_time_page_url():
+    """A web page behind a link that works once; HEAD gets a 405."""
+    with _serve_local_resource(
+        b"<html><body><h1>Address confirmed</h1></body></html>",
+        "text/html",
+        head_status=405,
+        works_once=True,
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_download_head_refused_url():
+    """A URL that downloads a ZIP file; HEAD is answered with 503."""
+    with _serve_local_resource(
+        b"PK\x05\x06" + b"\x00" * 18,
+        "application/zip",
+        head_status=503,
+        extra_headers={"Content-Disposition": 'attachment; filename="a.zip"'},
+    ) as url:
+        yield url
+
+
+@pytest.fixture()
+def local_links_page():
+    """Serve a local page with a heading and an outbound link."""
+    with _serve_local_html(_LOCAL_LINKS_HTML) as url:
+        yield url
 
 
 @pytest.fixture()
