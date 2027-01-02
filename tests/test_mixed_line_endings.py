@@ -79,13 +79,14 @@ def test_multiline_csv_keeps_record_terminator(
     "before",
     [b"head\nold\rX\r\nend\n", b"head\r\nold\rX\r\nend\r\n", b"head\nold\rX\nend\n"],
 )
+@pytest.mark.parametrize("replacement", ["new\r\nline", "old\r\nline"])
 def test_literal_cr_replacement_does_not_double_its_crlf(
-    tmp_path: Path, tool: str, before: bytes
+    tmp_path: Path, tool: str, before: bytes, replacement: str
 ):
     target = tmp_path / "target.txt"
     target.write_bytes(before)
-    _execute(tool, target, _patch("old\r", "new\r\nline"))
-    assert target.read_bytes() == before.replace(b"old\r", b"new\r\nline")
+    _execute(tool, target, _patch("old\r", replacement))
+    assert target.read_bytes() == before.replace(b"old\r", replacement.encode())
 
 
 @pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
@@ -139,6 +140,7 @@ def test_diff_file_still_applies_to_crlf_source(tmp_path: Path, tool: str):
         ("a\nb\n", 2, 2, "x\n", "a\nx\nb\n"),
         ("a\r\nb\nc\r\n", 0, 6, "A\nC\n", "A\r\nC\r\n"),
         ("a\r\nb\nc\r\n", 2, 3, "B\r\nC", "a\r\nB\r\nC\nc\r\n"),
+        ("head\nold\nX\r\nend\n", 5, 10, "new\r\nX", "head\nnew\r\nX\r\nend\n"),
     ],
 )
 def test_splice_line_endings(

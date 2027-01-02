@@ -167,9 +167,15 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     prefix = 0
     while prefix < common and matched[prefix] == updated[prefix]:
         prefix += 1
+    # Never leave half of an explicit replacement CRLF outside the splice.
+    if prefix and updated[prefix - 1 : prefix + 1] == "\r\n":
+        prefix -= 1
     suffix = 0
     while suffix < common - prefix and matched[-1 - suffix] == updated[-1 - suffix]:
         suffix += 1
+    boundary = len(updated) - suffix
+    if suffix and updated[boundary - 1 : boundary + 1] == "\r\n":
+        suffix -= 1
     start += prefix
     end -= suffix
     updated = updated[prefix : len(updated) - suffix]
