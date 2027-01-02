@@ -655,7 +655,8 @@ anyway; the table says so where it matters.</p>
 <section id="rules">
 <h2>Rules<a class="headerlink" href="#rules" title="Link to this heading">#</a></h2>
 <p>The table says which commands a rule matches. Inside gptme a match only gives a
-warning, unless you set <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=enforce</span></code> (see <a class="reference internal" href="#inside-gptme">Inside gptme</a>).</p>
+warning, unless you set <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=enforce</span></code>. The exception is
+<code class="docutils literal notranslate"><span class="pre">wide-search</span></code>, which refuses by default (see <a class="reference internal" href="#inside-gptme">Inside gptme</a>).</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <colgroup>
 <col style="width: 28.0%" />
@@ -716,6 +717,15 @@ using redirections, substitutions or wrappers. Use single quotes or
 <code class="docutils literal notranslate"><span class="pre">--body-file</span></code>.
 Commands whose <code class="docutils literal notranslate"><span class="pre">gh</span></code> calls all only read are allowed in any syntax.</p></td>
 </tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">wide-search</span></code></p></td>
+<td><p>Searches that read far more than they need to: <code class="docutils literal notranslate"><span class="pre">find</span></code>, <code class="docutils literal notranslate"><span class="pre">fd</span></code>, <code class="docutils literal notranslate"><span class="pre">rg</span></code>,
+<code class="docutils literal notranslate"><span class="pre">grep</span> <span class="pre">-r</span></code>, <code class="docutils literal notranslate"><span class="pre">du</span></code>, <code class="docutils literal notranslate"><span class="pre">ls</span> <span class="pre">-R</span></code> and <code class="docutils literal notranslate"><span class="pre">tree</span></code> over the whole disk or a home
+folder, also over <code class="docutils literal notranslate"><span class="pre">ssh</span></code> and inside <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-c</span> <span class="pre">'...'</span></code>, and <code class="docutils literal notranslate"><span class="pre">grep</span> <span class="pre">-r</span></code> from the
+top of a large git repository. Any folder further down is allowed, and so are
+<code class="docutils literal notranslate"><span class="pre">find</span></code>, <code class="docutils literal notranslate"><span class="pre">fd</span></code>, <code class="docutils literal notranslate"><span class="pre">rg</span></code> and <code class="docutils literal notranslate"><span class="pre">tree</span></code> with a depth limit of 3 or less, and <code class="docutils literal notranslate"><span class="pre">du</span></code>
+under <code class="docutils literal notranslate"><span class="pre">timeout</span> <span class="pre">30</span></code> or less (it reads everything whatever its depth). This is
+about slow commands, not safety, so what the rule cannot read it allows.</p></td>
+</tr>
 </tbody>
 </table>
 </div>
@@ -726,6 +736,11 @@ Commands whose <code class="docutils literal notranslate"><span class="pre">gh</
 <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code> selects <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default, warn only), <code class="docutils literal notranslate"><span class="pre">enforce</span></code> or
 <code class="docutils literal notranslate"><span class="pre">off</span></code>. Every rule above is part of <code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code>, so other harnesses get
 the same rules gptme does.</p>
+<p><code class="docutils literal notranslate"><span class="pre">wide-search</span></code> is about slow commands, not dangerous ones, and works like the
+refusal of <code class="docutils literal notranslate"><span class="pre">sleep</span> <span class="pre">N;</span> <span class="pre">check</span></code>. It refuses in <code class="docutils literal notranslate"><span class="pre">shadow</span></code> mode too, for the <code class="docutils literal notranslate"><span class="pre">shell</span></code>,
+<code class="docutils literal notranslate"><span class="pre">watch</span></code> and <code class="docutils literal notranslate"><span class="pre">tmux</span></code> tools, and tells the model how to search instead. A command
+you typed yourself (<code class="docutils literal notranslate"><span class="pre">/shell</span></code>) or approved in the web UI runs.
+<code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS=off</span></code> turns it off, with the other rules.</p>
 </section>
 <section id="reading-tool-calls-in-your-own-code">
 <span id="reading-tool-calls"></span><h2>Reading tool calls in your own code<a class="headerlink" href="#reading-tool-calls-in-your-own-code" title="Link to this heading">#</a></h2>
