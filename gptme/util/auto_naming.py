@@ -360,6 +360,15 @@ def auto_generate_display_name(messages: list[Message], model: str) -> str | Non
     return generate_conversation_name(strategy="llm", messages=messages, model=model)
 
 
+def _has_unsaved_title(config: ChatConfig) -> bool:
+    """Whether the config holds a name or pin that was chosen but not saved yet."""
+    saved = getattr(config, "_title", None)
+    # A config.toml can hold an empty name, which the saved title reads as None.
+    return config._title_change is not None or (config.name or None) != (
+        saved.name if saved is not None else None
+    )
+
+
 def try_auto_name(
     config: ChatConfig,
     messages: list[Message],
@@ -377,13 +386,9 @@ def try_auto_name(
     held to save the name, not during the LLM call.
     """
     # Never overwrite an unsaved name or pin choice, including an explicit clear.
-    title = getattr(config, "_title", None)
-    if (
-        config._title_change is not None
-        or (title is None and config.name)
-        or (title is not None and config.name != title.name)
-    ):
+    if _has_unsaved_title(config):
         return None
+    title = getattr(config, "_title", None)
     # A rename, pin or undo while the name is generated makes it stale, also when
     # the conversation is unnamed again by then.
     logdir = getattr(config, "_logdir", None)
@@ -417,6 +422,10 @@ def try_auto_name(
                         logger.debug("Conversation was deleted while being named")
                         return None
                     with chat_config_lock(Path(logdir)):
+                        # The caller may have renamed or pinned this same config
+                        # while the name was generated or while this waited.
+                        if _has_unsaved_title(config):
+                            return None
                         current = _ChatConfig.from_logdir(Path(logdir))
                         if (
                             current.name
@@ -441,6 +450,8 @@ def try_auto_name(
                         current.save()
                 config.name = display_name
                 config._title = current.title
+            elif _has_unsaved_title(config):
+                return None
             else:
                 config.set_title(display_name, origin="auto", pinned=False)
                 config.save()

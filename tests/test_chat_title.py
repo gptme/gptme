@@ -2,6 +2,7 @@
 
 import json
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -574,6 +575,63 @@ def test_auto_naming_keeps_unsaved_unnamed_choice(logs, monkeypatch, choice):
     assert config.title == snapshot
     assert config._title_change == pending
     assert _title(logdir) == saved_title
+
+
+def test_auto_naming_names_a_chat_saved_with_an_empty_name(logs, monkeypatch):
+    logdir = _chat(logs)
+    (logdir / "config.toml").write_text('[chat]\nname = ""\n')
+    config = ChatConfig.from_logdir(logdir)
+    monkeypatch.setattr(
+        auto_naming, "auto_generate_display_name", lambda *_: "Generated"
+    )
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") == "Generated"
+    assert config.name == "Generated"
+    assert _title(logdir).name == "Generated"
+
+
+@pytest.mark.parametrize("outside_rename", [False, True])
+@pytest.mark.parametrize("choice", ["rename", "pin", "assigned"])
+def test_auto_naming_keeps_a_choice_made_on_its_config_meanwhile(
+    logs, monkeypatch, choice, outside_rename
+):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+
+    def generate(*_):
+        if outside_rename:
+            assert rename_conversation(logdir.name, "Outside")
+        if choice == "assigned":
+            config.name = "Mine"
+        else:
+            name = "Mine" if choice == "rename" else None
+            config.set_title(name, origin="manual", pinned=True)
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert config.name == (None if choice == "pin" else "Mine")
+    assert config._title_change == (None if choice == "assigned" else ("manual", True))
+    assert _title(logdir).name == ("Outside" if outside_rename else None)
+
+
+def test_auto_naming_keeps_a_choice_made_while_waiting_to_save(logs, monkeypatch):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+
+    @contextmanager
+    def busy_lock():
+        config.set_title("Mine", origin="manual", pinned=True)
+        yield
+
+    monkeypatch.setattr(
+        auto_naming, "auto_generate_display_name", lambda *_: "Generated"
+    )
+    named = auto_naming.try_auto_name(
+        config, MESSAGES, "test/model", save_lock=busy_lock()
+    )
+    assert named is None
+    assert config.name == "Mine"
+    assert _title(logdir).name is None
 
 
 @pytest.mark.parametrize("origin", ["auto", "manual", "unknown"])
