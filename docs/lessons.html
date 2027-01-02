@@ -917,6 +917,16 @@ which <code class="docutils literal notranslate"><span class="pre">error</span><
 <span class="c1"># Keeps a long first prompt from spending the whole session budget</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_MAX_PER_TURN</span><span class="o">=</span><span class="m">8</span>
 
+<span class="c1"># Maximum size of the lessons added in one step and in one session, in bytes</span>
+<span class="c1"># (default: unset, no limit). Lessons that do not fit are skipped, never cut</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_MAX_STEP_BYTES</span><span class="o">=</span><span class="m">8000</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_MAX_SESSION_BYTES</span><span class="o">=</span><span class="m">24000</span>
+
+<span class="c1"># Match only what you write, once per message, not the agent's own messages and</span>
+<span class="c1"># tool calls (default: false). Lessons with only a ``tools`` trigger are then</span>
+<span class="c1"># never added</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_MATCH_USER_ONLY</span><span class="o">=</span><span class="nb">true</span>
+
 <span class="c1"># Also match on lesson titles and descriptions, scored with BM25 (default: false)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_LESSONS_USE_HYBRID</span><span class="o">=</span><span class="nb">true</span>
 
