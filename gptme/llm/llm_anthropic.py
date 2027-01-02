@@ -258,6 +258,29 @@ def _is_complete_tool_json(streamed: str) -> bool:
         return False
 
 
+def _empty_stream_ends_turn(
+    usage: _UsageMetrics,
+    model: str,
+    stop_reason: str | None,
+    *,
+    received_output: bool,
+) -> bool:
+    """Whether a stream without output is a valid end of turn, not an error.
+
+    Asks recovery's own rules, so telemetry and the error the user sees agree.
+    """
+    from .recovery import EmptyStreamError, empty_reply_is_final  # fmt: skip
+
+    metadata: MessageMetadata = {"model": model, "usage": {}}
+    if usage.output_tokens is not None:
+        metadata["usage"]["output_tokens"] = usage.output_tokens
+    if stop_reason in _TRUNCATED_STOP_REASONS:
+        metadata["incomplete"] = True
+    return empty_reply_is_final(
+        EmptyStreamError(model, metadata, received_output=received_output)
+    )
+
+
 def _record_usage(
     usage: _UsageMetrics, model: str, success: bool = True
 ) -> MessageMetadata | None:
@@ -1262,9 +1285,25 @@ def chat(
                 timeout=timeout,
             )
     content = response.content
+    has_reply = any(
+        bool(block.text.strip())
+        if block.type == "text"
+        else block.type in ("thinking", "redacted_thinking", "tool_use")
+        for block in content
+    )
     metadata = _stamp_served_model(
         _stamp_reasoning_effort(
-            _record_usage(response.usage, model),
+            _record_usage(
+                response.usage,
+                model,
+                success=has_reply
+                or _empty_stream_ends_turn(
+                    response.usage,
+                    model,
+                    response.stop_reason,
+                    received_output=any(b.type == "text" and b.text for b in content),
+                ),
+            ),
             model,
             _effective_effort_level(use_thinking=use_thinking),
         ),
@@ -1283,6 +1322,8 @@ def chat(
     for block in content:
         if block.type == "text":
             parsed_block.append(block.text)
+        elif block.type == "redacted_thinking":
+            parsed_block.append("<think redacted>\n\n</think redacted>\n\n")
         elif block.type == "thinking":
             # Embed signature so it survives serialisation and can be passed
             # back on the next API call (Anthropic requires it for multi-turn).
@@ -1421,8 +1462,13 @@ def _stream_with_client(
     # (index into native_pending, tool name) of a tool_use block that no later
     # block has followed, so a truncated reply may have cut it off.
     last_tool_call: tuple[int, str] | None = None
+    received_output = False
+    has_reply = False  # received output that is more than whitespace
 
     def _emit(text: str) -> Generator[str, None, None]:
+        nonlocal received_output, has_reply
+        received_output = received_output or bool(text)
+        has_reply = has_reply or bool(text.strip())
         # Preserve order after the first native call, withholding executable
         # syntax until message_stop and stop_reason show which calls completed.
         if native_pending is not None:
@@ -1571,13 +1617,27 @@ def _stream_with_client(
                     # Record usage from message_delta which contains the final/cumulative usage
                     # and capture metadata for message attachment
                     # A reply whose tool calls are rejected below still
-                    # costs tokens, but is not a successful request.
+                    # costs tokens, but is not a successful request. Nor is an
+                    # empty one, unless the caller accepts it as the end of the
+                    # turn. All content blocks precede this event.
+                    merged_usage = _merge_stream_usage(start_usage, chunk.usage)
                     captured_metadata = _record_usage(
-                        _merge_stream_usage(start_usage, chunk.usage),
+                        merged_usage,
                         model,
-                        success=native_pending is None
-                        or stop_reason == "tool_use"
-                        or stop_reason in _TRUNCATED_STOP_REASONS,
+                        success=(
+                            native_pending is None
+                            or stop_reason == "tool_use"
+                            or stop_reason in _TRUNCATED_STOP_REASONS
+                        )
+                        and (
+                            has_reply
+                            or _empty_stream_ends_turn(
+                                merged_usage,
+                                model,
+                                stop_reason,
+                                received_output=received_output,
+                            )
+                        ),
                     )
                 case "message_stop":
                     saw_message_stop = True

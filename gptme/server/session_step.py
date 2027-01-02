@@ -38,6 +38,7 @@ from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..llm.credential_errors import describe_provider_failure, tag_provider
 from ..llm.dsml import new_dsml_call_lines, normalize_dsml_tool_calls
+from ..llm.empty_response import EmptyResponseError
 from ..llm.recovery import (
     RetryNotice,
     describe_failed_attempt,
@@ -2740,14 +2741,18 @@ def step(
                         )
                         chunks: Iterable[str] = stream_wrapper
                     else:
-                        response, metadata = _chat_complete(
-                            generation_msgs,
-                            model,
-                            tools,
-                            max_tokens=effective_max_tokens,
-                            temperature=effective_temperature,
-                            top_p=effective_top_p,
-                        )
+                        try:
+                            response, metadata = _chat_complete(
+                                generation_msgs,
+                                model,
+                                tools,
+                                max_tokens=effective_max_tokens,
+                                temperature=effective_temperature,
+                                top_p=effective_top_p,
+                            )
+                        except EmptyResponseError as exc:
+                            # Handled below, like a stream without output.
+                            response, metadata = "", exc.metadata
                         chunks = [response]  # Wrap in list to iterate
                         stream_wrapper = None
 

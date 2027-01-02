@@ -15,6 +15,7 @@ import pytest
 
 from gptme import llm
 from gptme.llm import EmptyStreamError, recovery
+from gptme.llm.empty_response import EmptyResponseError
 from gptme.logmanager import Log
 from gptme.message import Message, MessageMetadata
 from gptme.tools import init_tools
@@ -55,13 +56,19 @@ def offline(monkeypatch):
     return chat, calls
 
 
-def _run_step(chat, messages, headless: bool, output_schema: type | None = None):
+def _run_step(
+    chat,
+    messages,
+    headless: bool,
+    output_schema: type | None = None,
+    stream: bool = True,
+):
     token = chat._headless_run.set(headless)
     try:
         return list(
             chat.step(
                 list(messages),
-                stream=True,
+                stream=stream,
                 model="openai/gpt-4o",
                 output_schema=output_schema,
             )
@@ -755,3 +762,44 @@ def test_message_that_was_opened_and_never_closed_may_have_held_the_answer():
         events = _closing_events(_message(), [], opened)
         assert not list(_stream_responses_events(events, empty_message_callback=seen))
         assert seen.call_count == calls
+
+
+def _raise_empty(metadata):
+    raise EmptyResponseError("stop", metadata)
+
+
+@pytest.mark.parametrize(
+    "complete",
+    [
+        pytest.param(lambda *a, **kw: _raise_empty({"model": "m"}), id="openai"),
+        pytest.param(lambda *a, **kw: ("", {"model": "m"}), id="anthropic"),
+    ],
+)
+def test_no_stream_ends_on_an_empty_reply_like_streaming(
+    offline, monkeypatch, complete
+):
+    """OpenAI routes raised and failed the run; Anthropic kept an empty message."""
+    chat, _ = offline
+    init_tools(allowlist=["shell"])
+    monkeypatch.setattr(llm, "_chat_complete", complete)
+
+    msgs = _run_step(chat, AFTER_TOOL, headless=True, stream=False)
+
+    assert [m.metadata for m in msgs] == [{"session_stop_outcome": "completed"}]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"incomplete": True},
+        {"native_finish_reason": "MALFORMED_RESPONSE"},
+        {"usage": {"output_tokens": 50}},
+    ],
+)
+def test_no_stream_failed_empty_reply_is_still_an_error(offline, monkeypatch, metadata):
+    chat, _ = offline
+    init_tools(allowlist=["shell"])
+    monkeypatch.setattr(llm, "_chat_complete", lambda *a, **kw: _raise_empty(metadata))
+
+    with pytest.raises(EmptyStreamError):
+        _run_step(chat, AFTER_TOOL, headless=True, stream=False)

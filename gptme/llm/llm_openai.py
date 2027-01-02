@@ -45,6 +45,7 @@ from .constants import (
     OPENROUTER_APP_HEADERS,
     parse_api_timeout,
 )
+from .empty_response import EmptyResponseError
 from .models import (
     OPENAI_COMPAT_PROVIDERS,
     CustomProvider,
@@ -64,6 +65,7 @@ from .openai_responses import (
     ToolCallFunction,
     _content_to_responses_input,  # noqa: F401
     _extract_usage_token_counts,
+    _is_empty_message,
     _keep_calls_outside_fences,
     _messages_dicts_to_responses_input,
     _obj_get,
@@ -1849,76 +1851,107 @@ def chat(
                 "output may be truncated",
                 _obj_get(details, "reason", None) or "unknown",
             )
-        metadata = _record_usage(
-            response.usage,
-            model,
-            reasoning_effort=reasoning_effort,
-            served_model=served_model_from(response),
-            success=not incomplete and status != "failed",
-        )
+
+        def record(success: bool) -> MessageMetadata | None:
+            return _record_usage(
+                response.usage,
+                model,
+                reasoning_effort=reasoning_effort,
+                served_model=served_model_from(response),
+                success=success,
+            )
+
         if status == "failed":
+            record(success=False)
             raise ResponsesStreamError.from_error(
                 "response.failed", _obj_get(response, "error")
             )
-        if incomplete:
-            metadata = metadata or {"model": model}
-            metadata["incomplete"] = True
 
         output_chunks: list[tuple[str, bool]] = []
         phases = ResponsesPhaseCapture()
         reasoning_capture = (
             ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
         )
-        preserve_items = any(
-            _obj_get(item, "type") == "message"
-            and isinstance(_obj_get(item, "phase"), str)
-            for item in response.output
-        )
-        for index, item in enumerate(response.output):
-            phases.output_item(index, item)
-            if reasoning_capture is not None:
-                reasoning_capture.output_item(item)
-            item_type = _obj_get(item, "type")
-            if item_type == "reasoning":
-                if reasoning_text := _extract_responses_reasoning(item):
-                    logger.debug("Reasoning content: %s", reasoning_text)
-                    output_chunks.append(
-                        (
-                            f"<think>\n{sanitize_think_delimiters(reasoning_text)}\n</think>",
-                            False,
+        parsed = False
+        try:
+            preserve_items = any(
+                _obj_get(item, "type") == "message"
+                and isinstance(_obj_get(item, "phase"), str)
+                for item in response.output
+            )
+            for index, item in enumerate(response.output):
+                phases.output_item(index, item)
+                if reasoning_capture is not None:
+                    reasoning_capture.output_item(item)
+                item_type = _obj_get(item, "type")
+                if item_type == "reasoning":
+                    if reasoning_text := _extract_responses_reasoning(item):
+                        logger.debug("Reasoning content: %s", reasoning_text)
+                        output_chunks.append(
+                            (
+                                f"<think>\n{sanitize_think_delimiters(reasoning_text)}\n</think>",
+                                False,
+                            )
                         )
+                elif item_type == "function_call":
+                    call = _ResponseFunctionCall(
+                        item_id=(_obj_get(item, "id") or "").strip()
                     )
-            elif item_type == "function_call":
-                call = _ResponseFunctionCall(
-                    item_id=(_obj_get(item, "id") or "").strip()
+                    call.snapshot(item)
+                    call.name = call.name.strip()
+                    call.call_id = call.call_id.strip()
+                    if chunk := call.chunk():
+                        # Non-streaming output joins all chunks with a newline below.
+                        output_chunks.append((chunk.removeprefix("\n"), True))
+                elif item_type == "message":
+                    parts: list[str] = []
+                    for part in _obj_get(item, "content", []) or []:
+                        part_type = _obj_get(part, "type")
+                        if part_type == "output_text":
+                            parts.append(_obj_get(part, "text", ""))
+                        elif part_type == "refusal":
+                            parts.append(_obj_get(part, "refusal", ""))
+                    # Preserve intra-message content boundaries without inventing a
+                    # newline between parts. Legacy unphased output is unchanged.
+                    if parts:
+                        output_chunks.extend(
+                            (part, False)
+                            for part in (["".join(parts)] if preserve_items else parts)
+                        )
+            parsed = True
+        finally:
+            # Recorded once the output is known: a reply without any raises
+            # below. Also when parsing raises, since the request was billed.
+            empty_message = parsed and _is_empty_message(response.output)
+            metadata = record(
+                success=parsed
+                and not incomplete
+                and (
+                    any(text.strip() for text, _ in output_chunks)
+                    or _empty_stream_ends_turn(
+                        response.usage,
+                        model,
+                        received_output=any(text for text, _ in output_chunks),
+                        empty_message=empty_message,
+                    )
                 )
-                call.snapshot(item)
-                call.name = call.name.strip()
-                call.call_id = call.call_id.strip()
-                if chunk := call.chunk():
-                    # Non-streaming output joins all chunks with a newline below.
-                    output_chunks.append((chunk.removeprefix("\n"), True))
-            elif item_type == "message":
-                parts: list[str] = []
-                for part in _obj_get(item, "content", []) or []:
-                    part_type = _obj_get(part, "type")
-                    if part_type == "output_text":
-                        parts.append(_obj_get(part, "text", ""))
-                    elif part_type == "refusal":
-                        parts.append(_obj_get(part, "refusal", ""))
-                # Preserve intra-message content boundaries without inventing a
-                # newline between parts. Legacy unphased output is unchanged.
-                if parts:
-                    output_chunks.extend(
-                        (part, False)
-                        for part in (["".join(parts)] if preserve_items else parts)
-                    )
+            )
+        if incomplete:
+            metadata = metadata or {"model": model}
+            metadata["incomplete"] = True
+        if empty_message:
+            metadata = metadata or {"model": model}
+            metadata["empty_message"] = True
 
         if not output_chunks:
             if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
                 # A reasoning model spent the whole budget on thinking.
-                raise EmptyResponseError("length")
-            raise ValueError("Responses API returned no usable output items")
+                raise EmptyResponseError("length", metadata)
+            raise EmptyResponseError(
+                _obj_get(details, "reason", None),
+                metadata,
+                "Responses API returned no usable output items",
+            )
         separator = "\n"
         content = separator.join(
             _keep_calls_outside_fences(
@@ -2029,15 +2062,16 @@ def chat(
     cutoff_finish = (
         choice is not None and choice.finish_reason in _CUTOFF_FINISH_REASONS
     )
+    native_finish = (getattr(choice, "model_extra", None) or {}).get(
+        "native_finish_reason"
+    )
+    malformed = bool(native_finish) and _is_malformed_finish(str(native_finish))
     # Checked before recording: an empty reply raises EmptyResponseError below.
-    has_reply = choice is not None and any(
-        getattr(choice.message, field, None)
-        for field in (
-            "content",
-            "reasoning_content",
-            "reasoning",
-            "refusal",
-            "tool_calls",
+    has_reply = choice is not None and (
+        bool((choice.message.content or "").strip())
+        or any(
+            getattr(choice.message, field, None)
+            for field in ("reasoning_content", "reasoning", "refusal", "tool_calls")
         )
     )
     metadata = _record_usage(
@@ -2046,7 +2080,17 @@ def chat(
         resolved_model=_resolved,
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
-        success=has_reply and not cutoff_finish,
+        success=choice is not None
+        and not cutoff_finish
+        and (
+            has_reply
+            or _empty_stream_ends_turn(
+                response.usage,
+                model,
+                native_finish and str(native_finish),
+                received_output=bool(choice.message.content),
+            )
+        ),
     )
     _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if choice is None:
@@ -2087,21 +2131,13 @@ def chat(
         metadata = metadata or {"model": model}
         metadata["thought_signatures"] = thought_signatures
 
+    if malformed:
+        metadata = metadata or {"model": model}
+        metadata["native_finish_reason"] = str(native_finish)
+
     if not result:
-        raise EmptyResponseError(choice.finish_reason)
+        raise EmptyResponseError(choice.finish_reason, metadata)
     return "\n".join(result), metadata
-
-
-class EmptyResponseError(ValueError):
-    """The provider returned no content, reasoning or tool calls.
-
-    ``finish_reason == "length"`` usually means a reasoning model spent the whole
-    ``max_tokens`` budget on thinking before writing an answer.
-    """
-
-    def __init__(self, finish_reason: str | None) -> None:
-        self.finish_reason = finish_reason
-        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:
@@ -2550,15 +2586,11 @@ def _stream_responses(
         nonlocal empty_message
         empty_message = True
 
+    last_usage: Any = None
+
     def _capture_usage(usage: Any) -> None:
-        nonlocal captured_metadata
-        captured_metadata = _record_usage(
-            usage,
-            model,
-            reasoning_effort=reasoning_effort,
-            served_model=served_model,
-            success=not incomplete,
-        )
+        nonlocal last_usage
+        last_usage = usage
 
     from .recovery import reserve_recovery_request  # fmt: skip
 
@@ -2567,6 +2599,7 @@ def _stream_responses(
         ReasoningCapture(reasoning_scope) if reasoning_scope is not None else None
     )
     output: list[str] = []
+    stream_failed = False
     with bounded_client(client, str(provider)) as send_client:
         reserve_recovery_request()
         stream = _create_responses_with_reasoning_retry(
@@ -2591,10 +2624,36 @@ def _stream_responses(
             ):
                 output.append(chunk)
                 yield chunk
+        except Exception:
+            stream_failed = True
+            raise
         finally:
-            close = getattr(stream, "close", None)
-            if close is not None:
-                close()
+            # Usage arrives before tool calls and recovered text are yielded, so
+            # only now is it known whether the reply is empty. In `finally`
+            # because the consumer may close this generator at a tool call.
+            try:
+                if last_usage is not None:
+                    captured_metadata = _record_usage(
+                        last_usage,
+                        model,
+                        reasoning_effort=reasoning_effort,
+                        served_model=served_model,
+                        success=not stream_failed
+                        and not incomplete
+                        and (
+                            any(chunk.strip() for chunk in output)
+                            or _empty_stream_ends_turn(
+                                last_usage,
+                                model,
+                                received_output=bool("".join(output)),
+                                empty_message=empty_message,
+                            )
+                        ),
+                    )
+            finally:
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
 
     if captured_metadata is None and (
         reasoning_effort is not None or served_model is not None
@@ -2708,7 +2767,12 @@ def _is_malformed_finish(native_finish: str) -> bool:
 
 
 def _empty_stream_ends_turn(
-    usage: Any, model: str, native_finish: str | None, *, received_output: bool
+    usage: Any,
+    model: str,
+    native_finish: str | None = None,
+    *,
+    received_output: bool,
+    empty_message: bool = False,
 ) -> bool:
     """Whether a stream without output is a valid end of turn, not an error.
 
@@ -2726,6 +2790,8 @@ def _empty_stream_ends_turn(
         metadata["usage"]["reasoning_tokens"] = counts.reasoning_tokens
     if native_finish and _is_malformed_finish(native_finish):
         metadata["native_finish_reason"] = native_finish
+    if empty_message:
+        metadata["empty_message"] = True
     return empty_reply_is_final(
         EmptyStreamError(model, metadata, received_output=received_output)
     )

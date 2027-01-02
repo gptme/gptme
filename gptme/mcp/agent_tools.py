@@ -180,7 +180,7 @@ def _capture_thread_output(buffer: io.StringIO) -> Iterator[None]:
         sys.stdout, sys.stderr = stdout, stderr
 
 
-_OPENER = re.compile(r"\s*<(think(?:ing)?)>")
+_OPENER = re.compile(r"\s*<(think(?:ing| redacted)?)>")
 # Written by the Anthropic provider inside a block, just before its closing tag.
 _SIGNED_FOOTER = re.compile(
     r"<!-- think-sig: chars=([0-9]{1,12}) crc32=([0-9a-f]{8}) -->\n</think(?:ing)?>"
@@ -284,7 +284,8 @@ def execute_ask_model(
         yield from _text(f"Error: {e}")
         return
 
-    from ..llm.llm_openai import EmptyResponseError
+    from ..llm.empty_response import EmptyResponseError
+    from ..llm.recovery import EmptyStreamError
 
     model = _opt(kwargs.get("model"))
     try:
@@ -300,10 +301,16 @@ def execute_ask_model(
             "running; wait for them to finish or use a longer timeout"
         )
         return
-    except EmptyResponseError as e:
-        if e.finish_reason != "length":
+    except EmptyStreamError as e:
+        # OpenAI routes give the finish reason; the others only say "cut off".
+        empty = e.__cause__ if isinstance(e.__cause__, EmptyResponseError) else e
+        if isinstance(empty, EmptyResponseError):
+            out_of_tokens = empty.finish_reason == "length"
+        else:
+            out_of_tokens = e.incomplete
+        if not out_of_tokens:
             logger.warning("ask_model failed", exc_info=True)
-            yield from _text(f"Error: {type(e).__name__}: {e}")
+            yield from _text(f"Error: {type(empty).__name__}: {empty}")
             return
         answer = ""
         model_name = model or "the default model"

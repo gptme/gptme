@@ -375,12 +375,14 @@ def test_empty_stream_is_not_persisted_as_assistant_turn(
 
 @pytest.mark.slow
 @pytest.mark.timeout(30)
+@pytest.mark.parametrize("streaming", [True, False])
 def test_empty_message_after_a_tool_ends_the_turn(
-    setup_conversation, event_listener, wait_for_event, auth_headers
+    setup_conversation, event_listener, wait_for_event, auth_headers, streaming
 ):
     """ChatGPT closes a turn with an empty message when it has nothing to add to
     what the tool printed: no error, no empty reply, and the chat goes on."""
     from gptme.llm import _StreamWithMetadata
+    from gptme.llm.empty_response import EmptyResponseError
 
     port, conversation_id, session_id = setup_conversation
     url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
@@ -395,6 +397,12 @@ def test_empty_message_after_a_tool_ends_the_turn(
 
         return _StreamWithMetadata(gen(), model)
 
+    def complete(messages, model, tools=None, **kwargs):
+        if reply := next(replies):
+            return reply, None
+        # What the OpenAI routes raise for a reply without any output.
+        raise EmptyResponseError("stop", {"empty_message": True})
+
     def ask(content, done):
         message = {"role": "user", "content": content}
         requests.post(url, json=message, headers=auth_headers)
@@ -402,6 +410,7 @@ def test_empty_message_after_a_tool_ends_the_turn(
             "session_id": session_id,
             "model": "openai/mock-model",
             "auto_confirm": 1,
+            "stream": streaming,
         }
         deadline = time.monotonic() + 20
         # 409 while the step before is still being released
@@ -418,7 +427,10 @@ def test_empty_message_after_a_tool_ends_the_turn(
             time.sleep(0.1)
         raise AssertionError(f"the turn did not end: {log[-1]}")
 
-    with unittest.mock.patch("gptme.server.session_step._stream", stream):
+    with (
+        unittest.mock.patch("gptme.server.session_step._stream", stream),
+        unittest.mock.patch("gptme.server.session_step._chat_complete", complete),
+    ):
         log = ask(
             "Run echo from-the-tool and nothing else",
             lambda last: (last.get("metadata") or {}).get("empty_reply"),

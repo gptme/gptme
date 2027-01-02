@@ -6,7 +6,9 @@ including when it equals the requested model (presence = verified). Absent when
 the provider did not report one. Independent of ``resolved_model``.
 """
 
-from types import SimpleNamespace
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 
@@ -153,7 +155,8 @@ class _FakeSSE:
         pass
 
 
-def _drain_subscription(events: list[dict[str, Any]]) -> tuple[str, Any]:
+@contextmanager
+def _mock_subscription(events: list[dict[str, Any]]) -> Iterator[None]:
     auth = llm_openai_subscription.SubscriptionAuth(
         access_token="x", refresh_token="y", account_id="acct", expires_at=1e12
     )
@@ -164,6 +167,11 @@ def _drain_subscription(events: list[dict[str, Any]]) -> tuple[str, Any]:
             return_value=_FakeSSE(events),
         ),
     ):
+        yield
+
+
+def _drain_subscription(events: list[dict[str, Any]]) -> tuple[str, Any]:
+    with _mock_subscription(events):
         return _drain(
             llm_openai_subscription.stream(
                 [Message(role="user", content="hello")], "gpt-5.6-sol"
@@ -904,6 +912,341 @@ def test_empty_chat_choices_still_count_usage_as_failed(
     record.assert_called_once()
     assert record.call_args.kwargs["success"] is False
     assert record.call_args.kwargs["output_tokens"] == 50
+
+
+def _mock_responses_client(monkeypatch: pytest.MonkeyPatch, result: Any) -> None:
+    client = SimpleNamespace(
+        responses=SimpleNamespace(create=Mock(return_value=result))
+    )
+    monkeypatch.setattr(llm_openai, "get_client", lambda provider: client)
+    monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: True)
+
+
+def _message_item(text: str) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text}],
+    }
+
+
+_CALL_ITEM = {
+    "type": "function_call",
+    "id": "fc_1",
+    "call_id": "call_1",
+    "name": "shell",
+    "arguments": "{}",
+}
+
+
+@pytest.mark.parametrize(
+    ("output", "success"),
+    [
+        ([], False),
+        ([{"type": "reasoning", "summary": []}], False),
+        ([_message_item("ok")], True),
+        ([_CALL_ITEM], True),
+    ],
+)
+def test_empty_responses_reply_counts_usage_as_failed(
+    monkeypatch: pytest.MonkeyPatch, output: list, success: bool
+) -> None:
+    response = SimpleNamespace(
+        model="gpt-5", status="completed", usage=_responses_usage(), output=output
+    )
+    _mock_responses_client(monkeypatch, response)
+    with patch.object(llm_openai, "record_llm_request") as record:
+        if success:
+            llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+        else:
+            with pytest.raises(ValueError, match="no usable output"):
+                llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+@pytest.mark.parametrize("phase", [None, "final_answer"])
+@pytest.mark.parametrize("part_type", ["output_text", "refusal"])
+def test_unparsable_responses_reply_still_counts_usage(
+    monkeypatch: pytest.MonkeyPatch, phase: str | None, part_type: str
+) -> None:
+    part = {
+        "type": part_type,
+        "text" if part_type == "output_text" else "refusal": None,
+    }
+    message: dict[str, Any] = {"type": "message", "content": [part]}
+    if phase is not None:
+        message["phase"] = phase
+    response = SimpleNamespace(
+        model="gpt-5",
+        status="completed",
+        usage=_responses_usage(),
+        output=[message],
+    )
+    _mock_responses_client(monkeypatch, response)
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        pytest.raises(TypeError),
+    ):
+        llm_openai.chat([Message("user", "hi")], "openai/gpt-5", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+@pytest.mark.parametrize("route", ["chat", "responses", "anthropic"])
+@pytest.mark.parametrize(
+    ("output_tokens", "ends_turn", "cut_off", "success"),
+    [
+        (0, False, False, False),
+        (0, True, False, True),
+        (50, True, False, False),  # billed output that never arrived
+        (0, True, True, False),
+    ],
+)
+def test_empty_reply_without_streaming_counts_like_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    output_tokens: int,
+    ends_turn: bool,
+    cut_off: bool,
+    success: bool,
+) -> None:
+    from gptme import llm
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    module: ModuleType = llm_openai
+    model = "openai/gpt-4o"
+    if route == "chat":
+        usage = _chat_usage()
+        usage.completion_tokens = output_tokens
+        completion = _completion("gpt-4o", usage)
+        completion.choices[0].finish_reason = "length" if cut_off else "stop"
+        completion.choices[0].message.content = ""
+        _mock_chat_client(monkeypatch, completion)
+    elif route == "responses":
+        model = "openai/gpt-5"
+        response_usage = _responses_usage()
+        response_usage.output_tokens = output_tokens
+        _mock_responses_client(
+            monkeypatch,
+            SimpleNamespace(
+                model="gpt-5",
+                status="incomplete" if cut_off else "completed",
+                usage=response_usage,
+                output=[],
+            ),
+        )
+    else:
+        module, model = llm_anthropic, "anthropic/claude-sonnet-4-6"
+        message = _anthropic_response("claude-sonnet-4-6")
+        message.content = []
+        message.stop_reason = "max_tokens" if cut_off else "end_turn"
+        message.usage.output_tokens = output_tokens
+        client = SimpleNamespace(
+            messages=SimpleNamespace(create=Mock(return_value=message))
+        )
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+
+    with (
+        patch.object(module, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+        pytest.raises(EmptyStreamError) as caught,
+    ):
+        # reply() without its retries, which the fake clients don't support.
+        llm._reply_after_hooks(
+            _ANTHROPIC_MSGS, model, False, None, None, None, None, None, None, None
+        )
+    with empty_reply_ends_turn(ends_turn):
+        assert empty_reply_is_final(caught.value) is success
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
+@pytest.mark.parametrize("content", ["", "\n"])
+@pytest.mark.parametrize("native_finish", ["STOP", "MALFORMED_RESPONSE"])
+def test_malformed_empty_reply_without_streaming_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, content: str, native_finish: str
+) -> None:
+    from gptme import llm
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    usage = _chat_usage()
+    usage.completion_tokens = len(content)
+    completion = _completion("gpt-4o", usage)
+    completion.choices[0].message.content = content
+    completion.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_chat_client(monkeypatch, completion)
+    success = native_finish == "STOP"
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        empty_reply_ends_turn(),
+    ):
+        with pytest.raises(EmptyStreamError) as caught:
+            llm._reply_after_hooks(
+                _ANTHROPIC_MSGS,
+                "openai/gpt-4o",
+                False,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        assert empty_reply_is_final(caught.value) is success
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
+def _responses_events(
+    output: list[dict[str, Any]],
+    output_tokens: int,
+    reasoning_tokens: int = 0,
+    delta: str = "",
+    end: str = "response.completed",
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    if delta:
+        events.append({"type": "response.output_text.delta", "delta": delta})
+    usage = {
+        "input_tokens": 100,
+        "output_tokens": output_tokens,
+        "total_tokens": 100 + output_tokens,
+        "output_tokens_details": {"reasoning_tokens": reasoning_tokens},
+    }
+    return [*events, {"type": end, "response": {"output": output, "usage": usage}}]
+
+
+@pytest.mark.parametrize("route", ["api", "subscription"])
+@pytest.mark.parametrize(
+    ("events", "ends_turn", "empty", "success"),
+    [
+        pytest.param(_responses_events([], 0), False, True, False, id="empty"),
+        pytest.param(_responses_events([], 0), True, True, True, id="ends-turn"),
+        pytest.param(
+            _responses_events([], 50, 50), True, True, True, id="only-reasoned"
+        ),
+        pytest.param(_responses_events([], 50), True, True, False, id="lost-output"),
+        # The message arrived and is empty: final for every caller.
+        pytest.param(
+            _responses_events([_message_item("")], 4),
+            False,
+            True,
+            True,
+            id="empty-message",
+        ),
+        pytest.param(
+            _responses_events([], 1, delta="\n"), False, True, False, id="whitespace"
+        ),
+        pytest.param(
+            _responses_events([], 1, delta="\n"),
+            True,
+            True,
+            True,
+            id="whitespace-ends-turn",
+        ),
+        pytest.param(
+            _responses_events([], 0, end="response.incomplete"),
+            True,
+            True,
+            False,
+            id="incomplete",
+        ),
+        pytest.param(
+            _responses_events([], 5, delta="cut", end="response.incomplete"),
+            True,
+            False,
+            False,
+            id="incomplete-text",
+        ),
+        pytest.param(
+            _responses_events([], 5, delta="ok"), False, False, True, id="text"
+        ),
+        # These two are only yielded after the usage event.
+        pytest.param(
+            _responses_events([_message_item("ok")], 5),
+            False,
+            False,
+            True,
+            id="recovered",
+        ),
+        pytest.param(
+            _responses_events([_CALL_ITEM], 5), False, False, True, id="tool-call"
+        ),
+    ],
+)
+def test_responses_stream_success_matches_reply_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    events: list[dict[str, Any]],
+    ends_turn: bool,
+    empty: bool,
+    success: bool,
+) -> None:
+    from gptme.llm import _reply_stream
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    module: ModuleType
+    mocked: AbstractContextManager[None]
+    if route == "api":
+        _mock_responses_client(monkeypatch, events)
+        module, model, mocked = llm_openai, "openai/gpt-5", nullcontext()
+    else:
+        module, model = llm_openai_subscription, "openai-subscription/gpt-5.6-sol"
+        mocked = _mock_subscription(events)
+    messages = [Message("user", "hi")]
+    with (
+        mocked,
+        patch.object(module, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+    ):
+        # The real caller raises on an empty reply; telemetry must agree with
+        # whether that error is accepted as the end of the turn.
+        try:
+            _reply_stream(messages, model, None)
+        except EmptyStreamError as error:
+            assert empty is True
+            assert empty_reply_is_final(error) is success
+        else:
+            assert empty is False
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+
+
+def test_responses_stream_closed_at_tool_call_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """break_on_tooluse may close the stream at the call, after the usage event."""
+    _mock_responses_client(monkeypatch, _responses_events([_CALL_ITEM], 5))
+    with patch.object(llm_openai, "record_llm_request") as record:
+        gen = llm_openai.stream([Message("user", "hi")], "openai/gpt-5", None)
+        assert "@shell(call_1)" in next(gen)
+        gen.close()
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is True
+    assert record.call_args.kwargs["output_tokens"] == 5
 
 
 @pytest.mark.parametrize("success", [True, False])

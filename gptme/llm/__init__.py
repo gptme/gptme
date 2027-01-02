@@ -36,6 +36,7 @@ from ..util.unrun_results import (
 )
 from ._tool_break import ToolBreakGate
 from .dsml import new_dsml_call_lines, normalize_dsml_tool_calls
+from .empty_response import EmptyResponseError
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -628,6 +629,7 @@ def _reply_after_hooks(
     json_mode = is_output_json()
     if not json_mode and not is_output_quiet():
         rprint(f"{prompt_assistant(agent_name)}: Thinking...", end="\r")
+    empty: EmptyResponseError | None = None
     try:
         response, metadata = _chat_complete(
             generation_msgs,
@@ -638,10 +640,23 @@ def _reply_after_hooks(
             temperature=temperature,
             top_p=top_p,
         )
+    except EmptyResponseError as exc:
+        empty = exc
+        response, metadata = "", exc.metadata
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    # Recover leaked DSML before the empty check, matching _reply_stream.
+    # A markup-only tool call is a real reply; whitespace after recovery is not.
     response = normalize_dsml_tool_calls(response, model=model)
+    if not response.strip():
+        # As in _reply_stream: an empty reply ends the turn or is an error, and
+        # never becomes an empty assistant message.
+        from .recovery import EmptyStreamError
+
+        err = EmptyStreamError(model, metadata, received_output=bool(response))
+        mark_llm_reply_origin(err)
+        raise err from empty
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
         if cut_marker(cut) == REMOVED_MARKER:

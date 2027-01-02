@@ -12,6 +12,7 @@ pytest.importorskip("mcp", reason="mcp extra not installed")
 
 import mcp.types as types
 
+from gptme.llm.empty_response import EmptyResponseError
 from gptme.mcp import agent_tools
 from gptme.mcp.agent_tools import (
     HARD_MAX_TOKENS,
@@ -364,31 +365,79 @@ def test_search_chats_is_bounded_in_time(monkeypatch) -> None:
     assert seen["timeout"] == agent_tools.SEARCH_TIMEOUT_S
 
 
-def test_ask_model_reports_reasoning_that_used_up_max_tokens(monkeypatch) -> None:
-    # A reasoning model that spends a small max_tokens on thinking returns no
-    # content at all, so the provider raises before the reasoning-only check.
-    from gptme.llm.llm_openai import EmptyResponseError
+def _ask_empty_model(monkeypatch, complete) -> str:
+    """Run ask_model through the real reply() with a provider that says nothing."""
+    from types import SimpleNamespace
 
-    def starved(*a):
-        raise EmptyResponseError("length")
+    from gptme import init, llm
+    from gptme.llm import models, recovery
 
-    monkeypatch.setattr(agent_tools, "_ask_model", starved)
-    out = _out(
+    def checked_complete(messages, model, tools, **kwargs):
+        assert messages[-1].content == "x"
+        assert model == "openai/gpt-4o"
+        assert kwargs["max_tokens"] == 50
+        return complete(messages, model, tools, **kwargs)
+
+    monkeypatch.setattr(llm, "_chat_complete", checked_complete)
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    monkeypatch.setattr(init, "init_model", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        models, "get_default_model", lambda: SimpleNamespace(full="openai/gpt-4o")
+    )
+    return _out(
         execute_ask_model(None, None, {"prompt": "x", "model": "m", "max_tokens": "50"})
     )
+
+
+def _starved(*a, **kw):
+    raise EmptyResponseError("length", {"incomplete": True})
+
+
+@pytest.mark.parametrize(
+    "complete", [_starved, lambda *a, **kw: ("", {"incomplete": True})]
+)
+def test_ask_model_reports_reasoning_that_used_up_max_tokens(
+    monkeypatch, complete
+) -> None:
+    # A reasoning model that spends a small max_tokens on thinking returns no
+    # content at all: OpenAI routes raise, Anthropic returns an empty text.
+    out = _ask_empty_model(monkeypatch, complete)
     assert out.startswith("Error: m returned no answer within 50 tokens")
     assert "reasoning counts toward max_tokens" in out
 
 
+def test_ask_model_does_not_blame_max_tokens_for_a_finished_empty_reply(
+    monkeypatch,
+) -> None:
+    # Anthropic's empty `end_turn`: more tokens would not help.
+    out = _ask_empty_model(monkeypatch, lambda *a, **kw: ("", {"model": "m"}))
+    assert out.startswith("Error: EmptyStreamError: ")
+    assert "max_tokens" not in out
+
+
 def test_ask_model_reports_other_empty_responses_as_errors(monkeypatch) -> None:
-    from gptme.llm.llm_openai import EmptyResponseError
+    def filtered(*a, **kw):
+        raise EmptyResponseError("content_filter", {"incomplete": True})
 
-    def empty(*a):
-        raise EmptyResponseError("content_filter")
-
-    monkeypatch.setattr(agent_tools, "_ask_model", empty)
-    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
-    assert out == (
+    assert _ask_empty_model(monkeypatch, filtered) == (
         "Error: EmptyResponseError: LLM returned empty response "
         "(finish_reason=content_filter)"
     )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        ("", "returned no answer"),
+        ("Hello", "[openai/gpt-4o]\nHello"),
+        ("<think>\nprivate reasoning\n</think>\n\nHello", "[openai/gpt-4o]\nHello"),
+    ],
+)
+def test_ask_model_omits_redacted_thinking(monkeypatch, suffix, expected) -> None:
+    # The placeholder is the exact output from Anthropic chat() and stream().
+    raw = "<think redacted>\n\n</think redacted>\n\n" + suffix
+    out = _ask_empty_model(monkeypatch, lambda *a, **kw: (raw, None))
+    assert expected in out
+    assert "<think" not in out
+    assert "private reasoning" not in out

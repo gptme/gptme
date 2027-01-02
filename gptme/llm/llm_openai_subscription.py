@@ -1129,6 +1129,8 @@ def stream(
     # reply() owns the recovery loop when active; nested adapter retries must
     # not multiply its request allowance. Keep the direct-adapter policy intact.
     from .recovery import (
+        EmptyStreamError,
+        empty_reply_is_final,
         notify_retry,
         recovery_active,
         reserve_recovery_request,
@@ -1359,16 +1361,26 @@ def stream(
     # route did not, so its tokens were missing from gptme_tokens_processed and
     # gptme_llm_requests. Subscription pricing keeps the recorded cost at 0.
     base_model, _ = _codex_model_and_effort(model)
+    metadata = cast(MessageMetadata, {**effort_meta, "usage": usage_data})
+    text = "".join(output)
     record_llm_request(
         provider="openai-subscription",
         model=base_model,
+        # Same rule as the caller, which raises EmptyStreamError for no output.
+        success=not _incomplete
+        and (
+            bool(text.strip())
+            or empty_reply_is_final(
+                EmptyStreamError(model, metadata, received_output=bool(text))
+            )
+        ),
         input_tokens=counts.input_tokens,
         output_tokens=counts.output_tokens,
         cache_creation_tokens=counts.cache_creation_tokens,
         cache_read_tokens=counts.cache_read_tokens,
         total_tokens=counts.total_tokens,
     )
-    return cast(MessageMetadata, {**effort_meta, "usage": usage_data})
+    return metadata
 
 
 def chat_with_metadata(
