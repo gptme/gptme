@@ -6,7 +6,6 @@ health checks, and version formatting (both human-readable and JSON).
 
 import importlib.metadata
 import json
-import platform
 from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -61,14 +60,7 @@ class TestExtraInfo:
 
     def test_fields(self):
         names = {f.name for f in fields(ExtraInfo)}
-        assert names == {
-            "name",
-            "installed",
-            "description",
-            "packages",
-            "missing",
-            "unsupported",
-        }
+        assert names == {"name", "installed", "description", "packages", "missing"}
 
 
 class TestInstallInfo:
@@ -559,15 +551,14 @@ class TestGetInstalledExtras:
     @patch("gptme.info._EXTRAS_CACHE", None)
     @patch("gptme.info.importlib.metadata.distribution")
     def test_packages_that_pip_skips_here(self, mock_dist):
-        """Another platform's package isn't missing. One without a version for this
-        Python is, but installing the extra again doesn't help."""
+        """Installing the extra again wouldn't add them, so they aren't missing."""
         dist = MagicMock()
         dist.metadata.get_all.return_value = ["a", "b", "c"]
         dist.requires = [
             "pytest; extra == 'a'",
-            "not-here; sys_platform == 'other' and extra == 'a'",
-            "pytest; extra == 'b'",
-            "too-old; python_version < '3' and extra == 'b'",
+            "other-platform; sys_platform == 'other' and extra == 'a'",
+            "backport; python_version < '3' and extra == 'a'",
+            "backport; python_version < '3' and extra == 'b'",
             "absent<2; python_version < '3' and extra == 'c'",
             "absent>=2; python_version >= '3' and extra == 'c'",
         ]
@@ -579,12 +570,9 @@ class TestGetInstalledExtras:
             return installed[name]
 
         mock_dist.side_effect = find
-        a, b, c = get_installed_extras()
-        python = platform.python_version()
-        assert (a.installed, a.packages) == (True, ["pytest"])
-        assert (b.installed, b.installable) == (False, False)
-        assert b.missing_note == f"too-old (not for Python {python})"
-        assert (c.installed, c.installable, c.missing_note) == (False, True, "")
+        a, c = get_installed_extras()  # nothing to install for b
+        assert (a.name, a.installed, a.packages) == ("a", True, ["pytest"])
+        assert (c.name, c.installed, c.missing) == ("c", False, ["absent"])
 
     @patch("gptme.info.get_installed_extras")
     def test_version_names_the_missing_part(self, mock_extras):

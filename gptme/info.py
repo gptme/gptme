@@ -31,20 +31,12 @@ class ExtraInfo:
     description: str
     packages: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
-    unsupported: list[str] = field(default_factory=list)  # not for this Python
-
-    @property
-    def installable(self) -> bool:
-        """Whether installing the extra adds anything that is missing."""
-        return not self.missing or any(p not in self.unsupported for p in self.missing)
 
     @property
     def missing_note(self) -> str:
-        """What is missing and why, or "" if that is simply the whole extra."""
-        if len(self.missing) == len(self.packages) and not self.unsupported:
-            return ""
-        reason = f" (not for Python {platform.python_version()})"
-        return ", ".join(p + reason * (p in self.unsupported) for p in self.missing)
+        """The missing packages, or "" if that is simply the whole extra."""
+        partly = len(self.missing) < len(self.packages)
+        return ", ".join(self.missing) if partly else ""
 
 
 @dataclass
@@ -117,31 +109,16 @@ def _requirement_package_name(requirement: str) -> str | None:
     return match.group(1)
 
 
-def _excluding_marker(requirement: str, extra: str) -> str | None:
-    """The marker that makes pip skip a requirement of an extra here, if it does."""
+def _add_package(extra: ExtraInfo, requirement: str) -> None:
+    """Add a requirement to an extra, if pip installs it on this Python and platform."""
+    name = _requirement_package_name(requirement)
+    if not name or name in extra.packages:
+        return
     try:
         marker = Requirement(requirement).marker
     except InvalidRequirement:
-        return None
-    if marker is None or marker.evaluate({"extra": extra}):
-        return None
-    return str(marker)
-
-
-def _add_package(extra: ExtraInfo, requirement: str) -> None:
-    """Add a requirement to an extra, unless only other platforms need it."""
-    name = _requirement_package_name(requirement)
-    if not name:
-        return
-    marker = _excluding_marker(requirement, extra.name)
-    if marker is None:
-        if name in extra.unsupported:  # listed once per Python version
-            extra.unsupported.remove(name)
-    elif name in extra.packages or not re.search(r"python_(full_)?version", marker):
-        return
-    else:
-        extra.unsupported.append(name)
-    if name not in extra.packages:
+        marker = None
+    if marker is None or marker.evaluate({"extra": extra.name}):
         extra.packages.append(name)
 
 
