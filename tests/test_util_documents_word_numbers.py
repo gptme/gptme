@@ -20,7 +20,9 @@ _PARTS: tuple[str, ...] = ("numbering", "styles", "comments", "commentsExtended"
 _PARTS += ("header", "footer", "footnotes", "endnotes")
 
 
-def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
+def _word(
+    path: Path, body: str, link: str = "", rels_extra: str = "", **parts: str
+) -> Path:
     rels = "".join(
         f'<Relationship Id="{name}" Type="{_OFFICE}/{name}" Target="{name}.xml"/>'
         for name in _PARTS
@@ -31,6 +33,7 @@ def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
             f'<Relationship Id="link" Type="{_OFFICE}/hyperlink" '
             f'TargetMode="External" Target="{link}"/>'
         )
+    rels += rels_extra
     package = "http://schemas.openxmlformats.org/package/2006/relationships"
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
     with zipfile.ZipFile(path, "w") as z:
@@ -801,6 +804,40 @@ def _after(lines: list[str], part: str) -> list[str]:
 _ALL_PARTS = pytest.mark.parametrize(
     "part", ["footnotes", "endnotes", "comments", "header", "footer"]
 )
+
+
+def test_numbered_headers_that_read_the_same_both_stay(tmp_path: Path) -> None:
+    """``1. Terms`` and ``5. Terms`` are different headers."""
+    start = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="{}"/></w:lvlOverride>'
+    numbering = (
+        _abstract(0, _level(0, "decimal", "%1."))
+        + _num(1, 0, start.format(1))
+        + _num(2, 0, start.format(5))
+    )
+    body = (
+        "<w:p><w:pPr>"
+        '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>'
+        "</w:pPr><w:r><w:t>One</w:t></w:r></w:p>"
+        '<w:sectPr><w:headerReference w:type="default" r:id="h2"/></w:sectPr>'
+    )
+    path = _word(
+        tmp_path / "headers.docx",
+        body,
+        rels_extra=(
+            f'<Relationship Id="h2" Type="{_OFFICE}/header" Target="header2.xml"/>'
+        ),
+        numbering=numbering,
+        header=_p("Terms", 1),
+    )
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("word/header2.xml", f"<w:hdr {_NS}>{_p('Terms', 2)}</w:hdr>")
+    assert _lines(path) == [
+        "[Page header]",
+        "1. Terms",
+        "[Page header]",
+        "5. Terms",
+        "One",
+    ]
 
 
 @_ALL_PARTS

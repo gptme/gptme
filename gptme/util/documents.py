@@ -585,6 +585,16 @@ def _docx(r: _ZipReader) -> DocumentText:
     return DocumentText(out.text(), summary, out.truncated)
 
 
+def _docx_shown(block: DocxParagraph) -> str:
+    """The line ``_docx_add_block`` writes, without the trailing break."""
+    prefix = "#" * block.heading + " " if block.heading else ""
+    if block.number:
+        prefix += block.number + " "
+    elif block.is_list and not prefix:
+        prefix = "  " * block.level + "- "
+    return prefix + block.text
+
+
 def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
     """Render a block, including the formatting charged to the output budget."""
     if isinstance(block, list):
@@ -594,12 +604,7 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
                 out.add_row(["---"] * len(row))
         out.add("")
     elif block.text.strip():
-        prefix = "#" * block.heading + " " if block.heading else ""
-        if block.number:
-            prefix += block.number + " "
-        elif block.is_list and not prefix:
-            prefix = "  " * block.level + "- "
-        out.add(prefix + block.text + "\n")
+        out.add(_docx_shown(block) + "\n")
 
 
 # Wrappers that Word puts around ordinary content: content controls (form fields,
@@ -956,7 +961,7 @@ def _docx_headers_footers(
                 text = "\n".join(
                     "\t".join("\t".join(row) for row in b)
                     if isinstance(b, list)
-                    else b.text
+                    else _docx_shown(b)
                     for b in blocks
                 )
                 # Sections often repeat a text in a part of their own.

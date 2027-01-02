@@ -106,7 +106,9 @@ def odt_numberer(
     """
     lists: dict[str | None, dict[int, _Level]] = {}
     outline: dict[int, _Level] = {}
-    of_paragraph: dict[str | None, str | None] = {}
+    # A paragraph style may name its list style, or take the one it builds on.
+    # None means the attribute is absent, so the parent still applies.
+    paragraph_styles: dict[str | None, tuple[str | None, str | None]] = {}
     for part in parts:
         for el in part.iter():
             kind = _local(el.tag)
@@ -115,7 +117,21 @@ def odt_numberer(
             elif kind == "outline-style":
                 outline = _levels(el)
             elif kind == "style" and _attr(el, "family") == "paragraph":
-                of_paragraph[_attr(el, "name")] = _attr(el, "list-style-name")
+                paragraph_styles[_attr(el, "name")] = (
+                    _attr(el, "list-style-name"),
+                    _attr(el, "parent-style-name"),
+                )
+
+    def list_style_of(name: str | None) -> str | None:
+        for _ in range(_MAX_STYLE_CHAIN):
+            if name not in paragraph_styles:
+                return None
+            listed, name = paragraph_styles[name]
+            if listed is not None:
+                return listed or None
+            if name is None:
+                return None
+        return None
 
     def draw(p: ET.Element, n: int, levels: dict[int, _Level], count: _Count) -> None:
         if n not in levels or not any(text.strip() for text in p.itertext()):
@@ -147,7 +163,35 @@ def odt_numberer(
     def number(root: ET.Element) -> None:
         by_id: dict[str, _Count] = {}
         last: dict[str | None, _Count] = {}
+        # A nested list continues at its own depth. It must not replace the
+        # count a later list of the same style continues.
+        at_level: dict[tuple[str | None, int], _Count] = {}
         headings: _Count = {}
+
+        def open_list(
+            el: ET.Element, n: int, inherited: str | None, parent: _Count | None
+        ) -> None:
+            style = _attr(el, "style-name") or inherited
+            goes_on = _attr(el, "continue-list")
+            if goes_on is not None:
+                count = by_id.get(goes_on, {})
+            elif _attr(el, "continue-numbering") == "true" and parent is None:
+                count = last.get(style, {})
+            elif _attr(el, "continue-numbering") == "true":
+                count = at_level.get((style, n), {})
+            elif parent is not None:
+                # Own dict. The outer item's next step deletes deeper levels,
+                # and that would restart a list that continues this one.
+                count = dict(parent)
+            else:
+                count = {}
+            if parent is None:
+                last[style] = count
+            else:
+                at_level[(style, n)] = count
+            if name := _attr(el, "id"):
+                by_id[name] = count
+            in_list(el, n, style, count)
 
         def in_list(el: ET.Element, n: int, style: str | None, count: _Count) -> None:
             for item in el:
@@ -157,13 +201,12 @@ def odt_numberer(
                 for child in item:
                     kind = _local(child.tag)
                     if kind == "list":
-                        own = _attr(child, "style-name") or style
-                        in_list(child, min(n + 1, _MAX_LEVEL), own, count)
+                        open_list(child, min(n + 1, _MAX_LEVEL), style, count)
                         continue
                     if kind in ("p", "h") and not counted:
                         # Only the first paragraph of an item has the number.
                         counted = True
-                        name = style or of_paragraph.get(_attr(child, "style-name"))
+                        name = style or list_style_of(_attr(child, "style-name"))
                         levels = lists.get(name, {})
                         start = _number(item, "start-value", -1)
                         step(n, levels, count, start if start >= 0 else None)
@@ -178,18 +221,7 @@ def odt_numberer(
             for child in el:
                 kind = _local(child.tag)
                 if kind == "list":
-                    style = _attr(child, "style-name")
-                    goes_on = _attr(child, "continue-list")
-                    if goes_on is not None:
-                        count = by_id.get(goes_on, {})
-                    elif _attr(child, "continue-numbering") == "true":
-                        count = last.get(style, {})
-                    else:
-                        count = {}
-                    last[style] = count
-                    if name := _attr(child, "id"):
-                        by_id[name] = count
-                    in_list(child, 1, style, count)
+                    open_list(child, 1, None, None)
                     continue
                 if kind == "h" and _attr(child, "is-list-header") != "true":
                     n = _number(child, "outline-level", 1, _MAX_LEVEL)
@@ -333,8 +365,10 @@ def ods_comments(
                 if value := _one_line(text_of(cell).strip()[:100]):
                     where += f" ({value})"
                 comments += [(where, odf_comment(el, text_of)) for el in found]
-            col += _number(cell, "number-columns-repeated", 1)
-        row += _number(line, "number-rows-repeated", 1)
+            # A repeat here is a coordinate, not a loop. The usual cap would
+            # put a comment after 1,048,574 empty rows on the wrong cell.
+            col += _number(cell, "number-columns-repeated", 1, 10**9)
+        row += _number(line, "number-rows-repeated", 1, 10**9)
     return comments
 
 

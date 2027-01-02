@@ -79,6 +79,60 @@ def test_clauses_of_a_contract_have_their_numbers(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "again",
+    ['text:continue-list="sub"', 'text:continue-numbering="true"'],
+)
+def test_nested_list_continues_after_the_outer_item_moves_on(
+    tmp_path: Path, again: str
+) -> None:
+    """The next outer item drops deeper counts. A nested list that continues must not."""
+    levels = _style(
+        _level(1, "1", 'style:num-suffix="."'),
+        _level(2, "1", 'style:num-suffix="."'),
+    )
+    first = _list("a", "b", more='xml:id="sub"')
+    body = _list(
+        f"<text:p>outer one</text:p>{first}",
+        f"<text:p>outer two</text:p>{_list('c', more=again)}",
+    )
+    assert _lines(tmp_path, body, levels) == [
+        "1. outer one",
+        "1. a",
+        "2. b",
+        "2. outer two",
+        "3. c",
+    ]
+
+
+def test_a_nested_list_does_not_take_the_outers_count(tmp_path: Path) -> None:
+    sub = _list("inner", more="")
+    body = _list(f"<text:p>a</text:p>{sub}", "b") + _list(
+        "c", more='text:style-name="L" text:continue-numbering="true"'
+    )
+    assert _lines(tmp_path, body, _CLAUSES) == ["1. a", "1.1 inner", "2. b", "3. c"]
+
+
+def test_paragraph_style_keeps_the_list_style_it_builds_on(tmp_path: Path) -> None:
+    def styles(derived: str) -> str:
+        return (
+            '<style:style style:name="Base" style:family="paragraph" '
+            'style:list-style-name="L"/>'
+            '<style:style style:name="Derived" style:family="paragraph" '
+            f'style:parent-style-name="Base" {derived}/>'
+            + _style(_level(1, "1", 'style:num-suffix="."'))
+            + _style(_level(1, "a", 'style:num-suffix=")"'), name="M")
+        )
+
+    item = '<text:p text:style-name="Derived">{}</text:p>'
+    body = _list(item.format("Terms"), item.format("Pay"), more="")
+    assert _lines(tmp_path, body, styles("")) == ["1. Terms", "2. Pay"]
+    assert _lines(tmp_path, body, styles('style:list-style-name="M"')) == [
+        "a) Terms",
+        "b) Pay",
+    ]
+
+
 def test_lists_count_on_or_start_again(tmp_path: Path) -> None:
     first = 'xml:id="one" text:style-name="L"'
     body = (
@@ -336,6 +390,23 @@ def test_comments_of_a_sheet_name_their_cell(tmp_path: Path) -> None:
         *("[Comments]", "AB5 (500): Eva: Too high", "Ask Bo"),
         *("A6: Eva: Too high", "Ask Bo"),
     ]
+
+
+def test_sheet_comment_after_empty_repeated_rows_keeps_its_row(
+    tmp_path: Path,
+) -> None:
+    """An empty repeated row is not drawn, and it still moves the next comment."""
+    skipped = (
+        '<table:table-row table:number-rows-repeated="1048574">'
+        "<table:table-cell/></table:table-row>"
+    )
+    commented = (
+        "<table:table-row><table:table-cell>"
+        f"<text:p>Fee</text:p>{_COMMENT}</table:table-cell></table:table-row>"
+    )
+    body = f'<table:table table:name="Budget">{skipped}{commented}</table:table>'
+    lines = _lines(tmp_path, body, kind="spreadsheet")
+    assert "A1048575 (Fee): Eva: Too high" in lines
 
 
 @pytest.mark.parametrize(
