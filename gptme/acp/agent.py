@@ -2236,6 +2236,9 @@ class GptmeAgent:
             ) -> str | None:
                 """Run a part of the turn in the worker thread, then save its messages."""
                 turn.hooks_write_log = hooks
+                # The last part's messages are saved; a Stop while this one is
+                # still queued must not hand them back.
+                turn.completed = []
                 worker = loop.run_in_executor(None, ctx.run, in_turn, work)
                 response_msgs, reason = await self._await_turn(turn, worker, log)
                 if worker.done():
