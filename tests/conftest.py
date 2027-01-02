@@ -203,6 +203,9 @@ def pytest_configure(config):
     # A developer's own setting: it would report the suite's runs, and adds
     # 1.5 seconds to each gptme process that a test starts
     os.environ.pop("GPTME_TELEMETRY_ENABLED", None)
+    # Agent launchers set this for their own session. It turns off the file
+    # attachments that the tests check.
+    os.environ.pop("GPTME_DISABLE_PATH_INCLUDE", None)
 
 
 def pytest_exception_interact(node, call, report):
