@@ -25,6 +25,7 @@ from gptme.logmanager import LogManager
 from gptme.message import Message, get_output_format, set_output_format
 from gptme.tools import init_tools
 from gptme.tools.complete import SessionCompleteException
+from gptme.tui import app as tui_app
 from gptme.tui.app import (
     AssistantMessage,
     ChatInput,
@@ -239,6 +240,49 @@ async def test_compaction_leaves_the_history_you_are_reading(compact_after_tool)
         chat.scroll_end(animate=False, immediate=True)
         await _until(pilot, lambda: _shown(app, "compacted"))
         assert not _shown(app, "original")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_compaction_inside_a_step_is_shown(make_app, monkeypatch, fails):
+    """A step compacts by itself to recover from a context overflow."""
+    real = tui_app.step
+
+    def compacting_step(log, *args, **kwargs):
+        app.manager.create_view("short", [Message("assistant", "compacted")])
+        app.manager.switch_view("short")
+        if fails:
+            raise RuntimeError("provider down")
+        yield from real(log, *args, **kwargs)
+
+    monkeypatch.setattr(tui_app, "step", compacting_step)
+    app = make_app([Message("user", "hi"), Message("assistant", "original")])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _until(pilot, lambda: _shown(app, "original"))
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: _shown(app, "compacted") and not app.generating)
+        assert not _shown(app, "original")
+
+
+@pytest.mark.asyncio
+async def test_step_limit_during_compaction_is_not_done(make_app, monkeypatch):
+    """The limit stops the turn before the summary that compaction asked for."""
+    monkeypatch.setattr(
+        "gptme.tools.autocompact.hook.get_context_budget", lambda *a, **k: 3000
+    )
+    monkeypatch.setenv("GPTME_MAX_STEPS", "1")
+    history = [
+        Message(role, f"{i} " + "some words " * 500)
+        for i in range(20)
+        for role in ("user", "assistant")
+    ]
+    app = make_app([Message("system", "You are a bot"), *history])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: len(_replies(app)) > 20 and not app.generating)
+        asked = app.manager.log[-1].metadata or {}
+        assert "compaction_checkpoint_view" in asked
+        assert app._terminal_outcome == "idle"
 
 
 @pytest.mark.asyncio

@@ -4272,6 +4272,7 @@ class GptmeApp(App):
         self.highlight = _highlight_default()
         self.group_turns = _group_turns_default()
         self._rebuild_pending = False  # see _rebuild_chat
+        self._drawn_view: str | None = None  # the compacted view in the chat, if any
         # notices shown meanwhile (not in the log): re-shown after the rebuild
         self._notices_since_pending: list[tuple[str, bool]] = []
         # the last chat item's place in the turn (see _place_in_turn)
@@ -4909,6 +4910,7 @@ class GptmeApp(App):
 
     def _start_history(self) -> list[Message]:
         """Prepare an empty chat for the log. Returns the messages to show in it."""
+        self._drawn_view = self.manager.current_view
         chat = self.query_one("#chat", VerticalScroll)
         msgs = [m for m in self.manager.log if self.show_hidden or not m.hide]
         if len(msgs) > MAX_INITIAL_MESSAGES:
@@ -6069,27 +6071,37 @@ class GptmeApp(App):
         for text, error in notices:
             self._show_info(text, error=error)
 
-    def _redraw_compacted(self) -> None:
-        """Show the compacted log between two steps. In the worker.
+    def _view_changed(self) -> bool:
+        """Whether the log was compacted since it was drawn, by a hook or by a
+        step recovering from a context overflow."""
+        # scrollback can't be rewritten
+        return not self.inline and self.manager.current_view != self._drawn_view
+
+    def _redraw_compacted(self) -> bool:
+        """Show a compacted log between two steps. In the worker.
 
         Drawn a few messages at a time: a long chat takes a second or more,
-        and the user may be typing.
+        and the user may be typing. False if there was nothing to draw, or not
+        now.
         """
         msgs = self.call_from_thread(self._start_redraw)
+        if msgs is None:
+            return False
         for start in range(0, len(msgs), REDRAW_BATCH):
             if self._quitting:
-                return
+                break
             self.call_from_thread(
                 self._redraw_batch,  # type: ignore[arg-type]
                 msgs[start : start + REDRAW_BATCH],
             )
+        return True
 
-    def _start_redraw(self) -> list[Message]:
-        if self.inline:
-            return []
+    def _start_redraw(self) -> list[Message] | None:
+        if not self._view_changed():
+            return None
         if self._reading_back():
             self._rebuild_pending = True  # see _rebuild_when_back
-            return []
+            return None
         # The step is over, so nothing streams into the widgets removed here.
         self._clear_stream_view()
         self._clear_tool_placeholder()
@@ -6491,6 +6503,7 @@ class GptmeApp(App):
 
                 if not self._run_hooks(manager, finish_step):
                     break
+                goes_on = follow_up.goes_on(manager)
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
                     self.call_from_thread(
@@ -6498,15 +6511,12 @@ class GptmeApp(App):
                         f"Reached max steps limit ({max_steps}), stopping.",
                     )
                     # Mirror the natural-exit check: a step-boundary exit on a
-                    # nonempty final response (no pending runnable tools) is a
-                    # completion, not an abandonment.
+                    # nonempty final response (no tools or compaction pending)
+                    # is a completion, not an abandonment.
                     if (
                         response is not None
                         and response.content.strip()
-                        and not any(
-                            t.is_runnable or t.call_id
-                            for t in ToolUse.iter_from_content(response.content)
-                        )
+                        and not goes_on
                     ):
                         outcome = "completed"
                     else:
@@ -6517,7 +6527,6 @@ class GptmeApp(App):
                         self._terminal_outcome = "idle"
                     self._run_hooks(manager, turn_post)
                     break
-                goes_on = follow_up.goes_on(manager)
                 # A reply that reports what no tool did gets one more step.
                 if not follow_up.compacting and (
                     correction := correction_after_step(
@@ -6610,9 +6619,8 @@ class GptmeApp(App):
         if interrupted := self._interrupt_event.is_set():
             self._terminal_outcome = "idle"
             manager.append(Message("system", INTERRUPT_CONTENT))
-        if manager.current_view != view:  # compacted: the log is another one
-            self._redraw_compacted()
-        else:
+        # If these hooks compacted, the messages are in another log.
+        if not self._redraw_compacted() and manager.current_view == view:
             for msg in manager.log.messages[before:]:
                 self.call_from_thread(self._on_step_message, msg)
         return not interrupted
@@ -6924,7 +6932,9 @@ class GptmeApp(App):
         self._stop_running_tool()
         self._provisional_assistant = None
         self._settle_tool_placeholder(running)
-        self._rebuild_when_back()  # a display change made during the turn
+        if self._view_changed():
+            self._rebuild_pending = True  # e.g. compacted in a step that failed
+        self._rebuild_when_back()  # or a display change made during the turn
         await self._dispatch_queue()
 
     def _settle_tool_placeholder(self, running: _RunningTool | None) -> None:
