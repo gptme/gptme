@@ -14,6 +14,17 @@ export function keepPromptState(conversationId: string, edited: Message[]): Mess
     const known = local.find(
       (candidate) => candidate.content === entry.content && sameLogMessage(candidate, entry)
     );
-    return known ? { ...known, ...entry, timestamp: known.timestamp } : entry;
+    if (!known) return entry;
+    // The server owns every serialized field, including omitted/cleared values.
+    // Only identity and window-local send/retry state survive an unchanged prompt.
+    return {
+      ...entry,
+      timestamp: known.timestamp,
+      _status: known._status,
+      _error: known._error,
+      _retry: known._retry,
+      _sendId: known._sendId,
+      _savedAt: known._savedAt,
+    };
   });
 }

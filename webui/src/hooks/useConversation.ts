@@ -1098,8 +1098,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onConversationEdited: (data) => {
               const branches = { ...data.branches };
-              // A truncating edit starts the turn anew: nothing of the old one stays.
-              if (!data.truncated && branches.main) {
+              // Even a truncation can arrive after this window has prepared a
+              // new generation from its HTTP response. Keep surviving prompts.
+              if (branches.main) {
                 branches.main = keepPromptState(conversationId, branches.main);
               }
               updateBranches(conversationId, branches);
