@@ -416,7 +416,8 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
     tail = content[start:]
     partial = tail.rfind("<")
     if (
-        partial >= pos - start
+        streaming
+        and partial >= pos - start
         and tail[partial:].startswith(("<｜", "</｜"))
         and any(
             marker.startswith(tail[partial:]) for marker in ("<｜DSML｜", "</｜DSML｜")
@@ -902,6 +903,14 @@ def _streaming_all_segments(buffer: str) -> list[tuple[str, str]]:
                         if part.strip():
                             out.append(("tool_call" if is_call else "prose", part))
     return out
+
+
+def _preview_segments(buffer: str) -> list[tuple[str, str]]:
+    # As in the final transcript, recognize tool calls before folding drafts.
+    return [
+        (kind, text if kind == "tool_call" else _display_reply(text, streaming=True))
+        for kind, text in _streaming_all_segments(buffer)
+    ]
 
 
 def _native_call_spans(
@@ -1795,12 +1804,11 @@ class StreamingMessage(Vertical):
     def _update_hidden_segments(self) -> None:
         if not self.is_mounted:
             return
-        display = _display_reply(self._buffer, streaming=True)
-        segments = _streaming_all_segments(display)
+        segments = _preview_segments(self._buffer)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             # Body mode is safe only without tool payloads. Showing reasoning
             # must not also expand a large native JSON or file-writing call.
-            content = display.strip()
+            content = _display_reply(self._buffer, streaming=True).strip()
             if self._body.content != Text(content or "Generating…"):
                 self._body.update(Text(content or "Generating…"))
             self._body.display = True
@@ -1900,7 +1908,7 @@ class StreamingMessage(Vertical):
 
     def _sync_body(self, shown: bool = False) -> None:
         """Show the body ("Generating…") until a segment row is on screen."""
-        segments = _streaming_all_segments(_display_reply(self._buffer, streaming=True))
+        segments = _preview_segments(self._buffer)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             return  # body mode: the body shows the stream itself
         rows = self._segments[: len(segments)]
@@ -6979,14 +6987,14 @@ class GptmeApp(App):
             placeholder.remove()
 
     def _stream_preview(self) -> str:
-        display = _display_reply(self._stream_text, streaming=True)
-        segments = _streaming_all_segments(display)
+        segments = _preview_segments(self._stream_text)
         if any(kind == "tool_call" for kind, _ in segments):
             return "\n".join(
                 _streaming_tool_stub(text) if kind == "tool_call" else text
                 for kind, text in segments
                 if kind != "thinking" or self.show_thinking
             )
+        display = _display_reply(self._stream_text, streaming=True)
         if self.show_thinking:
             return display
         return _strip_thinking(display)

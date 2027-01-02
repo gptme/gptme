@@ -76,7 +76,9 @@ def test_interrupted_stream_and_inline_tool() -> None:
 
     from gptme.message import Message
     from gptme.tools import init_tools
-    from gptme.tui.app import renderables_for_message
+    from gptme.tui.app import _preview_segments, renderables_for_message
+
+    assert _display_reply("literal <｜DS") == "literal <｜DS"
 
     for tag in ("calls", "invoke", "parameter"):
         assert _display_reply(f"<｜DSML｜ {tag}>\n\nanswer", streaming=True).endswith(
@@ -91,6 +93,10 @@ def test_interrupted_stream_and_inline_tool() -> None:
         and isinstance(item.renderable, Syntax)
         and "echo visible" in item.renderable.code
         for item in renderables_for_message(msg)
+    )
+    assert any(
+        kind == "tool_call" and "echo visible" in text
+        for kind, text in _preview_segments(msg.content)
     )
 
 
