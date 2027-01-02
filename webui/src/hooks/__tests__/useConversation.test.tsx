@@ -3238,10 +3238,32 @@ describe('useConversation', () => {
     ['', 'streamed'],
     [' after a reconnect completed its row', 'folded'],
     [' without generation_started or tokens', 'missing'],
+    [' after a reconnected reply finished and the next stream was missed', 'rebound'],
   ])(
     'replaces the streamed text with its saved copy when the provider fails%s',
     async (_, delivery) => {
       const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      if (delivery === 'rebound') {
+        act(() => {
+          const initial = conversations$.get('chat-placeholder')!.data.log.peek()[0];
+          replaceLog('chat-placeholder', [
+            initial,
+            {
+              role: 'assistant',
+              content: 'Earlier',
+              timestamp: '2026-06-07T00:00:01Z',
+              isComplete: false,
+            } as Message,
+          ]);
+          eventHandlers!.onToken!(' reply');
+          eventHandlers!.onMessageComplete!({
+            role: 'assistant',
+            content: 'Earlier reply',
+            timestamp: '2026-06-07T00:00:01Z',
+          });
+        });
+      }
       await act(async () => {
         await result.current.sendMessage({ message: 'A story' });
       });
@@ -3263,7 +3285,8 @@ describe('useConversation', () => {
           .get()
           .filter((message) => message.role === 'assistant')
           .map((message) => message.content);
-      if (delivery !== 'missing') {
+      const earlier = delivery === 'rebound' ? ['Earlier reply'] : [];
+      if (delivery !== 'missing' && delivery !== 'rebound') {
         act(() => {
           eventHandlers!.onMessageStart!();
           eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
@@ -3280,13 +3303,13 @@ describe('useConversation', () => {
         eventHandlers!.onMessageAdded!(system(`Error: ${error}`, false));
         eventHandlers!.onError!(error, saved);
       });
-      expect(shown()).toEqual([saved.content]);
+      expect(shown()).toEqual([...earlier, saved.content]);
       const roles = log$.get().map((message) => message.role);
       expect(roles.slice(-4)).toEqual(['user', 'assistant', 'system', 'system']);
 
       // A replay of the event after a reconnect adds nothing.
       act(() => eventHandlers!.onError!(error, saved));
-      expect(shown()).toEqual([saved.content]);
+      expect(shown()).toEqual([...earlier, saved.content]);
 
       const prompt = log$.get().find((message) => message.content === 'A story')!;
       expect(prompt._status).toBe('failed');

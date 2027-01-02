@@ -565,6 +565,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 }
                 clearUnconfirmedStepFailure(conversationId);
               }
+              // A later generation may miss its start: it must not own this finished row.
+              streamingTimestamp = undefined;
 
               // Fallback: clear generating state after 100ms to allow onToolPending to
               // fire first. On updated servers this timer is cancelled and superseded by
