@@ -186,7 +186,7 @@ class ConversationResponse(BaseModel):
     workspace: str = Field(..., description="Workspace path")
     session: dict | None = Field(
         None,
-        description="Most-recently-active session state (id, generating, last_error); omitted when no session exists",
+        description="Most-recently-active session state (id, generating, last_error, running_job_since); omitted when no session exists",
     )
 
 

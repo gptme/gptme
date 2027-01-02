@@ -582,6 +582,33 @@ def test_session_list_names_the_start_of_a_running_command(
         sb.reset_background_jobs(cid, all_conversations=False)
 
 
+def test_conversation_says_that_a_background_command_runs(
+    v2_conv, client: FlaskClient, monkeypatch
+):
+    """Idle after "waiting for the job" must not read the same as done."""
+    from gptme.tools import shell_background as sb
+
+    cid = v2_conv["conversation_id"]
+    url = f"/api/v2/conversations/{cid}?limit=1"
+
+    first = client.get(url)
+    assert first.get_json()["session"]["running_job_since"] is None
+    monkeypatch.setattr(sb, "_current_conversation_id", lambda: cid)
+    try:
+        job = sb.start_background_job("sleep 60")
+        # The log didn't change, so a cached answer must not hide the job.
+        second = client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert second.status_code == 200
+        since = datetime.fromisoformat(
+            second.get_json()["session"]["running_job_since"]
+        )
+        assert since.timestamp() == pytest.approx(job.start_time, abs=0.001)
+        job.kill()
+        assert client.get(url).get_json()["session"]["running_job_since"] is None
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
 def test_v2_api_root_provider_configured(client: FlaskClient, monkeypatch):
     """provider_configured reflects whether get_default_model() returns a model."""
     from gptme.llm.models.types import ModelMeta

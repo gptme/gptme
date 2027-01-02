@@ -1529,6 +1529,16 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
+def _running_job_since(conversation_id: str) -> str | None:
+    """When the newest shell command still running in the background was started."""
+    from ..tools.shell_background import running_job_since
+
+    since = running_job_since(conversation_id)
+    if since is None:
+        return None
+    return datetime.fromtimestamp(since, tz=timezone.utc).isoformat()
+
+
 def _latest_session_state(conversation_id: str) -> dict | None:
     """State of the conversation's running or latest step, if any.
 
@@ -1536,6 +1546,9 @@ def _latest_session_state(conversation_id: str) -> dict | None:
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
+
+    ``running_job_since`` tells an agent that waits for its own background job
+    from one that is done: both are idle after an assistant message.
     """
     latest = SessionManager.latest_step_session(conversation_id)
     if latest is None:
@@ -1544,6 +1557,7 @@ def _latest_session_state(conversation_id: str) -> dict | None:
         "id": latest.id,
         "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
+        "running_job_since": _running_job_since(conversation_id),
     }
 
 
@@ -1588,7 +1602,6 @@ def api_sessions_list():
     newest shell command still running in the background, or null.
     """
     from ..dirs import get_logs_dir
-    from ..tools.shell_background import running_job_since
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1613,8 +1626,6 @@ def api_sessions_list():
         if session.generating and session.generating_since:
             elapsed_seconds = (now - session.generating_since).total_seconds()
 
-        job_since = running_job_since(conversation_id) if conversation_id else None
-
         result.append(
             {
                 "id": session_id,
@@ -1626,9 +1637,7 @@ def api_sessions_list():
                 "created_at": session.created_at.isoformat(),
                 "last_activity": session.last_activity.isoformat(),
                 "running_job_since": (
-                    datetime.fromtimestamp(job_since, tz=timezone.utc).isoformat()
-                    if job_since is not None
-                    else None
+                    _running_job_since(conversation_id) if conversation_id else None
                 ),
             }
         )
