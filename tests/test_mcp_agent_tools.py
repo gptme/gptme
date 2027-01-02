@@ -424,3 +424,20 @@ def test_ask_model_reports_other_empty_responses_as_errors(monkeypatch) -> None:
         "Error: EmptyResponseError: LLM returned empty response "
         "(finish_reason=content_filter)"
     )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    [
+        ("", "returned no answer"),
+        ("Hello", "[openai/gpt-4o]\nHello"),
+        ("<think>\nprivate reasoning\n</think>\n\nHello", "[openai/gpt-4o]\nHello"),
+    ],
+)
+def test_ask_model_omits_redacted_thinking(monkeypatch, suffix, expected) -> None:
+    # The placeholder is the exact output from Anthropic chat() and stream().
+    raw = "<think redacted>\n\n</think redacted>\n\n" + suffix
+    out = _ask_empty_model(monkeypatch, lambda *a, **kw: (raw, None))
+    assert expected in out
+    assert "<think" not in out
+    assert "private reasoning" not in out

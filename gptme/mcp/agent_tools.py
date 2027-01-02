@@ -180,7 +180,7 @@ def _capture_thread_output(buffer: io.StringIO) -> Iterator[None]:
         sys.stdout, sys.stderr = stdout, stderr
 
 
-_OPENER = re.compile(r"\s*<(think(?:ing)?)>")
+_OPENER = re.compile(r"\s*<(think(?:ing| redacted)?)>")
 # Written by the Anthropic provider inside a block, just before its closing tag.
 _SIGNED_FOOTER = re.compile(
     r"<!-- think-sig: chars=([0-9]{1,12}) crc32=([0-9a-f]{8}) -->\n</think(?:ing)?>"

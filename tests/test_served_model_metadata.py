@@ -968,17 +968,23 @@ def test_empty_responses_reply_counts_usage_as_failed(
     assert record.call_args.kwargs["output_tokens"] == 50
 
 
+@pytest.mark.parametrize("phase", [None, "final_answer"])
+@pytest.mark.parametrize("part_type", ["output_text", "refusal"])
 def test_unparsable_responses_reply_still_counts_usage(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, phase: str | None, part_type: str
 ) -> None:
-    part = {"type": "output_text", "text": None}
+    part = {
+        "type": part_type,
+        "text" if part_type == "output_text" else "refusal": None,
+    }
+    message: dict[str, Any] = {"type": "message", "content": [part]}
+    if phase is not None:
+        message["phase"] = phase
     response = SimpleNamespace(
         model="gpt-5",
         status="completed",
         usage=_responses_usage(),
-        output=[
-            {"type": "message", "phase": "final_answer", "content": [part]},
-        ],
+        output=[message],
     )
     _mock_responses_client(monkeypatch, response)
     with (
