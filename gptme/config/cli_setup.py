@@ -24,6 +24,7 @@ from ..tools import (
 )
 from ..tools._allowlist import (
     TOOL_PRESETS,
+    apply_spec_to_configured_tools,
     canonicalize_relative_spec,
     excludes_complete,
     expand_tool_allowlist_presets,
@@ -345,6 +346,17 @@ def setup_config_from_cli(
                 allowlist_spec = ""
             else:
                 allowlist_spec = _parse_tool_setting(tools_env)
+    elif allowlist_spec is not None and allowlist_spec.startswith(("+", "-")):
+        # ``--tools=-x`` changes the configured tools, not the built-in defaults:
+        # those would bring back tools that the setting leaves out.
+        if tools_env := config.get_env("TOOL_ALLOWLIST"):
+            _parse_tool_setting(tools_env)  # names the setting if it is invalid
+            try:
+                allowlist_spec = apply_spec_to_configured_tools(
+                    allowlist_spec, tools_env
+                )
+            except ValueError as e:
+                raise ToolSettingError(f"TOOL_ALLOWLIST {tools_env!r}: {e}") from e
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -639,7 +651,10 @@ def setup_config_from_cli(
         # Without tools, the answer is all there is to wait for. As the only tool,
         # `complete` can get called instead of answering.
         answer_only = stop_on_answer and not tools
-        if not answer_only and not excludes_complete(allowlist_spec):
+        # ``--tools=-complete`` counts after it was merged into TOOL_ALLOWLIST, too.
+        if not answer_only and not (
+            excludes_complete(allowlist_spec) or excludes_complete(tool_allowlist)
+        ):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
         # no provenance predate this feature and remain explicit boundaries.

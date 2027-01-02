@@ -873,7 +873,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
         metavar="TOOL",
         tool_allowlist_semantics=True,
     ),
-    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
+    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). If TOOL_ALLOWLIST is set, both start from it instead. Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )
 @click.option(
     "--agent-profile",

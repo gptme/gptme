@@ -192,13 +192,19 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
-Relative selections (``+tool`` / ``-tool``) are stored as that expression and
-re-resolved against the current default toolset when the conversation is
-resumed — so a tool that later becomes a default is included, and ``-watch``
-keeps excluding watch. Custom tool-file paths in a relative selector are stored
-absolute so resume does not depend on the later cwd. An exact list, ``none``,
-or a named preset is a frozen boundary. ``/tools load`` replaces a stored
-selector with the resolved names.
+If ``TOOL_ALLOWLIST`` is set, ``--tools +tool`` and ``--tools=-tool`` start from
+that list, not from the defaults. With ``TOOL_ALLOWLIST = "read,save"``,
+``--tools=-save`` leaves only ``read``. An exact list such as ``--tools shell``
+replaces the setting. The resulting list is stored as an exact list, unless
+``TOOL_ALLOWLIST`` is relative itself.
+
+Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
+expression and re-resolved against the current default toolset when the
+conversation is resumed — so a tool that later becomes a default is included,
+and ``-watch`` keeps excluding watch. Custom tool-file paths in a relative
+selector are stored absolute so resume does not depend on the later cwd. An
+exact list, ``none``, or a named preset is a frozen boundary. ``/tools load``
+replaces a stored selector with the resolved names.
 
 ``gptme-server serve --tools`` takes the same syntax. There the result is also the
 limit for every conversation: a client can pick from these tools, but not add

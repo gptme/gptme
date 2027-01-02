@@ -273,6 +273,32 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
     return ",".join(tools)
 
 
+def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
+    """Resolve a ``+a``/``-a`` spec against a configured ``TOOL_ALLOWLIST`` value.
+
+    Like :func:`apply_spec_to_profile_tools`, but an excluded tool that the list
+    doesn't have is no error, as with an exclusion from the defaults.
+
+    Raises:
+        ValueError: if the value is invalid, or a pattern in it may still match an
+            excluded tool.
+    """
+    if any(part.strip() for part in configured.split(",")):
+        base = parse_tool_specs([configured])
+        if base is None:
+            return spec  # a lone sign: the defaults
+    else:
+        base = ""  # only separators: no tools
+    if not base.startswith(("+", "-")):
+        names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
+        excluded = relative_spec_exclusions(spec)
+        kept = [name for name in names if name not in excluded]
+        _reject_overlapping_profile_exclusions(kept, excluded)
+        kept += [t for t in relative_spec_additions(spec) if t not in kept]
+        return ",".join(kept)
+    return apply_spec_to_profile_tools(spec, [configured])
+
+
 def _reject_overlapping_profile_exclusions(
     selectors: list[str], excluded: Iterable[str]
 ) -> None:
