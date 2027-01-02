@@ -372,6 +372,9 @@ nitpick_ignore = [
     # TYPE_CHECKING-only types of private runtime fields on ToolUse
     ("py:class", "LoadDefinition"),
     ("py:class", "RegistryResolution"),
+    # TYPE_CHECKING-only types of CommandContext.ask, named without their module
+    ("py:class", "ElicitationRequest"),
+    ("py:class", "ElicitationResponse"),
     ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),
     ("py:class", "gptme.tools.python.T"),

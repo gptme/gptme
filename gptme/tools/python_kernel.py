@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..util.install import get_extras_install_command
+from ..util.interrupt import hold_thread_interrupt
 from ..util.processes import list_processes
 from ..util.workspace import current_workspace
 from .shell_memory import Target as MemoryTarget
@@ -818,19 +819,11 @@ class KernelBackend:
         if extra_env:
             start_kwargs["env"] = extra_env
         try:
-            self._km.start_kernel(**start_kwargs)
-            self._kc = self._km.client()
-            self._kc.start_channels()
-            self._kc.wait_for_ready(timeout=30)
+            # No second try for uv: without a network it takes 8 s to give up, and
+            # the fallback below comes next. So a port taken from a uv kernel, which
+            # is rare, still ends in gptme's Python.
+            self._start_kernel(start_kwargs, retry=not using_uv)
         except Exception as exc:
-            if self._kc is not None:
-                # Stop the failed client's channels before replacing it, so
-                # repeated failures don't leak sockets and heartbeat threads.
-                with contextlib.suppress(Exception):
-                    self._kc.stop_channels()
-                self._kc = None
-            with contextlib.suppress(Exception):
-                self._km.shutdown_kernel(now=True)
             if using_uv and default_kernel_argv is not None:
                 # The uv path can fail (e.g. an offline environment with no warm
                 # uv cache). Retry with the default spec so a working kernel is
@@ -844,17 +837,8 @@ class KernelBackend:
                 if self._km.kernel_spec is not None:
                     self._km.kernel_spec.argv = default_kernel_argv
                 try:
-                    self._km.start_kernel(**start_kwargs)
-                    self._kc = self._km.client()
-                    self._kc.start_channels()
-                    self._kc.wait_for_ready(timeout=30)
+                    self._start_kernel(start_kwargs, retry=True)
                 except Exception as exc2:
-                    if self._kc is not None:
-                        with contextlib.suppress(Exception):
-                            self._kc.stop_channels()
-                        self._kc = None
-                    with contextlib.suppress(Exception):
-                        self._km.shutdown_kernel(now=True)
                     raise RuntimeError(f"Kernel failed to start: {exc2}") from exc2
             else:
                 raise RuntimeError(f"Kernel failed to start: {exc}") from exc
@@ -895,6 +879,42 @@ class KernelBackend:
         # Register the guard only once the kernel is up and bootstrapped, so a
         # failed start never leaves _started set with a half-initialized kernel.
         self._watch_memory()
+
+    def _start_kernel(self, start_kwargs: dict, *, retry: bool) -> None:
+        """Start ``self._km`` and wait until it answers; clean up if it doesn't.
+
+        With *retry*, a kernel that ends before it answers is started once more.
+        jupyter_client picks free ports, and the kernel opens them about a second
+        later. If another program took one in between, the kernel ends with
+        "Address already in use". The second start picks new ports.
+        """
+        from jupyter_client import KernelManager
+
+        assert self._km is not None
+        try:
+            self._km.start_kernel(**start_kwargs)
+            self._kc = self._km.client()
+            self._kc.start_channels()
+            self._kc.wait_for_ready(timeout=30)
+        except Exception as exc:
+            ended = isinstance(exc, RuntimeError) and not self._km.is_alive()
+            if self._kc is not None:
+                # Stop the failed client's channels before replacing it, so
+                # repeated failures don't leak sockets and heartbeat threads.
+                with contextlib.suppress(Exception):
+                    self._kc.stop_channels()
+                self._kc = None
+            with contextlib.suppress(Exception):
+                self._km.shutdown_kernel(now=True)
+            if not (retry and ended):
+                raise
+            logger.warning("Kernel ended while starting (%s); trying once more", exc)
+            # A manager keeps its ports for life, so this needs a new one.
+            spec = self._km.kernel_spec
+            self._km = KernelManager()
+            if spec is not None:
+                self._set_kernel_cmd(spec.argv)
+            self._start_kernel(start_kwargs, retry=False)
 
     def _watch_memory(self) -> None:
         """Have the shell memory guard watch the kernel's process group.
@@ -1112,7 +1132,7 @@ class KernelBackend:
                 break
             try:
                 # Short poll so we don't block too long after an external interrupt
-                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
+                msg = self._next_iopub_msg(timeout=min(remaining, 0.5))
             except Exception:
                 # No iopub message within the poll window. A kernel killed by
                 # the memory guard, OOM or a crash sends nothing: check it is
@@ -1152,22 +1172,16 @@ class KernelBackend:
                 visible_images.clear()
                 clear_images_pending = False
 
-            if msg_type == "stream":
-                self._add_stream_text(content)
-
-            elif msg_type == "execute_result":
+            # _next_iopub_msg has already stored the text of stream and display
+            # messages.
+            if msg_type == "execute_result":
                 data = content.get("data", {})
                 collect_output(content, msg_type)
                 text = data.get("text/plain")
                 result_text = _cap_kernel_text(text) if text is not None else None
 
             elif msg_type in ("display_data", "update_display_data"):
-                # explicit display() calls — collect as stdout so they aren't silently dropped
-                data = content.get("data", {})
                 collect_output(content, msg_type)
-                text = data.get("text/plain", "")
-                if text:
-                    stdout.add(text, end="\n")
 
             elif msg_type == "error":
                 import re
@@ -1245,9 +1259,24 @@ class KernelBackend:
             image_notices=image_notices,
         )
 
-    def _add_stream_text(self, content: dict) -> None:
-        if stream := self._streams.get(content.get("name", "")):
-            stream.add(content.get("text", ""))
+    def _next_iopub_msg(self, timeout: float) -> dict:
+        """Receive one message and store the text it has from the current cell.
+
+        A stop that lands between the two would lose the text, so it waits.
+        """
+        with hold_thread_interrupt():
+            msg = self._kc.get_iopub_msg(timeout=timeout)
+            parent_id = msg.get("parent_header", {}).get("msg_id")
+            if parent_id == self._active_execute_msg_id:
+                content = msg.get("content", {})
+                if msg.get("msg_type") == "stream":
+                    if stream := self._streams.get(content.get("name", "")):
+                        stream.add(content.get("text", ""))
+                elif msg.get("msg_type") in ("display_data", "update_display_data"):
+                    # display() calls, kept as stdout so they aren't dropped
+                    if text := content.get("data", {}).get("text/plain", ""):
+                        self._streams["stdout"].add(text, end="\n")
+            return msg
 
     def partial_output(self) -> KernelExecResult:
         """What the last cell printed so far, for a cell that was interrupted."""
@@ -1268,17 +1297,11 @@ class KernelBackend:
         # One clock read per poll: pyzmq blocks forever on a negative timeout.
         while (remaining := deadline - _monotonic()) > 0:
             try:
-                msg = self._kc.get_iopub_msg(timeout=min(remaining, 0.5))
+                msg = self._next_iopub_msg(timeout=min(remaining, 0.5))
             except queue.Empty:
                 continue
             except Exception:
                 break
-            if (
-                msg.get("msg_type") == "stream"
-                and msg.get("parent_header", {}).get("msg_id")
-                == self._active_execute_msg_id
-            ):
-                self._add_stream_text(msg.get("content", {}))
             if (
                 msg.get("msg_type") == "status"
                 and msg.get("parent_header", {}).get("msg_id")

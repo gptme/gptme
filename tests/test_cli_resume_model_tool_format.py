@@ -41,6 +41,8 @@ def isolate(tmp_path_factory, monkeypatch):
             "GPTME_NO_WORKSPACE",
             "CONTEXT",
             "GPTME_CONTEXT",
+            "AGENT_PROFILE",
+            "GPTME_AGENT_PROFILE",
         ):
             monkeypatch.delenv(k, raising=False)
     import gptme.config as config_module
@@ -200,6 +202,7 @@ def _run_cli(
     *args: str,
     extra_env: dict[str, str] | None = None,
     tools: str | None = "save,read",
+    interactive: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
@@ -222,26 +225,38 @@ def _run_cli(
         env.pop(f"GPTME_{k}", None)
         env.pop(k, None)
     env.update(extra_env or {})
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "gptme",
-            "-n",
-            "-w",
-            str(workspace),
-            *(["--tools", tools] if tools else []),
-            "--name",
-            "resume-fmt",
-            *args,
-        ],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
-    )
+    with contextlib.ExitStack() as stack:
+        stdin = subprocess.DEVNULL
+        if interactive:
+            import pty
+
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            stdin = slave
+            # The CLI otherwise disables interaction in all pytest children.
+            env.pop("PYTEST_CURRENT_TEST", None)
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "gptme",
+                *([] if interactive else ["-n"]),
+                "-w",
+                str(workspace),
+                *(["--tools", tools] if tools else []),
+                "--name",
+                "resume-fmt",
+                *args,
+                *(["-", "/exit"] if interactive else []),
+            ],
+            env=env,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
 
 
 def _log_rows(tmp_path: Path) -> list[dict]:

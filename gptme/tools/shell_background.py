@@ -2172,6 +2172,30 @@ def running_job_since(conversation_id: str) -> float | None:
     return max((job.start_time for job in jobs if job.is_running()), default=None)
 
 
+def conversations_awaiting_jobs(started_after: float, ended_after: float) -> set[str]:
+    """Conversations that an idle cleanup must keep for a background job: one that
+    runs and started after the first time, or one that ended after the second time
+    and whose result was not delivered yet, for example to a busy conversation."""
+    with _job_lock, _completion_queue.mutex:
+        queued = {id(job) for job in _completion_queue.queue}
+        undelivered = [
+            (cid, job)
+            for cid, jobs in _background_jobs.items()
+            if cid is not None
+            for job in jobs.values()
+            if not job._completion_notified or id(job) in queued
+        ]
+    return {
+        cid
+        for cid, job in undelivered
+        if (
+            job.start_time > started_after
+            if job.is_running()
+            else (job._end_time or 0) > ended_after
+        )
+    }
+
+
 def cleanup_finished_jobs() -> None:
     """Compatibility no-op: completed jobs remain available until session end."""
     return
@@ -2250,8 +2274,21 @@ def running_jobs(conversation_id: str) -> list[BackgroundJob]:
     return [job for job in jobs if job.is_running()]
 
 
-def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
-    """Say that quitting stopped these jobs.
+def take_undelivered_results(conversation_id: str) -> list[Message]:
+    """The results of finished jobs that no step has delivered yet."""
+    with _job_lock:
+        jobs = _take_completed_jobs_locked(conversation_id)
+        # As in jobs_ended_with_session: resuming waits for the user.
+        return [
+            _completion_message(job).replace(metadata={"idle_notification": True})
+            for job in jobs
+        ]
+
+
+def jobs_ended_with_session(
+    jobs: list[BackgroundJob], *, idle_cleanup: bool = False
+) -> Message:
+    """Say that quitting, or a server cleaning up a session, stopped these jobs.
 
     Whoever was told that an app "is running in the background" otherwise finds it
     gone, and neither they nor the model of the resumed conversation know why.
@@ -2262,11 +2299,17 @@ def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
         if len(command) > 200:
             command = command[:200] + " …"
         lines.append(f"- #{job.id}: {command}")
+    if idle_cleanup:
+        intro = "The server cleaned up this conversation's session, which stopped"
+        hint = "Start them again if they are still needed."
+    else:
+        intro = "The gptme session ended, which stopped"
+        hint = (
+            "To keep something running after gptme exits, start it in another terminal."
+        )
     return Message(
         "system",
-        "The gptme session ended, which stopped these background shell jobs:\n\n"
-        + "\n".join(lines)
-        + "\n\nTo keep something running after gptme exits, start it in another terminal.",
+        f"{intro} these background shell jobs:\n\n" + "\n".join(lines) + f"\n\n{hint}",
         # Resuming the conversation waits for the user instead of answering this.
         metadata={"idle_notification": True},
     )

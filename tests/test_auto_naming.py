@@ -21,7 +21,9 @@ pytest.importorskip(
     "glm" in os.getenv("MODEL", "").lower(),
     reason="GLM models are too slow for 30s auto-naming timeout",
 )
-def test_auto_naming_generates_display_name(event_listener, wait_for_event):
+def test_auto_naming_generates_display_name(
+    event_listener, wait_for_event, auth_headers
+):
     """Test that auto-naming generates a display name after the first assistant response."""
     port = event_listener["port"]
     conversation_id = event_listener["conversation_id"]
@@ -34,6 +36,7 @@ def test_auto_naming_generates_display_name(event_listener, wait_for_event):
             "role": "user",
             "content": "Help me debug a Python script that's not working. Short answer.",
         },
+        headers=auth_headers,
     )
 
     # Wait for message_added event
@@ -43,6 +46,7 @@ def test_auto_naming_generates_display_name(event_listener, wait_for_event):
     requests.post(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
         json={"session_id": session_id},
+        headers=auth_headers,
     )
 
     # Wait for generation events
@@ -74,7 +78,7 @@ def test_auto_naming_generates_display_name(event_listener, wait_for_event):
     or "glm" in os.getenv("MODEL", "").lower(),
     reason="Claude Haiku can exceed the SSE completion timeout here; GLM is too slow for auto-naming timeout",
 )
-def test_auto_naming_only_runs_once(event_listener, wait_for_event):
+def test_auto_naming_only_runs_once(event_listener, wait_for_event, auth_headers):
     """Test that auto-naming doesn't overwrite existing names."""
     port = event_listener["port"]
     conversation_id = event_listener["conversation_id"]
@@ -84,12 +88,14 @@ def test_auto_naming_only_runs_once(event_listener, wait_for_event):
     requests.patch(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}/config",
         json={"chat": {"name": "Predefined Name"}},
+        headers=auth_headers,
     )
 
     # Add user message and trigger generation
     requests.post(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
         json={"role": "user", "content": "Hello there. We are testing, just say 'hi'"},
+        headers=auth_headers,
     )
 
     assert wait_for_event(event_listener, "message_added")
@@ -97,6 +103,7 @@ def test_auto_naming_only_runs_once(event_listener, wait_for_event):
     requests.post(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
         json={"session_id": session_id},
+        headers=auth_headers,
     )
 
     # Wait for generation to complete
@@ -127,7 +134,7 @@ def test_auto_naming_only_runs_once(event_listener, wait_for_event):
     or "glm" in os.getenv("MODEL", "").lower(),
     reason="Claude Haiku outputs thinking tags; GLM is too slow for auto-naming timeout",
 )
-def test_auto_naming_meaningful_content(event_listener, wait_for_event):
+def test_auto_naming_meaningful_content(event_listener, wait_for_event, auth_headers):
     """Test that auto-naming generates contextually relevant names."""
     port = event_listener["port"]
     conversation_id = event_listener["conversation_id"]
@@ -140,6 +147,7 @@ def test_auto_naming_meaningful_content(event_listener, wait_for_event):
             "role": "user",
             "content": "How do I center a div in CSS? Short answer please.",
         },
+        headers=auth_headers,
     )
 
     assert wait_for_event(event_listener, "message_added")
@@ -147,6 +155,7 @@ def test_auto_naming_meaningful_content(event_listener, wait_for_event):
     requests.post(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
         json={"session_id": session_id},
+        headers=auth_headers,
     )
 
     assert wait_for_event(event_listener, "generation_started")
