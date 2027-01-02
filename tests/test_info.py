@@ -60,7 +60,7 @@ class TestExtraInfo:
 
     def test_fields(self):
         names = {f.name for f in fields(ExtraInfo)}
-        assert names == {"name", "installed", "description", "packages"}
+        assert names == {"name", "installed", "description", "packages", "missing"}
 
 
 class TestInstallInfo:
@@ -81,7 +81,18 @@ class TestInstallInfo:
 
 
 class TestIsPackageInstalled:
-    """Tests for _is_package_installed — name resolution and namespace handling."""
+    """Tests for _is_package_installed, which goes by the name on PyPI."""
+
+    def _install(self, site, monkeypatch, name, module):
+        """Put a distribution called `name` that provides `module` on sys.path."""
+        (site / module).mkdir()
+        (site / module / "__init__.py").touch()
+        info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+        )
+        monkeypatch.syspath_prepend(str(site))
 
     def test_installed_package(self):
         """pytest is definitely installed in our test environment."""
@@ -90,71 +101,16 @@ class TestIsPackageInstalled:
     def test_not_installed_package(self):
         assert _is_package_installed("nonexistent_package_xyz_12345") is False
 
-    def test_hyphen_to_underscore(self):
-        """Packages with hyphens should try underscore variant."""
-        with patch("importlib.util.find_spec") as mock_find:
-            # First call (original name) fails, second (underscore) succeeds
-            mock_find.side_effect = [None, MagicMock()]
-            result = _is_package_installed("my-package")
-            assert result is True
-            assert mock_find.call_count == 2
-            mock_find.assert_any_call("my-package")
-            mock_find.assert_any_call("my_package")
+    def test_import_name_differs(self, tmp_path, monkeypatch):
+        """agent-client-protocol is imported as `acp`, so --version called it missing."""
+        self._install(tmp_path, monkeypatch, "xyz-client-protocol", "xcp")
+        assert _is_package_installed("xyz-client-protocol") is True
 
-    def test_namespace_package_base_name(self):
-        """For 'opentelemetry-api', should try 'opentelemetry' as well."""
-        with patch("importlib.util.find_spec") as mock_find:
-            # original fails, underscore fails, base name succeeds
-            mock_find.side_effect = [None, None, MagicMock()]
-            result = _is_package_installed("opentelemetry-api")
-            assert result is True
-            mock_find.assert_any_call("opentelemetry")
-
-    def test_underscore_name_no_redundant_variant(self):
-        """Pure-underscore name has no distinct hyphen/underscore variant — only tried once."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.return_value = None
-            result = _is_package_installed("my_package")
-            assert result is False
-            mock_find.assert_called_once_with("my_package")
-
-    def test_simple_name_no_variants(self):
-        """Package with no hyphens/underscores tries only original."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.return_value = None
-            result = _is_package_installed("simple")
-            assert result is False
-            mock_find.assert_called_once_with("simple")
-
-    def test_find_spec_raises_module_not_found(self):
-        """ModuleNotFoundError should be caught and handled."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.side_effect = ModuleNotFoundError
-            result = _is_package_installed("broken")
-            assert result is False
-
-    def test_find_spec_raises_value_error(self):
-        """ValueError should be caught (some edge cases in importlib)."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.side_effect = ValueError
-            result = _is_package_installed("broken")
-            assert result is False
-
-    def test_first_match_wins(self):
-        """If original name matches, don't try variants."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.return_value = MagicMock()  # first call succeeds
-            result = _is_package_installed("my-package")
-            assert result is True
-            mock_find.assert_called_once_with("my-package")
-
-    def test_hyphen_only_no_duplicate_base(self):
-        """For 'a-b', base 'a' is different from original so it should be added."""
-        with patch("importlib.util.find_spec") as mock_find:
-            mock_find.return_value = None
-            _is_package_installed("a-b")
-            # Should try: 'a-b', 'a_b', 'a'
-            assert mock_find.call_count == 3
+    def test_other_package_with_same_first_word(self, tmp_path, monkeypatch):
+        """Having flask doesn't mean that flask-compress is there."""
+        self._install(tmp_path, monkeypatch, "xyzflask", "xyzflask")
+        assert _is_package_installed("xyzflask") is True
+        assert _is_package_installed("xyzflask-compress") is False
 
 
 # ─── _parse_extras_from_metadata tests ───────────────────────────────────────
@@ -572,34 +528,61 @@ class TestGetInstalledExtras:
         assert result[0].installed is False
 
     @patch("gptme.info._get_extras")
-    @patch("gptme.info._is_package_installed")
-    def test_extra_with_no_packages(self, mock_installed, mock_extras):
-        """Extras with empty packages list should always be not installed."""
+    def test_extra_with_no_packages(self, mock_extras):
+        """There is nothing to install for these, so they can't be missing either."""
         mock_extras.return_value = [
             ExtraInfo(
                 name="computer", installed=False, description="Computer", packages=[]
             )
         ]
-        result = get_installed_extras()
-        assert result[0].installed is False
-        mock_installed.assert_not_called()
+        assert get_installed_extras() == []
 
     @patch("gptme.info._get_extras")
-    @patch("gptme.info._is_package_installed")
-    def test_any_package_makes_installed(self, mock_installed, mock_extras):
-        """If any package in the list is installed, extra is installed."""
+    def test_extra_needs_every_package(self, mock_extras):
+        """gptme always has pydantic, which made `server` look installed everywhere."""
         mock_extras.return_value = [
-            ExtraInfo(
-                name="datascience",
-                installed=False,
-                description="Data science",
-                packages=["numpy", "pandas", "matplotlib"],
-            )
+            ExtraInfo("server", False, "API", ["pydantic", "not-a-package"])
         ]
-        # numpy installed, others not
-        mock_installed.side_effect = [True]
-        result = get_installed_extras()
-        assert result[0].installed is True
+        (extra,) = get_installed_extras()
+        assert extra.installed is False
+        assert extra.missing == ["not-a-package"]
+        assert get_complete_extras() == []
+
+    @patch("gptme.info._EXTRAS_CACHE", None)
+    @patch("gptme.info.importlib.metadata.distribution")
+    def test_packages_that_pip_skips_here(self, mock_dist):
+        """Installing the extra again wouldn't add them, so they aren't missing."""
+        dist = MagicMock()
+        dist.metadata.get_all.return_value = ["a", "b", "c"]
+        dist.requires = [
+            "pytest; extra == 'a'",
+            "other-platform; sys_platform == 'other' and extra == 'a'",
+            "backport; python_version < '3' and extra == 'a'",
+            "backport; python_version < '3' and extra == 'b'",
+            "absent<2; python_version < '3' and extra == 'c'",
+            "absent>=2; python_version >= '3' and extra == 'c'",
+        ]
+        installed = {"gptme": dist, "pytest": dist}
+
+        def find(name):
+            if name not in installed:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return installed[name]
+
+        mock_dist.side_effect = find
+        a, c = get_installed_extras()  # nothing to install for b
+        assert (a.name, a.installed, a.packages) == ("a", True, ["pytest"])
+        assert (c.name, c.installed, c.missing) == ("c", False, ["absent"])
+
+    @patch("gptme.info.get_installed_extras")
+    def test_version_names_the_missing_part(self, mock_extras):
+        mock_extras.return_value = [
+            ExtraInfo("dspy", False, "DSPy", ["dspy", "other"], ["dspy"]),
+            ExtraInfo("tui", False, "Terminal UI", ["textual"], ["textual"]),
+        ]
+        output = format_version_info(verbose=True)
+        assert "✗ dspy (DSPy; missing: dspy)" in output
+        assert "✗ tui (Terminal UI)" in output
 
 
 # ─── get_available_providers tests ───────────────────────────────────────────
