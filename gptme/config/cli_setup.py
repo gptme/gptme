@@ -27,6 +27,7 @@ from ..tools._allowlist import (
     TOOL_PRESETS,
     apply_spec_to_configured_tools,
     apply_spec_to_profile_tools,
+    apply_spec_to_saved_tools,
     canonicalize_relative_spec,
     excludes_complete,
     expand_tool_allowlist_presets,
@@ -496,6 +497,28 @@ def setup_config_from_cli(
                     f"Cannot apply tool selection {tool_allowlist!r} to "
                     f"TOOL_ALLOWLIST {tools_env!r}: {e}"
                 ) from e
+    # On a resume, ``+x``/``-x`` changes the tools the conversation has: starting
+    # from the defaults would bring back tools that it was limited not to have.
+    # Tools that came from a profile are the profile's, not the conversation's.
+    changes_saved_tools = (
+        tool_allowlist is not None
+        and tool_allowlist.startswith(("+", "-"))
+        and not tools_for_this_run
+        and not tools_from_profile
+        and saved_tools is not None
+        and existing_chat_config is not None
+        and existing_chat_config.profile_tool_spec is None
+    )
+    if changes_saved_tools:
+        assert tool_allowlist is not None
+        assert saved_tools is not None
+        try:
+            allowlist_spec = apply_spec_to_saved_tools(tool_allowlist, saved_tools)
+        except ValueError as e:
+            raise ValueError(
+                f"Cannot apply tool selection {tool_allowlist!r} to this "
+                f"conversation's tools ({', '.join(saved_tools) or 'none'}): {e}"
+            ) from e
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -534,16 +557,37 @@ def setup_config_from_cli(
             _init_plugins()
         implicit_watch = False
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
-            allowlist_spec, interactive=interactive, strict=not resumed_selector
+            allowlist_spec,
+            interactive=interactive,
+            strict=not (resumed_selector or changes_saved_tools),
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
-        if resumed_selector and relative_spec_additions(allowlist_spec):
+        if resumed_selector:
+            saved_additions = relative_spec_additions(allowlist_spec)
+        elif changes_saved_tools:
+            # Only what the conversation already had; what was typed now is checked.
+            typed = relative_spec_additions(tool_allowlist or "")
+            saved_additions = tuple(
+                name
+                for name in (
+                    relative_spec_additions(allowlist_spec)
+                    if allowlist_spec.startswith(("+", "-"))
+                    else resolved_tool_allowlist
+                )
+                if name not in typed
+            )
+            if (
+                existing_chat_config is not None
+                and existing_chat_config.implicit_watch
+                and "watch" in saved_additions
+            ):
+                implicit_watch = True  # still one that gptme added by itself
+        if saved_additions:
             # init_tools skips a saved ``+x`` that cannot run here, with a warning,
             # like a saved plain name. Set it aside from the validation below; it
             # goes back in the list, so that it may still be enabled when it
             # becomes available during the conversation.
-            saved_additions = relative_spec_additions(allowlist_spec)
             not_here = [
                 name
                 for name in unavailable_tools(saved_additions)

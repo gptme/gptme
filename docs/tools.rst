@@ -207,6 +207,10 @@ profiles supply their own starting list; their relative selectors, and relative
 Exclusions that cannot be established without loading a configured
 pattern, hint, or custom tool file are refused: use exact tool names instead.
 
+When you resume a conversation, ``--tools +tool`` and ``--tools=-tool`` change the
+tools it has: one started with ``--tools read,save`` and resumed with
+``--tools=-save`` keeps ``read``. ``TOOL_ALLOWLIST`` plays no part there.
+
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the
 conversation is resumed — so a tool that later becomes a default is included,

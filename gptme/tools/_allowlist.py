@@ -318,6 +318,22 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
             return spec  # a lone sign: the defaults
     else:
         base = ""  # only separators: no tools
+    return _apply_spec_to_base(spec, base)
+
+
+def apply_spec_to_saved_tools(spec: str, saved: list[str]) -> str:
+    """Resolve a ``+a``/``-a`` spec against the tools a conversation was saved with.
+
+    The same rules as :func:`apply_spec_to_configured_tools`. ``saved`` is either a
+    list of names or a saved selector such as ``["-shell,+save"]``.
+
+    Raises:
+        ValueError: if a saved pattern or tool file may still bring an excluded tool.
+    """
+    return _apply_spec_to_base(spec, relative_tool_selector(saved) or ",".join(saved))
+
+
+def _apply_spec_to_base(spec: str, base: str) -> str:
     if not base.startswith(("+", "-")):
         names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
         excluded = relative_spec_exclusions(spec)
