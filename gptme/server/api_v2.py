@@ -139,6 +139,7 @@ from ..tools import (
     get_tools,
     init_tools,
     restrict_tools_for_read_only,
+    with_direct_function_calls,
 )
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
@@ -3281,7 +3282,10 @@ def _create_conversation(
         prompt_tools = list(get_toolchain(chat_config.tools, strict=False))
         if is_read_only_profile(chat_config.agent_profile):
             # The steps will not load these tools, so do not describe them.
-            prompt_tools = restrict_tools_for_read_only(prompt_tools)
+            # Without ipython, function-only tools are called directly, as in init_tools().
+            prompt_tools = with_direct_function_calls(
+                restrict_tools_for_read_only(prompt_tools)
+            )
         msgs = list(
             get_prompt(
                 tools=prompt_tools,

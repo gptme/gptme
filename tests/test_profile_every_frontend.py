@@ -100,11 +100,14 @@ def test_server_command_keeps_profile_read_only(
     assert all("read" in tools for tools in seen)
 
 
-def test_server_create_prompt_leaves_out_denied_tools(client, tmp_path, monkeypatch):
-    described: list[set[str]] = []
+def test_server_create_prompt_describes_loaded_tools(client, tmp_path, monkeypatch):
+    """The prompt has the tools, in the form, that the conversation's steps load."""
+    from gptme.executor import prepare_execution_environment
+
+    described: list[dict[str, bool]] = []
 
     def record(tools, **kwargs):
-        described.append({tool.name for tool in tools})
+        described.append({tool.name: tool.is_function_only for tool in tools})
         return [Message("system", "prompt")]
 
     monkeypatch.setattr("gptme.server.api_v2.get_prompt", record)
@@ -114,14 +117,18 @@ def test_server_create_prompt_leaves_out_denied_tools(client, tmp_path, monkeypa
             "config": {
                 "chat": {
                     "agent_profile": "reviewer",
-                    "tools": ["read", "shell", "save"],
+                    "tools": ["read", "shell", "ipython", "chats"],
                     "workspace": str(tmp_path),
                 }
             }
         },
     )
     assert response.status_code == 200, response.get_json()
-    assert described == [{"read"}]
+    saved = ChatConfig.from_logdir(get_logs_dir() / "created")
+    prepare_execution_environment(tmp_path, saved.tools, saved, server=True)
+    assert described == [{tool.name: tool.is_function_only for tool in get_tools()}]
+    # `chats` is normally called through ipython, which this profile leaves out.
+    assert described == [{"read": False, "chats": False}]
 
 
 def test_tui_resume_keeps_profile_read_only(tmp_path, monkeypatch):
