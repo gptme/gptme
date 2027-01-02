@@ -757,7 +757,7 @@ class TestReadPdfUrl:
         # Create a minimal mock for pypdf
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake pdf content"
+        mock_response.raw.read1.side_effect = [b"fake pdf content", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -782,7 +782,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -812,7 +812,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -841,7 +841,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -865,7 +865,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -1472,6 +1472,7 @@ class TestReadUrl:
         result = read_url("https://github.com/gptme/gptme")
         assert result == "repo content"
 
+    @patch("gptme.tools.browser.browser", "playwright")
     @patch("gptme.tools.browser._read_url_with_browser")
     @patch("gptme.tools.browser.transform_github_url")
     @patch("gptme.tools.browser._is_github_repo_url", return_value=False)
@@ -1485,6 +1486,7 @@ class TestReadUrl:
         result = read_url("https://example.com")
         assert result == "page content"
 
+    @patch("gptme.tools.browser.browser", "playwright")
     @patch("gptme.tools.browser._read_url_with_browser")
     @patch("gptme.tools.browser.transform_github_url")
     @patch("gptme.tools.browser._is_github_repo_url", return_value=False)
@@ -2859,7 +2861,10 @@ class TestPrWithoutGh:
 
         set_session_allow_hosts(["example.com"])
         try:
-            with patch("gptme.tools.browser._request_allowlisted") as request:
+            with (
+                patch("gptme.tools.browser.browser", "playwright"),
+                patch("gptme.tools.browser._request_allowlisted") as request,
+            ):
                 assert read_url(_PR_URL) == "the page"
             request.assert_not_called()
         finally:

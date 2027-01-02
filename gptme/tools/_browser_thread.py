@@ -2,14 +2,13 @@ import contextvars
 import logging
 import os
 import re
-import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar
 
 from playwright.sync_api import (
     Browser,
@@ -21,7 +20,12 @@ from playwright.sync_api import (
 
 from gptme.config import get_config
 
-from ..util.install import get_browser_deps_command, get_browser_install_command
+from ..util.install import (
+    BrowserEngine,
+    _parse_engine_env,
+    get_browser_deps_command,
+    get_browser_install_command,
+)
 from ..util.output_scope import detach_output
 
 logger = logging.getLogger(__name__)
@@ -29,16 +33,6 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 TIMEOUT = 20  # seconds - accounts for retry attempts with browser restarts
-
-# Supported browser engines for the Playwright backend.
-# Set GPTME_BROWSER_ENGINE=firefox to use Firefox instead of Chromium.
-# Set GPTME_BROWSER_ENGINE to a filesystem path or executable name to use a
-# custom browser binary (e.g. a fingerprint-patched Firefox build).
-# Set GPTME_BROWSER_EXECUTABLE_PATH to specify a custom executable path
-# independently of engine selection (e.g. for Chromium with a custom binary).
-# Explicit constructor paths override this setting and legacy engine paths.
-BrowserEngine = Literal["chromium", "firefox"]
-_VALID_ENGINES: tuple[BrowserEngine, ...] = ("chromium", "firefox")
 
 # Default context options applied to every browser context (and, in CDP mode,
 # to the shared session context). Per-call request headers are layered on top
@@ -158,56 +152,6 @@ class Command:
 Action = Literal["stop"]
 
 
-def _parse_engine_env(raw: str) -> tuple[BrowserEngine, str | None]:
-    """Parse a GPTME_BROWSER_ENGINE value into (engine, executable_path).
-
-    Handles three forms:
-
-    - **Named engine** — ``"chromium"`` or ``"firefox"`` → ``(engine, None)``
-    - **Filesystem path** — value containing ``"/"`` or ``"\\"`` →
-      ``("firefox", path)``
-    - **PATH-resident executable** — resolved via :func:`shutil.which` →
-      ``("firefox", resolved_path)``
-
-    Custom executables default to the ``"firefox"`` engine because
-    fingerprint-patched builds (e.g. Camoufox, invisible-playwright) are
-    Firefox-based.  Returns ``("chromium", None)`` with a warning for
-    unrecognised values.
-    """
-    lower = raw.lower()
-    if lower in _VALID_ENGINES:
-        return cast(BrowserEngine, lower), None
-
-    # Filesystem path: contains a directory separator → treat as-is.
-    if "/" in raw or "\\" in raw:
-        logger.info(
-            "GPTME_BROWSER_ENGINE='%s' looks like a path; "
-            "using firefox engine with custom executable_path",
-            raw,
-        )
-        return "firefox", raw
-
-    # Executable name on PATH: resolve to absolute path.
-    resolved = shutil.which(raw)
-    if resolved:
-        logger.info(
-            "GPTME_BROWSER_ENGINE='%s' resolved to '%s' on PATH; "
-            "using firefox engine with custom executable_path",
-            raw,
-            resolved,
-        )
-        return "firefox", resolved
-
-    logger.warning(
-        "Invalid GPTME_BROWSER_ENGINE='%s'; falling back to 'chromium'. "
-        "Valid named engines: %s. "
-        "Or set to a filesystem path or executable name for a custom binary.",
-        raw,
-        ", ".join(_VALID_ENGINES),
-    )
-    return "chromium", None
-
-
 def _connect_or_launch_browser(
     playwright: Playwright,
     cdp_url: str | None,
@@ -298,6 +242,9 @@ class BrowserThread:
         if not self.ready.wait(timeout=TIMEOUT):
             raise TimeoutError("Browser failed to start")
         if self._init_error:
+            # The thread is still stopping Playwright. A process that exits
+            # meanwhile crashes, so let it finish first.
+            self.thread.join(timeout=TIMEOUT)
             raise self._init_error
 
         logger.debug("Browser thread started")
@@ -438,8 +385,9 @@ class BrowserThread:
                 except Empty:
                     # Timeout on queue.get, continue waiting
                     continue
-        except Exception:
+        except Exception as e:
             logger.exception("Fatal error in browser thread")
+            self._init_error = e  # Playwright itself did not start
             self.ready.set()  # Prevent hanging in __init__
             raise
         finally:

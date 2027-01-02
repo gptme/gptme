@@ -98,6 +98,7 @@ def test_read_url_bounds_an_oversized_page(monkeypatch, tmp_path):
         patch("gptme.tools.browser._is_pdf_url", return_value=False),
         patch("gptme.tools.browser.parse_github_url", return_value=None),
         patch("gptme.tools.browser._is_github_repo_url", return_value=False),
+        patch("gptme.tools.browser.browser", "playwright"),
         patch("gptme.tools.browser._read_url_with_browser", return_value=full),
         patch("gptme.logmanager.LogManager.get_current_log", return_value=manager),
     ):
@@ -122,6 +123,7 @@ def test_native_from_function_conversion_bounds_browser_results(monkeypatch, tmp
         patch("gptme.tools.browser._is_pdf_url", return_value=False),
         patch("gptme.tools.browser.parse_github_url", return_value=None),
         patch("gptme.tools.browser._is_github_repo_url", return_value=False),
+        patch("gptme.tools.browser.browser", "playwright"),
         patch("gptme.tools.browser._read_url_with_browser", return_value=full),
         patch("gptme.logmanager.LogManager.get_current_log", return_value=manager),
     ):

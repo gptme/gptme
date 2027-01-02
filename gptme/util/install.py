@@ -1,16 +1,21 @@
 """Utilities for detecting installation environment and generating install commands."""
 
+import ctypes.util
 import importlib.util
+import logging
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import tomllib
+
+logger = logging.getLogger(__name__)
 
 # On a line of its own: zsh hands a comment after a command to that command, and gptme
 # would take it as the first message.
@@ -329,3 +334,151 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
             f"{browser}\n{_START_NOTE}\n{extra}"
         )
     return f"{extra}\n{get_browser_install_command(browser)}"
+
+
+# Supported browser engines for the Playwright backend.
+# Set GPTME_BROWSER_ENGINE=firefox to use Firefox instead of Chromium.
+# Set GPTME_BROWSER_ENGINE to a filesystem path or executable name to use a
+# custom browser binary (e.g. a fingerprint-patched Firefox build).
+# Set GPTME_BROWSER_EXECUTABLE_PATH to specify a custom executable path
+# independently of engine selection (e.g. for Chromium with a custom binary).
+# Explicit constructor paths override this setting and legacy engine paths.
+# They are here, not in _browser_thread.py, because that needs Playwright and
+# setup_browser() runs before it is installed.
+BrowserEngine = Literal["chromium", "firefox"]
+_VALID_ENGINES: tuple[BrowserEngine, ...] = ("chromium", "firefox")
+
+
+def _parse_engine_env(raw: str) -> tuple[BrowserEngine, str | None]:
+    """Parse a GPTME_BROWSER_ENGINE value into (engine, executable_path).
+
+    Handles three forms:
+
+    - **Named engine** — ``"chromium"`` or ``"firefox"`` → ``(engine, None)``
+    - **Filesystem path** — value containing ``"/"`` or ``"\\"`` →
+      ``("firefox", path)``
+    - **PATH-resident executable** — resolved via :func:`shutil.which` →
+      ``("firefox", resolved_path)``
+
+    Custom executables default to the ``"firefox"`` engine because
+    fingerprint-patched builds (e.g. Camoufox, invisible-playwright) are
+    Firefox-based.  Returns ``("chromium", None)`` with a warning for
+    unrecognised values.
+    """
+    lower = raw.lower()
+    if lower in _VALID_ENGINES:
+        return cast(BrowserEngine, lower), None
+
+    # Filesystem path: contains a directory separator → treat as-is.
+    if "/" in raw or "\\" in raw:
+        logger.info(
+            "GPTME_BROWSER_ENGINE='%s' looks like a path; "
+            "using firefox engine with custom executable_path",
+            raw,
+        )
+        return "firefox", raw
+
+    # Executable name on PATH: resolve to absolute path.
+    resolved = shutil.which(raw)
+    if resolved:
+        logger.info(
+            "GPTME_BROWSER_ENGINE='%s' resolved to '%s' on PATH; "
+            "using firefox engine with custom executable_path",
+            raw,
+            resolved,
+        )
+        return "firefox", resolved
+
+    logger.warning(
+        "Invalid GPTME_BROWSER_ENGINE='%s'; falling back to 'chromium'. "
+        "Valid named engines: %s. "
+        "Or set to a filesystem path or executable name for a custom binary.",
+        raw,
+        ", ".join(_VALID_ENGINES),
+    )
+    return "chromium", None
+
+
+# gptme's own start, so that every browser setting counts: engine, path, CDP address.
+_BROWSER_CHECK = (
+    "from gptme.tools._browser_thread import BrowserThread; BrowserThread().stop()"
+)
+# What a start says when the system lacks libraries: gptme's message, Playwright's.
+# Anything else (a wrong path, a CDP address) isn't a reason to ask for sudo.
+_MISSING_LIBRARIES = ("needs system libraries", "missing dependencies")
+
+
+def _run(command: str, dry_run: bool) -> bool:
+    print(f"$ {command}", flush=True)
+    return dry_run or subprocess.run(command, shell=True, check=False).returncode == 0
+
+
+def _browser_starts() -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-c", _BROWSER_CHECK]
+    try:
+        return subprocess.run(
+            command, capture_output=True, text=True, timeout=120, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 1, "", "no start in 120 s")
+
+
+def setup_browser(dry_run: bool = False) -> bool:
+    """Make the full browser tool work: the extra, the browser, the system libraries.
+
+    Each step runs only when it is needed, and the browser is started at the end
+    to show that it works. Returns whether it does.
+    """
+    from ..config import get_config
+
+    config = get_config()
+    raw_engine = (config.get_env("BROWSER_ENGINE") or "").strip()
+    engine, executable_path = (
+        _parse_engine_env(raw_engine) if raw_engine else ("chromium", None)
+    )
+    browser = "firefox" if engine == "firefox" else "chromium-headless-shell"
+    if detect_install_environment() == "uvx" and _runs_from_uv_cache():
+        print("gptme runs from uvx, so there is nothing to install into. Instead:")
+        print(get_browser_setup_commands(browser))
+        return False
+    if importlib.util.find_spec("playwright") is None and not _run(
+        get_extras_install_command("browser"), dry_run
+    ):
+        return False
+    sudo = "" if os.name == "nt" or os.geteuid() == 0 else "sudo "
+    if (
+        sys.platform.startswith("linux")
+        and ctypes.util.find_library("atomic") is None
+        and shutil.which("apt-get")
+        # Playwright's own driver needs it; slim images such as Debian's lack it.
+        and not _run(
+            f"{sudo}apt-get update -qq && {sudo}apt-get install -y libatomic1", dry_run
+        )
+    ):
+        return False
+    own_browser = (
+        executable_path
+        or config.get_env("BROWSER_EXECUTABLE_PATH")
+        or config.get_env("BROWSER_CDP_URL")
+    )
+    if not own_browser and not _run(get_browser_install_command(browser), dry_run):
+        return False
+    if dry_run:
+        return True
+    check = _browser_starts()
+    if (
+        check.returncode != 0
+        and sys.platform.startswith("linux")
+        and any(sign in check.stderr for sign in _MISSING_LIBRARIES)
+    ):
+        deps = _shell_join(
+            [sys.executable, "-m", "playwright", "install-deps", browser]
+        )
+        if _run(sudo + deps, dry_run):
+            check = _browser_starts()
+    if check.returncode != 0:
+        lines = (check.stderr or check.stdout).strip().splitlines()
+        print("The browser does not start:", *lines[-5:], sep="\n  ")
+        return False
+    print("The browser works: gptme can now click, fill in forms and take screenshots.")
+    return True

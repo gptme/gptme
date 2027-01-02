@@ -2,8 +2,9 @@
 
 import re
 from typing import Any
+from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Declaration, ProcessingInstruction
 from markdownify import ATX, MarkdownConverter
 
 
@@ -81,11 +82,27 @@ def _unwrap_layout_tables(soup: BeautifulSoup) -> None:
         table.name = "div"
 
 
-def convert(html: str) -> str:
-    """Convert HTML to Markdown, keeping code literal and dropping presentation."""
+def convert(html: str, base_url: str = "") -> str:
+    """Convert HTML to Markdown, keeping code literal and dropping presentation.
+
+    With ``base_url``, links are made absolute so that they can be followed.
+    """
     soup = BeautifulSoup(html, "html.parser")
+    if base_url:
+        for link in soup.select("a[href]"):
+            href = str(link["href"])
+            if not href.startswith("#"):
+                try:
+                    link["href"] = urljoin(base_url, href)
+                except ValueError:
+                    pass  # a broken link stays as written
     for image in soup.select('img[src^="data:" i]'):
         image.decompose()
+    # The <?xml ...?> in front of an inline icon is not text.
+    for node in soup.find_all(
+        string=lambda s: isinstance(s, (Declaration, ProcessingInstruction))
+    ):
+        node.extract()
 
     _unwrap_layout_tables(soup)
 
