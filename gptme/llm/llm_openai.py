@@ -733,7 +733,7 @@ def _prepare_messages_for_responses_api(
         # into function_call items, so a result keyed by call_id would be
         # dropped as an orphan. Send unmatched results as labelled ``user``
         # text instead: a ``system`` message becomes ``developer`` input or,
-        # at the start of a chunk, top-level ``instructions`` — which would
+        # at the start of a chunk, part of the system prompt — which would
         # give tool output (possibly echoing untrusted files) instruction
         # priority over the request. A result that still pairs with a
         # replayed native ``function_call`` keeps its native form. Count

@@ -394,10 +394,10 @@ def _route_system_text(
 ) -> None:
     """Place a system message so the cacheable request prefix stays stable.
 
-    Leading system messages (before any conversation item) form the static
-    ``instructions``. Later ones (time updates, token warnings, hook-injected
-    notices) are kept in place as ``developer`` input items. Folding them into
-    ``instructions`` rewrites the very top of the prompt whenever one appears,
+    Leading system messages (before any conversation item) form the static system
+    prompt, sent first (``with_instructions``). Later ones (time updates, token
+    warnings, hook-injected notices) are kept in place as ``developer`` input
+    items. Folding them into the system prompt rewrites the very top of the prompt whenever one appears,
     which invalidates the provider's prefix cache for the whole conversation
     (cache read collapses to the static system prompt on that turn).
     """
