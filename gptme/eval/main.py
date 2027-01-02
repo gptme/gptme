@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, TextIO, cast, get_args
 
 import click
 
+from ..dirs import get_eval_results_dir, get_source_checkout
 from ..util.git_cmd import GIT_CMD
 from .types import (
     TOOL_FORMATS,
@@ -283,9 +284,6 @@ def docker_reexec(argv: list[str]) -> None:
                 os.unlink(env_file_path)
             except OSError:
                 pass
-
-
-project_dir = Path(__file__).parent.parent.parent
 
 
 def sort_tests(test_names):
@@ -676,9 +674,7 @@ def main(
     cli_logging = configure_logging()
 
     if leaderboard:
-        results_dir = Path(
-            os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
-        )
+        results_dir = get_eval_results_dir()
 
         if trends:
             from .leaderboard import (
@@ -986,6 +982,21 @@ def main(
     # Write results to CSV (and JSON if flag set)
     write_results(model_results, write_json=json_output, json_data=json_data)
 
+    silent = [
+        str(config)
+        for config, results in model_results.items()
+        if results and all(r.never_answered for r in results)
+    ]
+    if silent:
+        print(
+            f"\nWarning: no reply from {', '.join(silent)}. See the errors above. "
+            "These evals don't count for the leaderboard.",
+            file=sys.stderr,
+        )
+        if not exit_code and len(silent) == sum(map(bool, model_results.values())):
+            print("Error: no model replied, so nothing was tested.", file=sys.stderr)
+            exit_code = 1
+
     sys.exit(exit_code)
 
 
@@ -1282,19 +1293,21 @@ def results_to_json(
 
 def _get_commit_hash() -> str:
     """Get current commit hash and dirty status, like: a8b2ef0-dirty."""
-    try:
-        git_result = subprocess.run(
-            [GIT_CMD, "describe", "--always", "--dirty", "--exclude", "'*'"],
-            check=False,
-            text=True,
-            capture_output=True,
-            cwd=project_dir,
-            timeout=10,
-        )
-        if git_result.returncode == 0 and git_result.stdout.strip():
-            return git_result.stdout.strip()
-    except subprocess.TimeoutExpired:
-        pass
+    # Installed in a virtualenv inside another repo, git would describe that repo.
+    if checkout := get_source_checkout():
+        try:
+            git_result = subprocess.run(
+                [GIT_CMD, "describe", "--always", "--dirty", "--exclude", "'*'"],
+                check=False,
+                text=True,
+                capture_output=True,
+                cwd=checkout,
+                timeout=10,
+            )
+            if git_result.returncode == 0 and git_result.stdout.strip():
+                return git_result.stdout.strip()
+        except subprocess.TimeoutExpired:
+            pass
     # not in a git repo or timed out, use package version
     from importlib.metadata import PackageNotFoundError, version
 
@@ -1311,10 +1324,7 @@ def write_results(
 ):
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%SZ")
     commit_hash = _get_commit_hash()
-    eval_results_dir = Path(
-        os.environ.get("EVAL_RESULTS_DIR", project_dir / "eval_results")
-    )
-    results_dir = eval_results_dir / timestamp
+    results_dir = get_eval_results_dir() / timestamp
     results_dir.mkdir(parents=True, exist_ok=True)
 
     csv_filename = results_dir / "eval_results.csv"

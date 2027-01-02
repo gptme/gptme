@@ -52,7 +52,7 @@ gptme/eval/dspy/
 python -m gptme.eval.dspy optimize --name "my_experiment"
 
 # Compare prompt variations
-python -m gptme.eval.dspy quick-test --prompt-files prompt1.txt prompt2.txt
+python -m gptme.eval.dspy quick-test --prompt-files prompt1.txt --prompt-files prompt2.txt
 
 # Show current system prompt
 python -m gptme.eval.dspy show-prompt
@@ -212,7 +212,7 @@ Quickly compare different prompt variations:
 
 ```bash
 python -m gptme.eval.dspy quick-test \
-    --prompt-files prompt1.txt prompt2.txt \
+    --prompt-files prompt1.txt --prompt-files prompt2.txt \
     --num-examples 8 \
     --model "anthropic/claude-haiku-4-5"
 ```

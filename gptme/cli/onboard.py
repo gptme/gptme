@@ -645,6 +645,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     """
     First-run onboarding wizard for gptme.
 
+    \b
     Helps you:
     - Detect available API providers
     - Select your preferred model
