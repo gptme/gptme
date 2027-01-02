@@ -108,6 +108,11 @@ It does not undo changes a tool has already made. Your next message continues
 the same conversation. If the stopped command is still running, gptme waits
 for it to end first.
 
+Long chats are compacted as in the terminal: gptme summarizes older messages
+when the chat gets close to the model's context window. Checks that you have
+turned on, such as pre-commit, run at the end of each turn. If they fail, the
+chat shows the output and the model gets to fix it.
+
 Use gptme as a Python client
 ----------------------------
 
