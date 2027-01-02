@@ -46,6 +46,7 @@ from .docx_numbers import (
     _local,
     _one_line,
 )
+from .images import on_white
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -501,7 +502,11 @@ def _pdf_page_images(path: Path, _mtime_ns: int, _size: int) -> list[Path]:
                     continue
                 if page.rotation:
                     image = image.rotate(-page.rotation, expand=True)
-                image = image.convert("RGB")
+                image = (
+                    on_white(image)
+                    if image.has_transparency_data
+                    else image.convert("RGB")
+                )
                 image.thumbnail((2000, 2000))
                 target = folder / f"page-{number}-{len(images) + 1}.jpg"
                 image.save(target, "JPEG", quality=85)
