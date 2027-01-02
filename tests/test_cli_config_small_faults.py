@@ -589,6 +589,41 @@ def test_without_kcmp_a_fresh_redirect_is_still_the_commands_own(tmp_path: Path)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs bash")
+@pytest.mark.parametrize("redirect", [True, False])
+def test_without_kcmp_equal_file_offsets_warn_without_failing_the_caller(
+    tmp_path: Path, redirect: bool
+):
+    """Bash has no saved fd 10: equal offsets do not prove a shared open.
+
+    Exercise the real CLI with kcmp unavailable, both for a fresh <err.log
+    and for inherited stdin that bash reads after the command. Neither case
+    may silently hide unread text or fail a caller that owns the input.
+    """
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    child = tmp_path / "gptme_without_kcmp.py"
+    child.write_text(
+        "from gptme.cli import piped_input\n"
+        "from gptme.cli.main import main\n"
+        "piped_input._same_open_file = lambda *args: None\n"
+        "main()\n"
+    )
+    command = f"{shlex.quote(sys.executable)} {shlex.quote(str(child))} -n explain"
+    if redirect:
+        command += f" < {shlex.quote(str(log))}"
+    # Keep bash alive rather than letting it exec the final command.
+    script = f"{command} >/dev/null; echo rc=$?; cat"
+    result = _shell_with_file_stdin(tmp_path, "/bin/bash", script, log)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "rc=0\nTraceback: boom\n", result.stdout + result.stderr
+    assert "Note: 'explain' is a gptme command" in result.stderr
+    assert "did not read the piped text" in result.stderr
+    assert "gptme -- explain" in result.stderr
+    assert "Error:" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 @pytest.mark.parametrize("name", ["poetry", "hatch"])
 def test_a_python_script_launcher_is_passed_over(tmp_path: Path, name: str):
     """``poetry`` and ``hatch`` are scripts: the exe is python, the name is argv[1].

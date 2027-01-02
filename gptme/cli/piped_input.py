@@ -395,7 +395,7 @@ def _saved_stdin_is_another_open(
     return _fd_position(f"/proc/{pid}/fdinfo/{_SAVED_STDIN_FD}") is not None
 
 
-def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
+def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool | None:
     """Whether the parent's stdin is the same open stream as ``fd``, not just the same file."""
     if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
         return False
@@ -413,7 +413,11 @@ def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
             return False
     # A loop has already moved the shared offset. fd 0 still at the start,
     # with the previous stdin saved aside, is the command's own redirect.
-    return not (child == 0 and _saved_stdin_is_another_open(pid, stdin, fd))
+    if child == 0 and _saved_stdin_is_another_open(pid, stdin, fd):
+        return False
+    # Equal offsets alone cannot distinguish independent opens. Preserve the
+    # uncertainty when kcmp is unavailable, rather than silently hiding input.
+    return same
 
 
 def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
@@ -423,15 +427,17 @@ def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
     pipe both own the text. Launchers that fork and wait (``uv run``,
     ``timeout``, ``poetry run``, ``hatch run``, ``time``, ``flock``) share
     the stdin too, but read none of it, so they are passed over. None where
-    the process tree can't be read (no /proc, or another user's process).
+    the process tree can't be read (no /proc, or another user's process),
+    or separate opens cannot be distinguished without kcmp.
     """
     try:
         pid = os.getppid()
         for _ in range(32):
             if pid <= 0:
                 return False  # no parent in this PID namespace, e.g. a container's init
-            if not _parent_has_this_stream(stdin, fd, pid):
-                return False
+            shared = _parent_has_this_stream(stdin, fd, pid)
+            if shared is not True:
+                return shared
             if not _is_launcher(pid):
                 return True
             pid = _parent_pid(pid)
