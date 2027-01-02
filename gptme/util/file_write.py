@@ -249,30 +249,16 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     A terminating ending outside the span is never touched (e.g. a CSV record's
     CRLF after an edited multiline cell). Callers must write with ``newline=""``.
     """
-    # Context supplied in ORIGINAL/UPDATED is not itself an edit. Trim whole
-    # identical lines off both ends of this known span, so the lines that stay
-    # keep their bytes, literal CR content included. Cutting only at line
-    # boundaries never separates a literal CR from the ending after it.
     matched = content.replace("\r\n", "\n")[start:end]
     *old_lines, old_tail = matched.split("\n")
     *lines, tail = updated.split("\n")
-    common = min(len(old_lines), len(lines))
-    prefix = 0
-    while prefix < common and old_lines[prefix] == lines[prefix]:
-        prefix += 1
-    suffix = trailing = 0
+    # The unterminated tail has no ending to restore. Keep identical tail
+    # content verbatim, but leave all terminated context lines in the alignment:
+    # trimming a shared prefix/suffix would choose a repeated copy before the
+    # forward/reverse ambiguity check can compare its possible endings.
     if old_tail == tail:
-        while suffix < common - prefix and old_lines[-1 - suffix] == lines[-1 - suffix]:
-            suffix += 1
-        trailing = len(tail) + sum(
-            len(line) + 1 for line in lines[len(lines) - suffix :]
-        )
+        end -= len(tail)
         tail = ""
-    leading = sum(len(line) + 1 for line in lines[:prefix])
-    start += leading
-    end -= trailing
-    old_lines = old_lines[prefix : len(old_lines) - suffix]
-    lines = lines[prefix : len(lines) - suffix]
 
     raw_start, raw_end = start, end
     for removed, match in enumerate(re.finditer("\r\n", content)):

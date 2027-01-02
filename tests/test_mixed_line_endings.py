@@ -143,8 +143,8 @@ def test_diff_file_still_applies_to_crlf_source(tmp_path: Path, tool: str):
         ("a\nb\r\r\nc\n", 0, 7, "A\nnew\nb\r\nC\n", "A\nnew\nb\r\r\nC\n"),
         ("a\r\nb\nc\r\n", 2, 3, "B\r\nC", "a\r\nB\r\nC\nc\r\n"),
         ("head\nold\nX\r\nend\n", 5, 10, "new\r\nX", "head\nnew\r\nX\r\nend\n"),
-        # Shared context is trimmed at line boundaries only, never between a
-        # literal CR and its ending, nor in a way that shifts a kept line.
+        # Shared context retains whole lines, never separating a literal CR
+        # from its ending, nor shifting a kept line onto another's ending.
         ("y\r\nx\r\r\n", 0, 5, "N\nx\r\nx\n", "N\r\nx\r\r\nx\r\n"),
         ("x\r\nz\r\r\n\n", 0, 6, "M\nx\n", "M\r\nx\r\n"),
     ],
@@ -249,6 +249,14 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         # Ambiguous: which copy of the repeated line was deleted?
         (b"a\nx\nx\r\nb\n", "a\nx\nx\nb", "A\nx\nB", None),
         (b"a\nx\nx\nb\n", "a\nx\nx\nb", "A\nx\nB", b"A\nx\nB\n"),
+        # Shared prefix/suffix lines must not hide a duplicate's ambiguity.
+        (b"x\nx\r\nb\n", "x\nx\nb", "x\nb", None),
+        (b"a\nx\nx\r\nb\n", "a\nx\nx\nb", "A\nx\nb", None),
+        (b"x\r\ny\n", "x\n", "x\nx\n", None),
+        (b"a\nx\r\ny\n", "a\nx\ny", "A\nx\nx\ny", None),
+        # The same repeated-line edits are safe when both readings agree.
+        (b"x\nx\nb\n", "x\nx\nb", "x\nb", b"x\nb\n"),
+        (b"x\ny\n", "x\n", "x\nx\n", b"x\nx\ny\n"),
     ],
 )
 def test_lines_keep_their_own_ending_when_the_replacement_shifts_them(
