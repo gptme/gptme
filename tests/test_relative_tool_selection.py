@@ -1698,6 +1698,108 @@ def test_relative_flag_on_a_resumed_conversation_ignores_the_setting(
 
 
 @pytest.mark.parametrize(
+    ("start", "flag", "saved"),
+    [
+        ("read,save", "-save", ["read"]),
+        ("read,save", "+vision", ["read", "save", "vision"]),
+        ("read,save", "-shell", ["read", "save"]),  # not there: no error
+        ("read", "-read", []),
+        ("read-only", "-shell", ["read-only"]),  # still the preset
+        ("read-only", "+todo", ["read", "todo"]),
+        ("", "+read", ["read"]),  # started with --tools none
+        ("-shell", "+read", ["-shell,+read"]),
+        ("-shell", "-save", ["-shell,save"]),
+        ("-shell", "+shell", ["+shell"]),
+        ("+vision", "-save", ["-save,+vision"]),
+        (None, "-shell", ["-shell"]),  # no list of its own: the defaults
+    ],
+)
+def test_relative_flag_on_a_resume_changes_the_conversations_tools(
+    tmp_path, start, flag, saved
+):
+    """``-x``/``+x`` must not bring back tools the conversation was started without."""
+    _setup(tmp_path, start, True)
+    clear_tools()
+    resumed = _setup(tmp_path, flag, True)
+    assert resumed.chat
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == saved
+    if start != "+vision" and flag != "+shell":
+        assert "shell" not in (resumed.chat.tools or [])
+
+    # The next plain resume has the same tools.
+    clear_tools()
+    again = _setup(tmp_path, None, True)
+    assert again.chat
+    assert set(again.chat.tools or []) == set(resumed.chat.tools or [])
+
+
+def test_relative_flags_on_two_resumes_after_a_configured_start(tmp_path, monkeypatch):
+    """Each flag changes what the last run saved; the setting only starts it."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    for flag, tools in [
+        (None, ["read", "save"]),
+        ("-save", ["read"]),
+        ("+save", ["read", "save"]),
+    ]:
+        clear_tools()
+        config = _setup(tmp_path, flag, True)
+        assert config.chat
+        assert config.chat.tools == tools
+        assert ChatConfig.from_logdir(tmp_path / "logs").tools == tools
+
+
+@pytest.mark.parametrize(
+    ("start", "flag", "saved"),
+    [
+        (["read", "gone_tool"], "+save", ["read", "save", "gone_tool"]),
+        (["read", "save", "gone_tool"], "-save", ["read", "gone_tool"]),
+        (["-shell,+gone_tool"], "+read", ["-shell,+gone_tool,+read"]),
+        # A pattern stays a pattern, whether it matches something now or not.
+        (["read", "gone*"], "+save", ["read", "save", "gone*"]),
+        (["read", "github.*"], "+save", ["read", "save", "github.*"]),
+        (["read", "vis*"], "+save", ["read", "save", "vis*"]),
+        (["save", "hint:read-only"], "+todo", ["save", "todo", "hint:read-only"]),
+    ],
+)
+def test_relative_flag_on_a_resume_tolerates_a_saved_tool_that_is_gone(
+    tmp_path, start, flag, saved
+):
+    """It is skipped as on a plain resume; only a typed name has to exist."""
+    _setup(tmp_path, "read", True)
+    stored = ChatConfig.from_logdir(tmp_path / "logs")
+    stored.tools = start
+    stored.save()
+    clear_tools()
+    _setup(tmp_path, flag, True)
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == saved
+
+    clear_tools()
+    with pytest.raises(ValueError, match="no_such_tool"):
+        _setup(tmp_path, "+no_such_tool", True)
+
+
+def test_relative_flag_on_a_resume_keeps_an_automatic_watch_automatic(tmp_path):
+    _setup(tmp_path, "read", True)
+    stored = ChatConfig.from_logdir(tmp_path / "logs")
+    stored.tools, stored.implicit_watch = ["read", "save", "watch"], True
+    stored.save()
+    clear_tools()
+    _setup(tmp_path, "-save", True)
+    after = ChatConfig.from_logdir(tmp_path / "logs")
+    assert (after.tools, after.implicit_watch) == (["read", "watch"], True)
+
+
+def test_relative_flag_on_a_resume_names_a_pattern_it_cannot_change(tmp_path):
+    _setup(tmp_path, "read", True)
+    stored = ChatConfig.from_logdir(tmp_path / "logs")
+    stored.tools = ["+github.*"]
+    stored.save()
+    clear_tools()
+    with pytest.raises(ValueError, match="this conversation's tools"):
+        _setup(tmp_path, "-github.create_issue", True)
+
+
+@pytest.mark.parametrize(
     ("configured", "flag", "saved"),
     [
         ("-shell", "+sh*", "+sh*"),
