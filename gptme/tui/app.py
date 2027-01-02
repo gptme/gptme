@@ -402,13 +402,16 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
             ).search(content, match.end())
             if boundary and boundary.group("close"):
                 pos = boundary.end()
-            elif (
-                streaming
-                and not boundary
-                and tag == "parameter"
-                and re.compile(r"\s+name\s*=").match(content, match.end())
+            elif tag == "parameter" and re.compile(r"\s+name\s*=").match(
+                content, match.end()
             ):
-                return "".join(pieces)
+                # A truncated named parameter still owns its value, including
+                # blank lines, up to the next independent block.
+                if not boundary:
+                    return "".join(pieces)
+                pos = boundary.start()
+                if content[pos - 1] == "\n":
+                    pos -= 1
             else:
                 # Interrupted draft: drop only its header, not later prose.
                 header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())

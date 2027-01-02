@@ -114,3 +114,14 @@ def test_draft_after_reasoning_literal_or_stray_close() -> None:
     for prefix in ("<think>\n```python\nx\n</think>\n", "</｜DSML｜ calls>\n"):
         view = _display_reply(prefix + DRAFT, streaming=True)
         assert view.endswith("[tool draft]") and "DSML" not in view
+
+
+def test_truncated_parameter_stays_folded_when_thinking_closes() -> None:
+    from gptme.tui.app import _preview_segments
+
+    draft = 'plan <｜DSML｜ parameter name="command">first\n\nsecond'
+    for suffix in ("", "</think>"):
+        assert _preview_segments("<think>" + draft + suffix) == [
+            ("thinking", "plan [tool draft]")
+        ]
+    assert _display_reply(draft) == "plan [tool draft]"
