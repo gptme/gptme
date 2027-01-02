@@ -48,8 +48,9 @@ def _inprocess_python(monkeypatch):
 def _delegate_and_wait(tmp_path: Path) -> tuple[str, Path, Path]:
     """A cell that waits for a sub-agent whose command runs for five seconds."""
     started, finished = tmp_path / "started", tmp_path / "finished"
+    pid = shlex.quote(f"{started}.tmp")
     command = (
-        f"touch {shlex.quote(str(started))}; sleep 5; "
+        f"echo $BASHPID > {pid}; mv {pid} {shlex.quote(str(started))}; sleep 5; "
         f"touch {shlex.quote(str(finished))}"
     )
     # mock/echo repeats the prompt, so the child runs this command.
@@ -71,13 +72,24 @@ def _run(agent_id: str) -> Subagent:
         return next(s for s in reversed(_subagents) if s.agent_id == agent_id)
 
 
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def _assert_child_stopped(started_at: float, finished: Path) -> None:
     child = _run("w")
     assert _wait_for(lambda: child.status().status == "cancelled", 3)
     assert child.status().result == "Stopped by the user"
     assert child.thread is not None
     assert _wait_for(lambda: not child.thread.is_alive(), 4), "child kept running"
-    time.sleep(max(0, 6 - (time.monotonic() - started_at)))
+    # Once its shell is gone the command can't go on. Otherwise give it the time
+    # to reach its end.
+    shell = int(finished.with_name("started").read_text())
+    _wait_for(lambda: not _is_running(shell), 6 - (time.monotonic() - started_at))
     assert not finished.exists(), "the child's command ran to its end"
 
 

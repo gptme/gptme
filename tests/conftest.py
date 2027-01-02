@@ -185,6 +185,9 @@ def pytest_configure(config):
     os.environ["GPTME_CHAT_HISTORY"] = "false"
     # Conversations the suite starts (also in subprocesses) are not work
     os.environ["GPTME_RUN_KIND"] = "test"
+    # A developer's own setting: it would report the suite's runs, and adds
+    # 1.5 seconds to each gptme process that a test starts
+    os.environ.pop("GPTME_TELEMETRY_ENABLED", None)
 
 
 def pytest_exception_interact(node, call, report):
