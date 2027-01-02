@@ -14,12 +14,15 @@ DRAFT = '<｜DSML｜ calls><｜DSML｜ invoke name="shell"><｜DSML｜ parameter
 
 def test_draft_display() -> None:
     for i in range(len(DRAFT) + 1):
-        view = _display_reply("<think>plan " + DRAFT[:i])
+        view = _display_reply("<think>plan " + DRAFT[:i], streaming=True)
         assert "｜" not in view and "echo" not in view
     raw = "<think>plan " + DRAFT + "</think>answer"
     assert _display_reply(raw) == "<think>plan [tool draft]</think>answer"
     assert "@shell" not in normalize_dsml_tool_calls(raw, "tool")
     assert _display_reply("answer " + DRAFT) == "answer [tool draft]"
+    assert _display_reply("<｜DSML｜ calls>\n\nanswer").endswith("answer")
+    fenced = DRAFT.replace("echo draft", "\n```python\npass\n```\n")
+    assert _display_reply(fenced) == "[tool draft]"
     for literal in (
         "```\n" + DRAFT + "\n```",
         '@save(id): {"content":"<｜DSML｜ calls>"}',

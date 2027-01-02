@@ -363,7 +363,7 @@ _DSML_DISPLAY_RE = re.compile(
 )
 
 
-def _display_reply(content: str) -> str:
+def _display_reply(content: str, *, streaming: bool = False) -> str:
     """Fold leaked calls in the view only, never in the execution buffer."""
     if "｜" not in content:
         return content
@@ -386,14 +386,17 @@ def _display_reply(content: str) -> str:
                 + tag
                 + r"\s*>)|</?think(?:ing)?\b|"
                 + _NATIVE_HEADER_RE.pattern
-                + r"|^ {0,3}(?:```|~~~)|<(?:tool-use|function_calls)\b",
+                + r"|<(?:tool-use|function_calls)\b",
                 re.MULTILINE,
             ).search(content, match.end())
-            pos = len(content)
-            if boundary:
-                pos = boundary.end() if boundary.group("close") else boundary.start()
-                if content[pos - 1] == "\n":
-                    pos -= 1
+            if boundary and boundary.group("close"):
+                pos = boundary.end()
+            elif streaming and not boundary:
+                return "".join(pieces)
+            else:
+                # Interrupted draft: drop only its header, not later prose.
+                header = re.compile(r"[^<>\r\n]*>").match(content, match.end())
+                pos = header.end() if header else match.end()
         else:
             # A malformed header must not consume the next tag or line.
             header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())
@@ -1465,8 +1468,8 @@ class AssistantMessage(Vertical):
         return None
 
     def _build_body(self) -> list[Widget]:
-        content = _display_reply(self.content)
-        think_segs = _split_thinking(content)
+        # Split the original just like call_slot; fold only display text.
+        think_segs = _split_thinking(self.content)
         has_thinking = any(is_think for is_think, _ in think_segs)
         has_tool_calls = any(
             not is_think and _has_tool_calls(text) for is_think, text in think_segs
@@ -1474,13 +1477,13 @@ class AssistantMessage(Vertical):
 
         if not has_thinking and not has_tool_calls:
             self.add_class("has-text")
-            return [ChatMarkdown(content)]
+            return [ChatMarkdown(_display_reply(self.content))]
 
         parts: list[tuple[str, Widget]] = []
         for is_think, text in think_segs:
             if is_think:
                 thinking = Collapsible(
-                    ChatMarkdown(text),
+                    ChatMarkdown(_display_reply(text)),
                     title="Thinking",
                     collapsed=not self.show_thinking,
                     classes="thinking-block",
@@ -1490,7 +1493,7 @@ class AssistantMessage(Vertical):
             for is_tool, fmt, seg in _split_all_tool_calls(text):
                 if not is_tool:
                     if seg.strip():
-                        parts.append(("prose", ChatMarkdown(seg)))
+                        parts.append(("prose", ChatMarkdown(_display_reply(seg))))
                     continue
                 if fmt == "xml":
                     renderables = list(_xml_tool_renderables(seg))
@@ -1781,7 +1784,7 @@ class StreamingMessage(Vertical):
     def _update_hidden_segments(self) -> None:
         if not self.is_mounted:
             return
-        display = _display_reply(self._buffer)
+        display = _display_reply(self._buffer, streaming=True)
         segments = _streaming_all_segments(display)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             # Body mode is safe only without tool payloads. Showing reasoning
@@ -1886,7 +1889,7 @@ class StreamingMessage(Vertical):
 
     def _sync_body(self, shown: bool = False) -> None:
         """Show the body ("Generating…") until a segment row is on screen."""
-        segments = _streaming_all_segments(_display_reply(self._buffer))
+        segments = _streaming_all_segments(_display_reply(self._buffer, streaming=True))
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             return  # body mode: the body shows the stream itself
         rows = self._segments[: len(segments)]
@@ -6958,7 +6961,7 @@ class GptmeApp(App):
             placeholder.remove()
 
     def _stream_preview(self) -> str:
-        display = _display_reply(self._stream_text)
+        display = _display_reply(self._stream_text, streaming=True)
         segments = _streaming_all_segments(display)
         if any(kind == "tool_call" for kind, _ in segments):
             return "\n".join(
