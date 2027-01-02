@@ -135,14 +135,16 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain.
 ``--agent-profile default`` ends
-another profile: its instructions go, and so do the tools it brought. A list you
+another profile: its instructions go, and so do the tools it brought. The tools
+you had chosen before that profile come back, or else the defaults. A list you
 typed with ``--tools`` stays, even one identical to the profile's. A change you
-made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
-default tools from then on. Conversations saved by older versions don't record
-where their tools came from and keep them. So do conversations whose tools no
-longer match the profile (it was edited, a tool file it names is gone, or
-``/tools load`` changed the list): gptme warns and keeps them, and you choose
-others with an explicit list such as ``--tools shell,read,save,patch``.
+made to the profile's list (``--tools +todo`` or ``-chats``, also when resuming
+without ``--agent-profile``) applies to those tools from then on. Conversations
+saved by older versions don't record where their tools came from and keep them.
+So do conversations whose tools no longer match the profile (it was edited, a
+tool file it names is gone, or ``/tools load`` changed the list): gptme warns and
+keeps them, and you choose others with an explicit list such as
+``--tools shell,read,save,patch``.
 An older gptme (checked with 0.41.3) resumes these conversations too: it warns
 that it ignores ``profile_tool_spec`` in ``config.toml`` and keeps the saved tools.
 
