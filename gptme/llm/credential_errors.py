@@ -576,10 +576,17 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
             f"{type(e).__module__}.{type(e).__qualname__}",
         )
     }
+    # How an exception group ends its message: the count of its own errors, and
+    # nothing else, or an error's text could pass for it.
+    endings = {
+        f" ({len(e.exceptions)} sub-exception{'' if len(e.exceptions) == 1 else 's'})"
+        for e in errors
+        if isinstance(e, BaseExceptionGroup)
+    }
     type_name = re.compile(
         rf"(?m)(^[ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$)"
-        # How an exception group ends its message
-        r"| \(\d+ sub-exceptions?\)$)"
+        + "".join(f"|{re.escape(ending)}$" for ending in sorted(endings))
+        + ")"
     )
 
     keys = {key for e in errors for key in keys_for(getattr(e, PROVIDER_ATTR, ""), e)}

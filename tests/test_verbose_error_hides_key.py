@@ -307,3 +307,16 @@ def test_health_check_and_model_list_do_not_show_the_key(
         assert _get_models_for_provider("openrouter")  # the built-in list
     assert "Failed to fetch dynamic models for openrouter" in caplog.text
     assert KEY not in caplog.text
+
+
+def test_key_in_a_message_that_ends_like_a_group_is_taken_out():
+    """Only an exception group's own count of errors is kept, not any text in that shape."""
+    key = "12345678"
+    error = _server_answer(key)
+    error.args = (f"refused ({key} sub-exceptions)",)
+    text = traceback_without_sent_keys(ExceptionGroup("two", [error]))
+
+    assert text
+    assert key not in text
+    assert "refused ([REDACTED] sub-exceptions)" in text
+    assert "ExceptionGroup: two (1 sub-exception)\n" in text
