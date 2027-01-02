@@ -161,6 +161,7 @@ from ..util.terminal import (
 )
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
+from ..util.url_confirm import PASTED_LINKS_NOTE, has_pasted_urls
 from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
@@ -3129,13 +3130,15 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
     """Modal asking the user to confirm fetching URLs found in their message."""
 
     BINDINGS = [
-        Binding("y,enter", "confirm", "Fetch URL(s)"),
+        Binding("y", "confirm", "Fetch URL(s)"),
+        Binding("enter", "default", "Default"),
         Binding("n,escape", "skip", "Skip"),
     ]
 
-    def __init__(self, urls: list[str]) -> None:
+    def __init__(self, urls: list[str], confirmation_default: bool = True) -> None:
         super().__init__()
         self.urls = urls
+        self.confirmation_default = confirmation_default
 
     def compose(self) -> ComposeResult:
         title = "Fetch URL?" if len(self.urls) == 1 else f"Fetch {len(self.urls)} URLs?"
@@ -3151,7 +3154,9 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
                 yield Static(body)
 
     def _hint(self) -> str:
-        return "[y/enter] fetch   [n/esc] skip"
+        if self.confirmation_default:
+            return "[y/enter] fetch   [n/esc] skip"
+        return f"[y] fetch   [n/enter/esc] skip\n{PASTED_LINKS_NOTE}"
 
     def _letter_answers(self) -> dict[str, Callable[[], None]]:
         return {"y": self.action_confirm, "n": self.action_skip}
@@ -3168,6 +3173,12 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
 
     def action_confirm(self) -> None:
         self.dismiss(self.urls)
+
+    def action_default(self) -> None:
+        if self.confirmation_default:
+            self.action_confirm()
+        else:
+            self.action_skip()
 
     def action_skip(self) -> None:
         self.dismiss([])
@@ -5673,7 +5684,7 @@ class GptmeApp(App):
         elif self.generating and extract_urls(text):
             # confirm URL fetching now, not when the queued prompt is sent
             self.push_screen(
-                UrlConfirmScreen(extract_urls(text)),
+                UrlConfirmScreen(extract_urls(text), not has_pasted_urls(text)),
                 callback=lambda confirmed: self._enqueue_confirmed(text, confirmed),
             )
         elif self.generating:
@@ -6130,7 +6141,7 @@ class GptmeApp(App):
             self._send(msg, self._confirmed_urls.pop(id(prompt)))
         elif urls:
             self.push_screen(
-                UrlConfirmScreen(urls),
+                UrlConfirmScreen(urls, not has_pasted_urls(text)),
                 callback=lambda confirmed: self._send(msg, confirmed),
             )
         else:
