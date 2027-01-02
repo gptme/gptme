@@ -414,11 +414,31 @@ def setup_config_from_cli(
                     f"Invalid tools in profile {agent_profile!r}: {e}"
                 ) from e
             left_profile_tools, saved_profile_tool_spec = True, ""
-        elif old and old.tools is not None:
-            left_profile_tools, saved_tools = _tools_after_leaving(
-                saved_tools, old.tools, existing_chat_config.profile_tool_spec
-            )
-            if left_profile_tools:
+        elif changed and old_name:
+            if old and old.tools is not None:
+                left_profile_tools, saved_tools = _tools_after_leaving(
+                    saved_tools, old.tools, existing_chat_config.profile_tool_spec
+                )
+                if left_profile_tools:
+                    saved_profile_tool_spec = None
+            if (
+                not left_profile_tools
+                and existing_chat_config.profile_tool_spec is not None
+                and saved_tools is not None
+            ):
+                # The profile was edited or removed, a tool file is gone, or /tools load
+                # replaced the list: which tools it brought is unknown, and an
+                # explicit restriction is never widened on a guess.
+                logger.warning(
+                    "Keeping this conversation's tools (%s): they no longer match "
+                    "what profile %r defines, so gptme cannot tell which of them "
+                    "it brought. To change them, resume with --tools and the "
+                    "tools you want, e.g. --tools shell,read,save,patch",
+                    ", ".join(saved_tools) or "none",
+                    old_name,
+                )
+                # The retained restriction now belongs to the conversation,
+                # not the new profile (which brought no tools).
                 saved_profile_tool_spec = None
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
