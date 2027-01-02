@@ -33,7 +33,7 @@ export function settleReplyOnError(
       isComplete: true,
     } as StreamingMessage);
     // The error row has folded the streamed text into a step: group again.
-    conversation$?.logRevision.set((value) => (value ?? 0) + 1);
+    conversation$?.stepGroupingRevision.set((value) => (value ?? 0) + 1);
   }
   const index = findLatestAssistantIndexForError(messages$?.peek());
   const reply = index >= 0 ? messages$?.peek()[index] : undefined;

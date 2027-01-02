@@ -691,6 +691,52 @@ describe('useConversation', () => {
     expect(resync).toHaveBeenCalledWith('chat-placeholder');
   });
 
+  it('keeps an older page fetched while a provider error saves the streamed reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let loading!: Promise<void>;
+    act(() => {
+      loading = result.current.loadOlderMessages();
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onToken!('Once upon a time');
+    });
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Once upon a time [INTERRUPTED]',
+      timestamp: '2026-06-07T00:00:01.123456Z',
+    };
+    act(() => {
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: 'Error: Error code: 402 - Payment required',
+        timestamp: '2026-06-07T00:00:02Z',
+      });
+      eventHandlers!.onError!('Error code: 402 - Payment required', saved);
+    });
+    const older: Message = {
+      role: 'user',
+      content: 'valid older history',
+      timestamp: '2026-06-06T00:00:00Z',
+    };
+    await act(async () => {
+      resolvePage({ log: [older], has_more: false });
+      await loading;
+    });
+    expect(conv$.data.log.peek()[0]).toEqual(older);
+    expect(conv$.logOffset.peek()).toBe(0);
+    expect(conv$.hasMoreBefore.peek()).toBe(false);
+    expect(conv$.data.log.peek().filter((message) => message.role === 'assistant')).toEqual([
+      { ...saved, isComplete: true },
+    ]);
+  });
+
   it('discards an older page fetched before a reconnect resync replaced the window', async () => {
     const conv$ = conversations$.get('chat-placeholder')!;
     conv$.logOffset.set(10);
