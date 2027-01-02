@@ -495,6 +495,43 @@ def test_replacing_the_tool_list_drops_a_saved_complete_exclusion(
     assert "complete" in (resumed.chat.tools or [])
 
 
+def test_replacing_an_empty_saved_list_drops_a_saved_complete_exclusion(
+    tmp_path, monkeypatch
+):
+    """``TOOL_ALLOWLIST=none`` saves an empty list. That is still a boundary."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "none")
+    first = _setup(tmp_path, "-complete", False)
+    assert first.chat
+    assert not (first.chat.tools or [])
+    loaded = ChatConfig.from_logdir(tmp_path / "logs")
+    assert loaded.exclude_complete
+    loaded.tools = ["read"]
+    loaded.save()
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["read"]
+    assert not saved.exclude_complete
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "complete" in (resumed.chat.tools or [])
+
+
+def test_initial_tools_keep_an_explicit_complete_exclusion(tmp_path):
+    """A new conversation's first list is not a replacement of a saved one."""
+    logdir = tmp_path / "logs"
+    ChatConfig.load_or_create(
+        logdir, ChatConfig(tools=["read"], exclude_complete=True)
+    ).save()
+    saved = ChatConfig.from_logdir(logdir)
+    assert saved.tools == ["read"]
+    assert saved.exclude_complete
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "complete" not in (resumed.chat.tools or [])
+
+
 def test_tools_load_then_a_later_save_drops_a_saved_complete_exclusion(
     tmp_path, monkeypatch
 ):

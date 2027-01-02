@@ -348,6 +348,10 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # True after from_logdir read a file, even when that file's tool list is
+    # empty. A fresh object is false, so the first tools assigned to it are
+    # initial configuration, not a replacement of a saved boundary.
+    _loaded_tool_boundary: bool = field(default=False, repr=False, compare=False)
     # The [chat] values this object's last save() wrote.
     _written: dict = field(default_factory=dict, repr=False, compare=False)
 
@@ -596,6 +600,7 @@ class ChatConfig:
             "_saved_tools_baseline",
             "_tools_for_this_run",
             "_saved_tools",
+            "_loaded_tool_boundary",
             "_written",
             "_load_failure",
             "agent",
@@ -791,6 +796,7 @@ class ChatConfig:
                     config._degraded = True
             config._preserved = preserved
             config._saved_tools = tuple(config.tools or ())
+            config._loaded_tool_boundary = True
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
@@ -943,8 +949,9 @@ class ChatConfig:
                 current != self._tools_before_mode_adjustment
                 and current != self._relative_tools
             )
-        # Loaded, then assigned a different list, with no CLI boundary recorded.
-        return bool(self._saved_tools)
+        # A loaded empty list is a boundary. A fresh object has neither, so an
+        # initial exclude_complete is kept.
+        return self._loaded_tool_boundary and current != self._saved_tools
 
     def save(self) -> Self:
         """Save the chat config to the log directory.
@@ -1290,7 +1297,10 @@ class ChatConfig:
                 implicit_watch=cli_config.implicit_watch,
                 profile_tool_spec=cli_config.profile_tool_spec,
             )
-            if tuple(cli_config.tools) != config._saved_tools:
+            if (
+                config._loaded_tool_boundary
+                and tuple(cli_config.tools) != config._saved_tools
+            ):
                 config = replace(config, exclude_complete=False)
 
         # Auto-detect agent if not explicitly set
