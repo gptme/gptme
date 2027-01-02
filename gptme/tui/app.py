@@ -3152,7 +3152,7 @@ class AnswerInput(Input):
             if cell <= offset < cell + width:
                 return index
             cell += width
-        return max(0, min(offset, len(self.value)))
+        return 0 if offset < 0 else len(self.value)
 
     def _on_paste(self, event: events.Paste) -> None:
         text = re.sub(r"\r\n?", "\n", event.text.strip("\r\n"))

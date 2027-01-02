@@ -306,8 +306,10 @@ class AcpApp(App[None]):
         while not self._prompts.empty():
             queued.append(self._prompts.get_nowait())
         if queued:  # hand it back instead of sending it, as without --acp
+            draft = self._composer._expand_pastes(self._composer.text)
+            self._composer._pastes.clear()
             self._composer._set_text(
-                _restore_input_text(self._composer.text, _join_queued_prompts(queued))
+                _restore_input_text(draft, _join_queued_prompts(queued))
             )
         self._state("Cancelling")
         try:

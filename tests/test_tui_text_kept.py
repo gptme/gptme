@@ -293,3 +293,52 @@ async def test_acp_line_ends_do_not_depend_on_the_chunks(tmp_path, size):
             app._append("agent", text[start : start + size])
     assert app._message is not None
     assert str(app._message.content) == "Agent\none\ntwo\\x0dthree\n"
+
+
+@pytest.mark.asyncio
+async def test_click_after_combining_answer_appends_at_the_end(tmp_path):
+    app = _app(tmp_path)
+    async with app.run_test() as pilot:
+        answers: list = []
+        screen = ElicitScreen(
+            ElicitationRequest(type="text", prompt="Value?", default="a\u0301b")
+        )
+        app.push_screen(screen, answers.append)
+        await pilot.pause()
+        field = screen.query_one("#elicit-input", Input)
+        await pilot.click(
+            field,
+            offset=(
+                field.content_region.x - field.region.x + 2,
+                field.content_region.y - field.region.y,
+            ),
+        )
+        assert field.cursor_position == 3
+        await pilot.press("c", "enter")
+        await pilot.pause()
+    assert [response.value for response in answers] == ["a\u0301bc"]
+
+
+@pytest.mark.asyncio
+async def test_acp_cancel_does_not_expand_a_queued_literal_paste_label(tmp_path):
+    pytest.importorskip("acp")
+    from unittest.mock import AsyncMock
+
+    from gptme.tui.acp import AcpApp
+
+    app = AcpApp(["agent"], tmp_path, None, [])
+    app._run_session = AsyncMock()
+    app.client.cancel = AsyncMock()
+    app.session_id = "session"
+    async with app.run_test() as pilot:
+        app.busy = True
+        app._composer.post_message(events.Paste("one\ntwo\nthree\nfour\nfive\nsix"))
+        await pilot.pause()
+        label = app._composer.text
+        assert label.startswith("[Pasted text #1")
+        literal = f"keep this literal: {label}"
+        app._prompts.put_nowait(literal)
+        await app.action_interrupt()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app._prompts.get_nowait() == f"one\ntwo\nthree\nfour\nfive\nsix\n\n{literal}"
