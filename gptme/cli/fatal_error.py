@@ -84,7 +84,21 @@ def _format_fatal_error(e: BaseException) -> str:
             )
     from ..llm.credential_errors import describe_provider_failure
 
-    return describe_provider_failure(e)
+    try:
+        return describe_provider_failure(e)
+    except Exception as failure:
+        return _message_left_out(e, failure)
+
+
+def _message_left_out(e: BaseException, failure: Exception) -> str:
+    """What to say about *e* when looking for the API key in its text failed.
+
+    Not ``str(e)``: a server can have put the key there, and nothing took it out.
+    """
+    return (
+        f"{type(e).__name__} (its message is left out, because it may contain your "
+        f"API key and checking for that failed: {type(failure).__name__})"
+    )
 
 
 def _is_users_to_fix(e: BaseException) -> bool:
@@ -116,7 +130,18 @@ def _is_users_to_fix(e: BaseException) -> bool:
 
 
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
-    """Log a fatal error, with where in gptme it was raised."""
+    """Log a fatal error, with where in gptme it was raised.
+
+    Never raises: Python would then print *e* itself, with any key it contains.
+    """
+    try:
+        _log_with_advice(e, verbose=verbose)
+    except Exception as failure:
+        frames = "".join(traceback.format_tb(e.__traceback__))
+        logger.error(f"{_message_left_out(e, failure)}\n{frames}".rstrip())
+
+
+def _log_with_advice(e: BaseException, *, verbose: bool) -> None:
     from ..llm.credential_errors import (
         describe_missing_model,
         traceback_without_sent_keys,

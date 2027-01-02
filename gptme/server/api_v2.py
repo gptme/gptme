@@ -4749,8 +4749,11 @@ def _probe_provider(provider_name: str) -> dict:
         return {"status": "ok", "latency_ms": elapsed_ms(), "error": None}
 
     except Exception as e:
+        from ..llm.credential_errors import keys_for, redact_keys_in_prose  # fmt: skip
+
         restore_provider_reason(e)  # xAI's would be a bare "Error code: 400"
-        return {"status": "error", "latency_ms": elapsed_ms(), "error": str(e)}
+        message = redact_keys_in_prose(str(e), keys_for(provider_name, e))
+        return {"status": "error", "latency_ms": elapsed_ms(), "error": message}
 
 
 def _timeout_health_result() -> dict[str, object]:

@@ -91,11 +91,16 @@ def _get_models_for_provider(
                         "(run `gptme-auth login` or set GPTME_CLOUD_API_KEY)"
                     )
             else:
+                from ..credential_errors import (  # fmt: skip
+                    keys_for,
+                    redact_keys_in_prose,
+                )
+
                 # Fall back to static models (only for built-in providers)
                 logger.debug(
                     "Failed to fetch dynamic models for %s, falling back to static: %s",
                     provider,
-                    e,
+                    redact_keys_in_prose(str(e), keys_for(str(provider), e)),
                 )
                 if provider in MODELS:
                     static_models = [

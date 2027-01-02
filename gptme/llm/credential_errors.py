@@ -268,32 +268,80 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
         text = text.replace(key, "[REDACTED]")
-        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        if "…" not in text:
+            continue
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key.
+        # In a traceback the cut text ends a line, not the whole text. There, one to
+        # three letters are more likely the end of a cut word ("task…").
         for length in range(len(key) - 1, 0, -1):
-            if text.endswith(f"{key[:length]}…"):
-                text = text[: -length - 1] + "[REDACTED]…"
-                break
+            cut = f"{key[:length]}…"
+            if cut in text:
+                end = "$" if length > 3 else r"\Z"
+                text = re.sub(f"(?m){re.escape(cut)}{end}", "[REDACTED]…", text)
     return text
 
 
-def without_sent_key(text: str, provider: str, error: BaseException) -> str:
-    """*text* with the key of ``provider``'s request taken out.
+def redact_keys_in_prose(text: str, keys: Iterable[object]) -> str:
+    """Like ``redact_keys``, for text that is mostly not the provider's.
+
+    A key of up to three letters, made up for a local server, protects nothing and is
+    a part of many words. It is only taken out where it stands on its own.
+    """
+    found = {k for k in keys if isinstance(k, str) and k}
+    short = {k for k in found if len(k) <= 3}
+    text = redact_keys(text, found - short)
+    for key in short:
+        text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
+    return text
+
+
+def _client_key(client: object) -> object:
+    """The key of *client*, without building one that nothing has used yet.
+
+    Building it takes about a second and can fail, and this runs for any error.
+    """
+    from .llm_openai import _LazyClient
+
+    if isinstance(client, _LazyClient) and client._client is None:
+        return client._kwargs.get("api_key")
+    return getattr(client, "api_key", None)
+
+
+def keys_for(provider: str, error: BaseException) -> list[str]:
+    """The keys that *error* can contain.
 
     The key is the one the request carried (``sent_keys``), because the cached
     client may hold another one by now. The client is read too, for an error that
     did not pass through ``recover_generation``. Not from ``error.request``:
     the SDK leaves the key out of it.
+
+    An error that names neither its provider nor its key can come from any of them,
+    so it gets the keys of all clients. It may also have nothing to do with them, so
+    a key under 8 characters, such as "local" or "test", is left out.
     """
     from . import llm_anthropic, llm_openai
 
+    sent = sent_keys(error)
+    unknown = not provider and not sent
     clients = (
-        llm_openai.clients.get(cast("Provider", provider)),
+        *(
+            # A copy: another thread can add a provider meanwhile.
+            list(llm_openai.clients.values())
+            if unknown
+            else [llm_openai.clients.get(cast("Provider", provider))]
+        ),
+        llm_anthropic._anthropic if unknown else None,
         llm_anthropic.get_client() if provider == "anthropic" else None,
-        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
+        llm_anthropic._anthropic_gptme if unknown or provider == "gptme" else None,
     )
-    return redact_keys(
-        text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
-    )
+    keys = [*sent, *(_client_key(c) for c in clients)]
+    shortest = 8 if unknown else 1
+    return [k for k in keys if isinstance(k, str) and len(k) >= shortest]
+
+
+def without_sent_key(text: str, provider: str, error: BaseException) -> str:
+    """*text* with the key of ``provider``'s request taken out (see ``keys_for``)."""
+    return redact_keys(text, keys_for(provider, error))
 
 
 def error_text(error: BaseException) -> str:
@@ -503,6 +551,7 @@ _PYTHON_TEXT = re.compile(
     r"(?:Exception Group )?Traceback \(most recent call last\):"
     r"|During handling of the above exception, another exception occurred:"
     r"|The above exception was the direct cause of the following exception:"
+    r"|-+ (?:\d+|\.\.\.) -+"
     r")[\s|]*\Z"
 )
 
@@ -530,22 +579,36 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
             f"{type(e).__module__}.{type(e).__qualname__}",
         )
     }
+    # How an exception group ends its message: the count of its own errors, and
+    # nothing else, or an error's text could pass for it.
+    endings = {
+        f" ({len(e.exceptions)} sub-exception{'' if len(e.exceptions) == 1 else 's'})"
+        for e in errors
+        if isinstance(e, BaseExceptionGroup)
+    }
     type_name = re.compile(
-        rf"(?m)^([ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$))"
+        rf"(?m)(^[ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$)"
+        + "".join(f"|{re.escape(ending)}$" for ending in sorted(endings))
+        + ")"
     )
 
-    def without_keys(text: str) -> str:
-        for e in errors:
-            text = without_sent_key(text, getattr(e, PROVIDER_ATTR, ""), e)
-        return text
+    keys = {key for e in errors for key in keys_for(getattr(e, PROVIDER_ATTR, ""), e)}
 
+    long_keys = {k for k in keys if len(k) > 3}
     original = traceback.format_exception(error)
     parts = list(original)
     for i, part in enumerate(parts):
         if not _PYTHON_TEXT.match(part):
             # Odd indices are the type names the split keeps; the rest is message.
             pieces = type_name.split(part)
-            parts[i] = "".join(
-                p if n % 2 else without_keys(p) for n, p in enumerate(pieces)
+            kept = "".join(
+                p if n % 2 else redact_keys_in_prose(p, keys)
+                for n, p in enumerate(pieces)
+            )
+            # A key can run across a piece Python wrote, and no piece has all of it.
+            parts[i] = (
+                kept
+                if redact_keys(kept, long_keys) == kept
+                else redact_keys_in_prose(part, keys)
             )
     return "".join(parts) if parts != original else None

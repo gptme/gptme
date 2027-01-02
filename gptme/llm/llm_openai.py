@@ -95,7 +95,7 @@ from .retry_policy import (
     outlasts_retries,
     retry_delay_for_error,
 )
-from .sent_keys import record_sent_key
+from .sent_keys import SENT_KEYS_ATTR, record_sent_key
 from .subagent_deadline import (
     remaining_subagent_timeout,
     subagent_request_timeout,
@@ -4035,7 +4035,13 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         return models
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.
-        logger.error(f"Failed to retrieve models from {provider}: {e}")
+        # Lazy: credential_errors reads this module's clients.
+        from .credential_errors import redact_keys_in_prose
+
+        setattr(e, SENT_KEYS_ATTR, (api_key,))  # callers can show the error too
+        logger.error(
+            f"Failed to retrieve models from {provider}: {redact_keys_in_prose(str(e), [api_key])}"
+        )
         forget_catalog_failure()
         _catalog_failure[url, api_key] = (
             time.monotonic() + _CATALOG_RETRY_SECONDS,
