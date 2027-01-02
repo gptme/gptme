@@ -214,3 +214,21 @@ def test_non_utf8_precommit_and_symlinked_mcp_json_round_trip(
     entry_json = json.dumps({"command": "echo", "args": ["ok"]}, sort_keys=True)
     approve_mcp_json_server("demo", entry_json, link)
     assert is_mcp_json_server_trusted("demo", entry_json, repo) is True
+
+
+def test_unapproved_precommit_hooks_are_warned_about_once(
+    isolated_trust: Path,
+    fake_precommit_runner: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Startup asks about the same hooks twice; the notice appears once."""
+    monkeypatch.delenv("GPTME_CHECK", raising=False)
+    repo = _init_repo(isolated_trust / "repo")
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        for _ in range(2):
+            assert not trust_mod.approve_precommit_config(
+                interactive=False, workspace=repo
+            )
+    notices = [r for r in caplog.records if "are not approved" in r.getMessage()]
+    assert len(notices) == 1

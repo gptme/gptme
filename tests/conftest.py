@@ -607,6 +607,7 @@ def trust_project_shell_in_tests(monkeypatch):
     monkeypatch.setattr(trust, "_launcher_trusts_all", True)
     # Server tests call create_app(), which disables prompts process-wide.
     monkeypatch.setattr(trust, "_prompts_disabled", False)
+    monkeypatch.setattr(trust, "_warned_unapproved", set())
 
 
 @pytest.fixture(autouse=True)

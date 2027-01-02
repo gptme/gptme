@@ -68,6 +68,9 @@ _session_decisions_db_sig: tuple | None = None
 # approval was given (``None`` if there was none): that denial is older than the
 # approval and is not a revocation.
 _unsaved_approvals: dict[tuple[str, str], str | None] = {}
+# Unapproved configs already warned about. Several places check the same config
+# at startup, and each check would print the whole notice again.
+_warned_unapproved: set[tuple[str, str]] = set()
 _MAX_DB_FINGERPRINT_BYTES = 1_048_576  # 1 MiB; real trust dbs are tens of KB
 
 
@@ -819,6 +822,14 @@ def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
     return False
 
 
+def _unapproved_log_level(key: tuple[str, str]) -> int:
+    """WARNING the first time *key* is skipped as unapproved, then DEBUG."""
+    if key in _warned_unapproved:
+        return logging.DEBUG
+    _warned_unapproved.add(key)
+    return logging.WARNING
+
+
 def _check_trust(
     trust_hash: str,
     lines: list[str],
@@ -837,6 +848,8 @@ def _check_trust(
     if cached is not None:
         return cached
     if _is_approved(trust_hash, workspace):
+        # Warn again if this approval is revoked later.
+        _warned_unapproved.discard(cache_key)
         return True
 
     # Determine interactivity. ``interactive=True`` is not enough on its own:
@@ -846,7 +859,8 @@ def _check_trust(
     can_prompt = _can_prompt(interactive)
 
     if not can_prompt:
-        logger.warning(
+        logger.log(
+            _unapproved_log_level(cache_key),
             "%s in %s has not been approved. Skipping it in non-interactive mode. "
             "Run gptme interactively once to approve, or set %s=1 to trust all.",
             what,
@@ -1268,8 +1282,12 @@ def approve_precommit_config(
     can_prompt = bool(interactive) and not server and _stdin_can_answer()
     if not can_prompt:
         approved = check_precommit_trust(config_path, trust_workspace, prompt=False)
-        if not approved:
-            logger.warning(
+        key = (_workspace_key(trust_workspace), str(config_path))
+        if approved:
+            _warned_unapproved.discard(key)
+        else:
+            logger.log(
+                _unapproved_log_level(key),
                 "Repository pre-commit hooks in %s are not approved; skipping them "
                 "in %s mode. Run gptme interactively once to approve them, or set "
                 "GPTME_CHECK=false to silence this.",

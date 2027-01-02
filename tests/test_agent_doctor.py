@@ -497,3 +497,11 @@ class TestDoctorCLI:
         assert not any("could not be read" in r.message for r in report.results), [
             r.message for r in report.results
         ]
+
+    def test_every_line_names_its_check(self, full_workspace: Path):
+        """Messages like "configured" or "not installed" mean nothing alone."""
+        result = CliRunner().invoke(main, ["doctor", str(full_workspace)])
+        report = run_doctor(full_workspace)
+        assert report.results
+        for check in report.results:
+            assert f"{check.emoji} {check.name}: {check.message}" in result.output

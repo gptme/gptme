@@ -769,9 +769,11 @@ def doctor_cmd(path: str | None, fix: bool):
     report = run_doctor(workspace, fix=fix)
 
     for result in report.results:
-        # Determine section from check name
         color = {"pass": "green", "warn": "yellow", "fail": "red"}[result.status]
-        click.echo(click.style(f"  {result.emoji} ", fg=color) + result.message)
+        click.echo(
+            click.style(f"  {result.emoji} ", fg=color)
+            + f"{result.name}: {result.message}"
+        )
 
     click.echo()
     summary_parts = [click.style(f"{report.passes} passed", fg="green")]
