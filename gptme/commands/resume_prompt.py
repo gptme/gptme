@@ -563,7 +563,7 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
         ),
         None,
     )
-    if not _leading_contains(log, f"# Agent Profile: {name}\n\n", skip=applied):
+    if not _old_prompt_has_section(log, f"# Agent Profile: {name}\n\n", skip=applied):
         return None
     return name
 
@@ -613,13 +613,22 @@ def _prompt_has_this_profile_text(log: "Iterable[Message]", msg: "Message") -> b
     )
 
 
-def _leading_contains(
-    log: "Iterable[Message]", text: str, *, skip: "Message | None" = None
+def _old_prompt_has_section(
+    log: "Iterable[Message]", header: str, *, skip: "Message | None" = None
 ) -> bool:
-    """Whether a leading system message other than ``skip`` contains ``text``."""
+    """Whether gptme put a section with ``header`` into the startup prompt.
+
+    A section is joined into the core prompt after other text, or (before
+    v0.34.0) a message of its own after it. A header that opens the core prompt
+    is the user's own ``--system`` text (gptme#8342).
+    """
+    leading = _leading_system_messages(log)
+    # A failed start can log an unpinned error before the core prompt.
+    core = next((m for m in leading if m.pinned), leading[0] if leading else None)
     return any(
-        m is not skip and isinstance(m.content, str) and text in m.content
-        for m in _leading_system_messages(log)
+        ("\n\n" + header in m.content if m is core else m.content.startswith(header))
+        for m in leading
+        if m is not skip and isinstance(m.content, str)
     )
 
 
