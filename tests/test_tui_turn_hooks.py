@@ -460,6 +460,35 @@ async def test_command_output_is_shown(make_app, monkeypatch, command):
         assert app._chat_ctx.run(get_output_format) == "quiet"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["y", "n", "escape"])
+@pytest.mark.parametrize("inline", [False, True])
+async def test_replay_leaves_no_running_tool(
+    make_app, monkeypatch, tmp_path, answer, inline
+):
+    """The chat said "Running append · 42s", counting on after /replay was done."""
+    monkeypatch.chdir(tmp_path)
+    init_tools(["append"])
+    path = tmp_path / "x.txt"
+    path.write_text("zero\n")
+    app = make_app(
+        [Message("user", "x"), Message("assistant", "```append x.txt\none\n```")]
+    )
+    app.inline = inline
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "/replay last")
+        await _until(pilot, lambda: app.state == "awaiting confirmation")
+        assert app._running_tool is not None
+        await pilot.press(answer)
+        await _until(pilot, lambda: not app.generating)
+        await pilot.pause(0.1)
+        assert app._running_tool is None
+        assert app._running_tool_timer is None
+        assert "Running append" not in _screen(app)
+        assert "approval to run" not in _screen(app)
+    assert path.read_text() == ("zero\none\n" if answer == "y" else "zero\n")
+
+
 @pytest.mark.parametrize("command", ["/summarize", "/replay last", "/replay all"])
 @pytest.mark.parametrize("output_format", ["quiet", "text"])
 def test_command_output_respects_thread_output_format(

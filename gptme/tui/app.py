@@ -5988,6 +5988,9 @@ class GptmeApp(App):
         self, cmd: str, before: list[Message], result: _CommandResult
     ) -> None:
         self.generating = False
+        # /replay runs tools: their output follows as the command's own
+        self._stop_running_tool()
+        self._clear_tool_placeholder()
         if self._quitting:
             return
         if self._rebuild_pending:
