@@ -11,7 +11,13 @@ from textual.widgets._collapsible import CollapsibleTitle
 
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.tui.app import AssistantMessage, ChatScroll, GptmeApp, UserMessage
+from gptme.tui.app import (
+    AssistantMessage,
+    ChatMarkdown,
+    ChatScroll,
+    GptmeApp,
+    UserMessage,
+)
 
 ROUNDS = 25
 
@@ -55,9 +61,14 @@ async def _frames(tmp_path: Path) -> tuple[list[list[str]], int]:
         for y in [*range(int(chat.max_scroll_y), 0, -17), 0]:
             chat.scroll_to(y=y, animate=False, immediate=True)
             await pilot.pause()
+            frames.append(_frame(app))  # as scrolled, without a new layout
             app.screen.refresh(layout=True)
             await pilot.pause()
             widgets = max(widgets, len(app.screen._compositor.full_map))
+            frames.append(_frame(app))
+        for jump in (chat.scroll_end, chat.scroll_home):
+            jump(animate=False, immediate=True)
+            await pilot.pause()
             frames.append(_frame(app))
         app._show_message(Message("user", "a new one"))
         await _settled(app, pilot)
@@ -104,11 +115,15 @@ async def test_a_message_out_of_view_can_be_found_and_scrolled_to(tmp_path):
 async def test_what_is_hidden_in_a_message_out_of_view_is_not_found(tmp_path):
     app = _app(tmp_path)
     async with app.run_test(size=(80, 24)) as pilot:
-        await _settled(app, pilot)
+        chat = await _settled(app, pilot)
         first = app.query(AssistantMessage).first()
-        first.display = False
+        text, call = first.query_one(ChatMarkdown), first.query_one(CollapsibleTitle)
+        assert text.region
+        text.display = False
         await pilot.pause()
-        assert not first.region
+        assert chat.leaves_out(first)
+        assert call.region
+        assert not text.region
 
 
 @pytest.mark.asyncio
