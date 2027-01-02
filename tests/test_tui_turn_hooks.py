@@ -446,7 +446,7 @@ async def test_typing_shows_while_a_compacted_chat_is_drawn(
 @pytest.mark.parametrize("command", ["/summarize", "/replay last", "/replay all"])
 async def test_command_output_is_shown(make_app, monkeypatch, command):
     monkeypatch.setattr(
-        "gptme.llm.summarize", lambda msgs: Message("system", "THE OUTPUT")
+        "gptme.llm.summarize", lambda msgs, whole: Message("system", "THE OUTPUT")
     )
     monkeypatch.setattr(
         "gptme.tools.execute_msg", lambda msg: [Message("system", "THE OUTPUT")]
@@ -498,7 +498,7 @@ def test_command_output_respects_thread_output_format(
     from gptme.commands import execute_cmd
 
     monkeypatch.setattr(
-        "gptme.llm.summarize", lambda msgs: Message("system", "THE OUTPUT")
+        "gptme.llm.summarize", lambda msgs, whole: Message("system", "THE OUTPUT")
     )
     monkeypatch.setattr(
         "gptme.tools.execute_msg", lambda msg: [Message("system", "THE OUTPUT")]

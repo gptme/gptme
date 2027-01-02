@@ -178,6 +178,7 @@ Useful for:
    /replay last         # Replay only the last assistant message with tool uses
    /replay all          # Replay all assistant messages
    /replay todo         # Replay all operations for a specific tool
+   /replay shell        # Run all shell commands of the conversation again
 
 Only the assistant's own tool calls are replayed; the tool examples in the
 system prompt are not.
