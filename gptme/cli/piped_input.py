@@ -268,23 +268,10 @@ def read_stdin(wait: bool = False) -> str:
     return _decode(b"".join(parts))
 
 
-# `busybox` is not a shell: every applet, including `time`, has that exe.
-# `hush` and `static-sh` are busybox shells, named by argv rather than by exe.
-_SHELLS = frozenset(
-    {
-        "sh",
-        "ash",
-        "bash",
-        "dash",
-        "ksh",
-        "mksh",
-        "zsh",
-        "yash",
-        "fish",
-        "hush",
-        "static-sh",
-    }
-)
+# Fork-and-wait programs that share stdin and do not read it. Everything else
+# that shares the stream may read it after gptme returns: a shell loop, a
+# `ksh` whose binary is `ksh93`, or `producer | python drive.py`.
+_LAUNCHERS = frozenset({"uv", "poetry", "hatch", "timeout", "time", "flock"})
 
 
 def _parent_pid(pid: int) -> int:
@@ -293,40 +280,52 @@ def _parent_pid(pid: int) -> int:
         return int(f.read().rsplit(b")", 1)[1].split()[1])
 
 
-def _proc_name(raw: bytes) -> str:
-    # A login shell is invoked as `-sh`.
+def _proc_name(raw: bytes, *, login: bool = False) -> str:
+    """Basename of one argv entry. ``login`` strips the ``-sh`` dash on argv[0] only."""
     name = os.path.basename(raw.decode("utf-8", "surrogateescape"))
-    if len(name) > 1 and name.startswith("-"):
+    if login and len(name) > 1 and name.startswith("-"):
         name = name[1:]
     return name
 
 
-def _busybox_applet(pid: int) -> str:
-    """Applet name. ``busybox sh`` puts it in argv[1]; a ``sh`` symlink puts it in argv[0]."""
+def _is_python(name: str) -> bool:
+    rest = name.removeprefix("python")
+    return rest != name and (rest == "" or rest[0] in "23.")
+
+
+def _argv_names(pid: int, limit: int = 3) -> list[str]:
     with open(f"/proc/{pid}/cmdline", "rb") as f:
-        parts = [p for p in f.read(4096).split(b"\0") if p][:2]
-    names = [_proc_name(p) for p in parts]
-    if names[:1] == ["busybox"] and len(names) > 1:
-        return names[1]
-    if names:
-        return names[0]
+        parts = [p for p in f.read(4096).split(b"\0") if p][:limit]
+    if parts:
+        # Only argv[0] is a login name (`-sh`). A later `-m` must keep the dash.
+        return [_proc_name(parts[0], login=True), *(_proc_name(p) for p in parts[1:])]
     with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
-        return f.read().strip().removeprefix("-")
+        return [f.read().strip().removeprefix("-")]
 
 
-def _is_shell(pid: int) -> bool:
-    """Whether ``pid`` is a shell. A script's comm is the script's name, so this uses exe.
+def _is_launcher(pid: int) -> bool:
+    """Whether ``pid`` forks, waits, and leaves stdin for its child.
 
-    On busybox the exe is ``busybox`` for every applet, and a script's comm is the
-    script's name, so the applet comes from argv.
+    ``busybox time`` puts the applet in argv[1]; a ``time`` symlink puts it in
+    argv[0]. ``poetry`` and ``hatch`` are Python scripts, so the exe is python
+    and the script name is argv[1] (or argv[2] after ``python -m``).
     """
-    exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
-    name = os.path.basename(exe)
-    if name in _SHELLS:
-        return True
-    if name != "busybox":
+    names = _argv_names(pid)
+    if not names:
         return False
-    return _busybox_applet(pid) in _SHELLS
+    if names[0] == "busybox":
+        return len(names) > 1 and names[1] in _LAUNCHERS
+    if names[0] in _LAUNCHERS:
+        return True
+    exe = os.path.basename(os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)"))
+    if exe in _LAUNCHERS:
+        return True
+    if _is_python(names[0]) and len(names) > 1:
+        if names[1] == "-m" and len(names) > 2:
+            return names[2] in _LAUNCHERS
+        if not names[1].startswith("-"):
+            return names[1] in _LAUNCHERS
+    return False
 
 
 def _fd_position(path: str) -> int | None:
@@ -401,12 +400,13 @@ def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
 
 
 def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
-    """Whether a shell that started gptme has the same stdin, as in a ``while read`` loop.
+    """Whether an ancestor that shares stdin will read it.
 
-    Launchers that fork and wait (``uv run``, ``timeout``, ``poetry run``,
-    ``busybox time``) share the stdin too, but read none of it, so they are
-    passed over. None where the process tree can't be read (no /proc, or
-    another user's process).
+    A ``while read`` loop and a program that runs gptme and then reads the
+    pipe both own the text. Launchers that fork and wait (``uv run``,
+    ``timeout``, ``poetry run``, ``hatch run``, ``time``, ``flock``) share
+    the stdin too, but read none of it, so they are passed over. None where
+    the process tree can't be read (no /proc, or another user's process).
     """
     try:
         pid = os.getppid()
@@ -415,7 +415,7 @@ def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
                 return False  # no parent in this PID namespace, e.g. a container's init
             if not _parent_has_this_stream(stdin, fd, pid):
                 return False
-            if _is_shell(pid):
+            if not _is_launcher(pid):
                 return True
             pid = _parent_pid(pid)
     except (OSError, ValueError, IndexError):
@@ -423,12 +423,13 @@ def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
     return None
 
 
-def _stream_has_unread_bytes(fd: int) -> bool:
-    """Whether a pipe or socket holds bytes, waiting briefly if the writer is still open.
+def _stream_has_unread_bytes(fd: int, *, wait: bool) -> bool:
+    """Whether a pipe or socket holds bytes.
 
-    One FIONREAD just after the subcommand returns is empty when the producer
-    writes a moment later, and the run then exits 0. A closed pipe is readable
-    at once and stays empty, so this returns without waiting.
+    With ``wait``, one FIONREAD just after the subcommand returns is empty
+    when the producer writes a moment later, and the run then exits 0. A
+    closed pipe is readable at once and stays empty, so the wait returns
+    without blocking for the whole grace period.
     """
     import array
     import fcntl
@@ -436,8 +437,8 @@ def _stream_has_unread_bytes(fd: int) -> bool:
 
     waiting = array.array("i", [0])
     fcntl.ioctl(fd, termios.FIONREAD, waiting)
-    if waiting[0] > 0:
-        return True
+    if waiting[0] > 0 or not wait:
+        return waiting[0] > 0
     try:
         readable, _, _ = select.select([fd], [], [], _STDIN_PIPE_GRACE_PERIOD)
     except (OSError, ValueError):
@@ -452,9 +453,10 @@ def _stream_has_unread_bytes(fd: int) -> bool:
 def piped_text_left() -> bool | None:
     """Whether text piped or redirected to gptme was never read. Doesn't read any of it.
 
-    In ``list | while read x; do gptme tools; done`` the pipe belongs to the loop,
-    so the answer is False. None means text is waiting but gptme can't tell
-    whether such a loop owns it.
+    In ``list | while read x; do gptme tools; done``, and when a program runs
+    gptme and then reads the pipe, the text belongs to that parent, so the
+    answer is False. None means text is waiting but gptme can't tell whether
+    such a parent owns it.
     """
     if os.name != "posix":
         return False
@@ -464,14 +466,22 @@ def piped_text_left() -> bool | None:
         if stat.S_ISREG(stdin.st_mode):
             # `gptme explain < err.log`: a command that read the file moved the
             # offset, since it shares the open file with gptme.
-            left = os.lseek(fd, 0, os.SEEK_CUR) < stdin.st_size
+            if os.lseek(fd, 0, os.SEEK_CUR) >= stdin.st_size:
+                return False
         elif stat.S_ISFIFO(stdin.st_mode) or stat.S_ISSOCK(stdin.st_mode):
-            left = _stream_has_unread_bytes(fd)
+            # Bytes already queued are decided below. An idle pipe whose parent
+            # already shares it is that parent's; waiting would stall each
+            # iteration of a loop. Wait only when arriving text would be ours.
+            if not _stream_has_unread_bytes(fd, wait=False):
+                parent_reads = _parent_reads_from(stdin, fd)
+                if parent_reads is True:
+                    return False
+                if not _stream_has_unread_bytes(fd, wait=True):
+                    return False
+                return None if parent_reads is None else True
         else:
             return False  # a terminal, /dev/null or another device
     except (AttributeError, OSError, ValueError):
         return False  # no stdin, or a replaced one
-    if not left:
-        return False
     parent_reads = _parent_reads_from(stdin, fd)
     return None if parent_reads is None else not parent_reads

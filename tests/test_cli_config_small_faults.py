@@ -510,6 +510,172 @@ def test_a_busybox_login_shell_still_owns_a_read_loop(tmp_path: Path):
     assert "did not read the piped text" not in result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_a_program_that_reads_the_pipe_after_gptme_keeps_its_exit_code(
+    tmp_path: Path,
+):
+    """``producer | python drive.py`` owns the text it reads after gptme.
+
+    drive.py runs ``subprocess.run(['gptme', 'tools'])`` and then reads
+    stdin. The bytes were never gptme's, so the run must stay exit 0.
+    """
+    driver = tmp_path / "drive.py"
+    gptme = Path(sys.executable).parent / "gptme"
+    driver.write_text(
+        "import subprocess\n"
+        "import sys\n"
+        "rc = subprocess.run([sys.argv[1], '-n', 'tools']).returncode\n"
+        "rest = sys.stdin.read()\n"
+        "sys.stdout.write(f'rc={rc} text={rest!r}\\n')\n"
+    )
+    script = (
+        f"printf 'hello\\n' | {shlex.quote(sys.executable)} "
+        f"{shlex.quote(str(driver))} {shlex.quote(str(gptme))}"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert "rc=0" in result.stdout, result.stdout + result.stderr
+    assert "hello" in result.stdout
+    assert "Error:" not in result.stderr
+    assert "did not read the piped text" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize("name", ["poetry", "hatch"])
+def test_a_python_script_launcher_is_passed_over(tmp_path: Path, name: str):
+    """``poetry`` and ``hatch`` are scripts: the exe is python, the name is argv[1].
+
+    ``printf 'boom' | poetry run gptme explain`` must still exit 2. The exe
+    alone looks like a driver that will read the pipe.
+    """
+    launcher = tmp_path / name
+    launcher.write_text(
+        "#!/usr/bin/env python3\n"
+        "import subprocess\n"
+        "import sys\n"
+        "raise SystemExit(subprocess.call(sys.argv[1:]))\n"
+    )
+    launcher.chmod(0o755)
+    script = (
+        f"printf 'boom\\n' | {shlex.quote(str(launcher))} gptme -n explain "
+        ">/dev/null; echo rc=$?"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_python_module_launcher_is_passed_over(tmp_path: Path):
+    """``python -m poetry run gptme explain`` names the launcher after ``-m``."""
+    package = tmp_path / "poetry"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "__main__.py").write_text(
+        "import subprocess\n"
+        "import sys\n"
+        "raise SystemExit(subprocess.call(sys.argv[1:]))\n"
+    )
+    script = (
+        f"printf 'boom\\n' | PYTHONPATH={shlex.quote(str(tmp_path))} "
+        f"{shlex.quote(sys.executable)} -m poetry gptme -n explain "
+        ">/dev/null; echo rc=$?"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/usr/bin/flock").exists(), reason="needs flock")
+def test_flock_between_the_shell_and_gptme_is_passed_over(tmp_path: Path):
+    """``flock`` forks and waits. It does not read the pipe."""
+    lock = tmp_path / "lock"
+    lock.write_text("")
+    script = (
+        f"printf 'boom\\n' | flock {shlex.quote(str(lock))} "
+        "gptme -n explain >/dev/null; echo rc=$?"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize(
+    ("link", "binary"),
+    [("ksh", "ksh93"), ("lksh", "lksh"), ("mksh-static", "mksh-static")],
+)
+def test_a_versioned_shell_name_still_owns_a_read_loop(
+    tmp_path: Path, link: str, binary: str
+):
+    """Debian ``ksh`` resolves to ``ksh93``; ``lksh`` and ``mksh-static`` too.
+
+    ``printf 'a\\nb\\n' | ksh -c 'while read x; do gptme explain; done'``
+    must stay exit 0. ``/proc/PID/exe`` is the resolved name, not ``ksh``.
+    """
+    if not Path("/bin/bash").exists():
+        pytest.skip("needs bash")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    target = bindir / binary
+    target.write_bytes(Path("/bin/bash").read_bytes())
+    target.chmod(0o755)
+    invoked = bindir / link
+    if link != binary:
+        invoked.symlink_to(binary)
+    script = (
+        "printf 'a\\nb\\n' | "
+        f"{shlex.quote(str(invoked))} -c "
+        "'while read x; do gptme -n explain >/dev/null; echo rc=$?; done'"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=0", "rc=0"], result.stdout + result.stderr
+    assert "did not read the piped text" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_an_idle_pipe_a_shell_owns_does_not_wait(tmp_path: Path):
+    """An open pipe with no bytes yet must not block for the grace period.
+
+    The wait is for a slow producer whose text is gptme's. When the shell
+    already shares the pipe, the bytes are the shell's.
+    """
+    read_end, write_end = os.pipe()
+    child = tmp_path / "check.py"
+    child.write_text(
+        "import select\n"
+        "from gptme.cli import piped_input\n"
+        "calls = []\n"
+        "real = select.select\n"
+        "def wrapped(r, w, x, timeout=None):\n"
+        "    calls.append(timeout)\n"
+        "    return real(r, w, x, 0)\n"
+        "piped_input.select.select = wrapped\n"
+        "left = piped_input.piped_text_left()\n"
+        "print(f'{left} {calls!r}')\n"
+    )
+    try:
+        result = subprocess.run(
+            [
+                "/bin/sh",
+                "-c",
+                f"{shlex.quote(sys.executable)} {shlex.quote(str(child))}",
+            ],
+            env={"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "dumb"},
+            cwd=tmp_path,
+            stdin=read_end,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False []", result.stdout + result.stderr
+
+
 def _child_pids(pid: int) -> list[int]:
     children = []
     for name in os.listdir("/proc"):

@@ -1050,7 +1050,8 @@ def main(
                 returncode = subprocess.call([util_exec, *prompts], env=env)
                 # `cat err.log | gptme explain` ran the command and lost the log.
                 # Fail, so a script doesn't take the command's output for an
-                # answer; only warn where a shell loop might own the text.
+                # answer. Only warn where a parent that shares stdin may own
+                # the text: a shell loop, or a program that reads it next.
                 left = piped_text_left() if len(prompts) == 1 else False
                 if left is not False:
                     lost = left and returncode == 0
