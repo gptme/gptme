@@ -2259,7 +2259,11 @@ class ChatInput(TextArea):
         # terminals send CR or CRLF line breaks in pastes; TextArea's insert
         # normalizes them, so the stored text must too
         text = re.sub(r"\r\n?", "\n", text)
-        label = _paste_label(len(self._pastes) + 1, text)
+        number = len(self._pastes) + 1
+        label = _paste_label(number, text)
+        while label in self.text or label in self._pastes:
+            number += 1
+            label = _paste_label(number, text)
         self._pastes[label] = text
         result = self.replace(label, *self.selection)
         self.move_cursor(result.end_location)
@@ -3148,7 +3152,7 @@ class AnswerInput(Input):
         offset += self.scroll_offset.x
         cell = 0
         for index, char in enumerate(self._value.plain):
-            width = get_character_cell_size(char)
+            width = 4 - cell % 4 if char == "\t" else get_character_cell_size(char)
             if cell <= offset < cell + width:
                 return index
             cell += width

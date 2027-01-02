@@ -296,12 +296,16 @@ async def test_acp_line_ends_do_not_depend_on_the_chunks(tmp_path, size):
 
 
 @pytest.mark.asyncio
-async def test_click_after_combining_answer_appends_at_the_end(tmp_path):
+@pytest.mark.parametrize(
+    ("initial", "cell", "expected"),
+    [("a\u0301b", 2, "a\u0301bc"), ("ab\tcd", 4, "ab\tccd")],
+)
+async def test_click_answer_uses_display_cells(tmp_path, initial, cell, expected):
     app = _app(tmp_path)
     async with app.run_test() as pilot:
         answers: list = []
         screen = ElicitScreen(
-            ElicitationRequest(type="text", prompt="Value?", default="a\u0301b")
+            ElicitationRequest(type="text", prompt="Value?", default=initial)
         )
         app.push_screen(screen, answers.append)
         await pilot.pause()
@@ -309,26 +313,29 @@ async def test_click_after_combining_answer_appends_at_the_end(tmp_path):
         await pilot.click(
             field,
             offset=(
-                field.content_region.x - field.region.x + 2,
+                field.content_region.x - field.region.x + cell,
                 field.content_region.y - field.region.y,
             ),
         )
         assert field.cursor_position == 3
         await pilot.press("c", "enter")
         await pilot.pause()
-    assert [response.value for response in answers] == ["a\u0301bc"]
+    assert [response.value for response in answers] == [expected]
 
 
 @pytest.mark.asyncio
-async def test_acp_cancel_does_not_expand_a_queued_literal_paste_label(tmp_path):
+@pytest.mark.parametrize("paste_again", [False, True])
+async def test_acp_cancel_does_not_expand_a_queued_literal_paste_label(
+    tmp_path, monkeypatch, paste_again
+):
     pytest.importorskip("acp")
     from unittest.mock import AsyncMock
 
     from gptme.tui.acp import AcpApp
 
     app = AcpApp(["agent"], tmp_path, None, [])
-    app._run_session = AsyncMock()
-    app.client.cancel = AsyncMock()
+    monkeypatch.setattr(app, "_run_session", AsyncMock())
+    monkeypatch.setattr(app.client, "cancel", AsyncMock())
     app.session_id = "session"
     async with app.run_test() as pilot:
         app.busy = True
@@ -339,6 +346,12 @@ async def test_acp_cancel_does_not_expand_a_queued_literal_paste_label(tmp_path)
         literal = f"keep this literal: {label}"
         app._prompts.put_nowait(literal)
         await app.action_interrupt()
+        extra = "new1\nnew2\nnew3\nnew4\nnew5\nnew6" if paste_again else ""
+        if paste_again:
+            app._composer.post_message(events.Paste(extra))
+            await pilot.pause()
         await pilot.press("enter")
         await pilot.pause()
-    assert app._prompts.get_nowait() == f"one\ntwo\nthree\nfour\nfive\nsix\n\n{literal}"
+    assert app._prompts.get_nowait() == (
+        f"one\ntwo\nthree\nfour\nfive\nsix\n\n{literal}{extra}"
+    )
