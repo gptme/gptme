@@ -59,6 +59,7 @@ def test_stable_release_notes_in_published_changelog(tmp_path: Path) -> None:
 
     changelog = (output / "changelog.html").read_text(encoding="utf-8")
     versions = (
+        "v0.41.3",
         "v0.41.2",
         "v0.41.1",
         "v0.41.0",
