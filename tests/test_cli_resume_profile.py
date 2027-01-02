@@ -1618,7 +1618,7 @@ def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
         [
             Message(
                 "system",
-                "# Agent Profile: explorer\n\nYou are in EXPLORER mode.",
+                "Core.\n\n# Agent Profile: explorer\n\nYou are in EXPLORER mode.",
                 pinned=True,
                 hide=True,
             )
@@ -1781,6 +1781,35 @@ def test_profile_that_was_empty_on_creation_does_not_warn_of_embedded_text(
     assert "MY RULES" in context
     assert ("OTHER-RULES" if selection == "environment" else "NEW-RULES") in context
     assert not _generations(_log_rows(tmp_path))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("old_rules", ["", "OLD-RULES"])
+@pytest.mark.parametrize("env", [{}, {"GPTME_AGENT_PROFILE": "other"}])
+def test_profile_heading_in_custom_system_is_not_an_old_copy(tmp_path, old_rules, env):
+    """Only a section that gptme added counts, not the user's own heading."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+
+    def write_profile(name: str, rules: str) -> None:
+        (profiles / f"{name}.toml").write_text(
+            f'name = "{name}"\ndescription = "test"\nsystem_prompt = "{rules}"\n'
+        )
+
+    write_profile("custom", old_rules)
+    write_profile("other", "OTHER-RULES")
+    custom = "# Agent Profile: custom\n\nMY RULES"
+    start = ["-m", "mock/echo", "--agent-profile", "custom", "--system", custom]
+    first = _run_cli(tmp_path, *start, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+
+    write_profile("custom", "NEW-RULES")
+    run = _run_cli(tmp_path, "again", tools=None, extra_env=env)
+    assert run.returncode == 0, run.stderr
+    sent = _sent_during_last_run(tmp_path) if env else _provider_context(tmp_path)
+    assert ("OTHER-RULES" if env else "NEW-RULES") in sent
+    assert ("holds the instructions" in _said(run)) is bool(old_rules)
 
 
 @pytest.mark.slow
