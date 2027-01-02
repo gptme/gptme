@@ -153,6 +153,33 @@ def _is_multi_frame(path: Path) -> bool:
         return True
 
 
+def _is_transparent(path: Path) -> bool | None:
+    """Whether a picture has see-through parts; None if Pillow can't tell (SVG)."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            if not image.has_transparency_data:
+                return False
+            if getattr(image, "n_frames", 1) > 1:
+                return True  # a later frame may be see-through
+            # Many screenshots have an alpha channel that is opaque everywhere.
+            alpha = image.convert("RGBA").getchannel("A")
+            return alpha.histogram()[255] < alpha.width * alpha.height
+    except Exception:
+        return None
+
+
+# FFmpeg and ImageMagick drop the alpha channel for a format without one, and
+# what then shows is the colour under it: usually black, also behind black text.
+_FFMPEG_ON_WHITE = (
+    "format=rgba,split[top][size];[size]lutrgb=r=255:g=255:b=255:a=255[white];"
+    "[white][top]overlay=format=rgb,format=rgb24"
+)
+# FFmpeg's default GIF palette has no transparent entry.
+_FFMPEG_GIF_ALPHA = "format=rgba,split[all][in];[all]palettegen[p];[in][p]paletteuse"
+
+
 def _para_to_md(para: DocxParagraph) -> str:
     """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
@@ -668,6 +695,13 @@ class ImageConverter(Converter):
         q = self._QUALITY.get(quality, 80)
         lossy = dest_ext in ("jpg", "jpeg", "webp")
         single_frame = dest_ext in ("png", "jpg", "jpeg", "bmp")
+        no_alpha = dest_ext in ("jpg", "jpeg", "bmp")
+        transparent = _is_transparent(src) if no_alpha or dest_ext == "gif" else False
+        warnings = (
+            [f"{dest_ext.upper()} has no transparency: see-through parts are now white"]
+            if no_alpha and transparent
+            else []
+        )
         multipage_tiff = False
         if dest_ext == "tiff":
             from PIL import Image
@@ -720,6 +754,8 @@ class ImageConverter(Converter):
                 # The image2 muxer otherwise expands %d/%03d into numbered files.
                 # GIF uses its own muxer, which already treats the path literally.
                 cmd += ["-update", "1"]
+            if transparent is not False:
+                cmd += ["-vf", _FFMPEG_ON_WHITE if no_alpha else _FFMPEG_GIF_ALPHA]
             if lossy:
                 if dest_ext == "webp":
                     # WebP uses -quality 0-100 (higher = better)
@@ -758,6 +794,7 @@ class ImageConverter(Converter):
                     success=True,
                     output_path=dest,
                     converter_used="ffmpeg",
+                    warnings=warnings,
                     lossy=lossy,
                 )
             logger.warning(
@@ -790,6 +827,8 @@ class ImageConverter(Converter):
                 if multipage_tiff and not is_tiff:
                     # GIF delta frames need composition before becoming pages.
                     cmd += ["-coalesce"]
+                if no_alpha and transparent is not False:
+                    cmd += ["-background", "white", "-alpha", "remove"]
                 if lossy:
                     cmd += ["-quality", str(q)]
                 cmd += [str(dest.absolute()) if directory else _arg(dest)]
@@ -805,6 +844,7 @@ class ImageConverter(Converter):
                     success=True,
                     output_path=dest,
                     converter_used="imagemagick",
+                    warnings=warnings,
                     lossy=lossy,
                 )
             return ConversionResult(
