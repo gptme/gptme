@@ -546,8 +546,8 @@ def chats_export(
     Exports the conversation with the given ID to a file.
     JSONL writes one visible message per line (role, ISO timestamp, content),
     without attachments or internal metadata. HTML includes conversation
-    text and display assets for offline viewing; attachments are not embedded
-    and are shown as omitted rather than linked to the original server.
+    text and display assets for offline viewing. HTML and Markdown name the
+    attachments, but neither include them nor link to the original server.
     Active conversations are exported from the persisted messages loaded for
     this invocation, without taking ownership from the running writer.
 
@@ -619,13 +619,18 @@ def chats_export(
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
+    from ..config import ChatConfig  # fmt: skip
+
+    # An unreadable config.toml gives an empty config, so the ID.
+    title = ChatConfig.from_logdir(logdir, create_workspace=False).name or id
+
     def export(path: Path) -> None:
         if fmt == "jsonl":
             export_chat_to_jsonl(log, path)
         elif fmt == "html":
-            export_chat_to_html(id, log, path)
+            export_chat_to_html(title, log, path)
         else:
-            export_chat_to_markdown(id, log, path)
+            export_chat_to_markdown(title, log, path)
 
     try:
         if to_stdout:
