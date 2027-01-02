@@ -12,7 +12,7 @@ import platform
 import re
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.request import url2pathname
 
@@ -28,6 +28,7 @@ class ExtraInfo:
     installed: bool
     description: str
     packages: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -47,9 +48,13 @@ _EXTRA_DESCRIPTIONS = {
     "datascience": "Data science tools (numpy, pandas, matplotlib)",
     "dspy": "DSPy & embeddings for RAG/lessons",
     "telemetry": "OpenTelemetry instrumentation",
-    "acp": "Agent Communication Protocol support",
-    "computer": "Computer use (system tools)",
+    "acp": "Agent Client Protocol support",
     "sounds": "Tool sound notifications (sounddevice + scipy)",
+    "docs": "PDF and better HTML reading",
+    "kernel": "Python tool in a separate Jupyter kernel",
+    "sandbox": "Sandboxed code execution with Wasmtime",
+    "swebench": "SWE-bench evals",
+    "tui": "Terminal UI",
 }
 
 # Internal/build extras that aren't useful to show in --version
@@ -279,38 +284,23 @@ def get_install_info() -> InstallInfo:
 
 
 def get_installed_extras() -> list[ExtraInfo]:
-    """Get list of extras with their installation status."""
+    """Get list of extras with their installation status.
+
+    An extra needs all its packages: one may be there for another reason, like
+    pydantic, which is in `server` but which gptme always has.
+    """
     result = []
     for extra in _get_extras():
-        # Check if any of the indicator packages are installed
-        # Handle extras with no Python deps (e.g., "computer" uses system tools)
-        installed = (
-            any(_is_package_installed(pkg) for pkg in extra.packages)
-            if extra.packages
-            else False
-        )
-        result.append(
-            ExtraInfo(
-                name=extra.name,
-                installed=installed,
-                description=extra.description,
-                packages=extra.packages,
-            )
-        )
+        if not extra.packages:
+            continue  # nothing to install, so always "not installed" (computer, minimal)
+        missing = [p for p in extra.packages if not _is_package_installed(p)]
+        result.append(replace(extra, installed=not missing, missing=missing))
     return result
 
 
 def get_complete_extras() -> list[str]:
-    """Names of the extras whose packages are all installed.
-
-    Stricter than `get_installed_extras`, where one package is enough: that one may
-    be there for another reason.
-    """
-    return [
-        extra.name
-        for extra in _get_extras()
-        if extra.packages and all(_is_package_installed(p) for p in extra.packages)
-    ]
+    """Names of the installed extras."""
+    return [extra.name for extra in get_installed_extras() if extra.installed]
 
 
 def get_available_providers() -> list[str]:
@@ -438,6 +428,11 @@ def format_version_info(verbose: bool = False, output_json: bool = False) -> str
     tool_count = get_tool_count()
     ok, warnings, errors = get_quick_health()
 
+    def describe(extra: ExtraInfo) -> str:
+        if 0 < len(extra.missing) < len(extra.packages):
+            return f"{extra.description}; missing: {', '.join(extra.missing)}"
+        return extra.description
+
     installed_extras = [e.name for e in extras if e.installed]
     not_installed_extras = [e.name for e in extras if not e.installed]
 
@@ -492,7 +487,7 @@ def format_version_info(verbose: bool = False, output_json: bool = False) -> str
         lines.extend(f"  ✓ {extra}" for extra in sorted(installed_extras))
         if verbose:
             lines.extend(
-                f"  ✗ {e.name} ({e.description})"
+                f"  ✗ {e.name} ({describe(e)})"
                 for e in sorted(
                     [e for e in extras if not e.installed], key=lambda e: e.name
                 )

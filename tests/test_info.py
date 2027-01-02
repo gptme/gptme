@@ -60,7 +60,7 @@ class TestExtraInfo:
 
     def test_fields(self):
         names = {f.name for f in fields(ExtraInfo)}
-        assert names == {"name", "installed", "description", "packages"}
+        assert names == {"name", "installed", "description", "packages", "missing"}
 
 
 class TestInstallInfo:
@@ -528,34 +528,35 @@ class TestGetInstalledExtras:
         assert result[0].installed is False
 
     @patch("gptme.info._get_extras")
-    @patch("gptme.info._is_package_installed")
-    def test_extra_with_no_packages(self, mock_installed, mock_extras):
-        """Extras with empty packages list should always be not installed."""
+    def test_extra_with_no_packages(self, mock_extras):
+        """There is nothing to install for these, so they can't be missing either."""
         mock_extras.return_value = [
             ExtraInfo(
                 name="computer", installed=False, description="Computer", packages=[]
             )
         ]
-        result = get_installed_extras()
-        assert result[0].installed is False
-        mock_installed.assert_not_called()
+        assert get_installed_extras() == []
 
     @patch("gptme.info._get_extras")
-    @patch("gptme.info._is_package_installed")
-    def test_any_package_makes_installed(self, mock_installed, mock_extras):
-        """If any package in the list is installed, extra is installed."""
+    def test_extra_needs_every_package(self, mock_extras):
+        """gptme always has pydantic, which made `server` look installed everywhere."""
         mock_extras.return_value = [
-            ExtraInfo(
-                name="datascience",
-                installed=False,
-                description="Data science",
-                packages=["numpy", "pandas", "matplotlib"],
-            )
+            ExtraInfo("server", False, "API", ["pydantic", "not-a-package"])
         ]
-        # numpy installed, others not
-        mock_installed.side_effect = [True]
-        result = get_installed_extras()
-        assert result[0].installed is True
+        (extra,) = get_installed_extras()
+        assert extra.installed is False
+        assert extra.missing == ["not-a-package"]
+        assert get_complete_extras() == []
+
+    @patch("gptme.info.get_installed_extras")
+    def test_version_names_the_missing_part(self, mock_extras):
+        mock_extras.return_value = [
+            ExtraInfo("dspy", False, "DSPy", ["dspy", "other"], ["dspy"]),
+            ExtraInfo("tui", False, "Terminal UI", ["textual"], ["textual"]),
+        ]
+        output = format_version_info(verbose=True)
+        assert "✗ dspy (DSPy; missing: dspy)" in output
+        assert "✗ tui (Terminal UI)" in output
 
 
 # ─── get_available_providers tests ───────────────────────────────────────────
