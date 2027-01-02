@@ -1196,6 +1196,10 @@ def _conversation_native_tools(msgs: list[Message]) -> list[ToolSpec] | None:
     return get_native_tools() if fmt == "tool" else None
 
 
+class _CompactionAppliedInterrupt(KeyboardInterrupt):
+    """Ctrl+C deferred until native compaction was installed and reported."""
+
+
 def _apply_native_compaction(
     manager: "LogManager",
     prepared_msgs: list[Message],
@@ -1354,23 +1358,33 @@ def _apply_native_compaction(
             "Native compacted view exceeds context budget; using generic checkpoint"
         )
         return False
-    if use_view_branch:
-        view_name = manager.get_next_view_name()
+    installed = False
+    install_interrupt: KeyboardInterrupt | None = None
+    try:
         with hold_thread_interrupt():
-            manager.create_view(view_name, new_log)
-            manager.switch_view(view_name)
-        preservation_note = "• Original conversation preserved losslessly on disk"
-    else:
-        # Save the full original log as a backup view before replacing it.
-        _idx = 1
-        while f"pre-compact-{_idx:03d}" in getattr(manager, "_views", {}):
-            _idx += 1
-        with hold_thread_interrupt():
-            manager.preserve_lossless_log()
-            manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
-            manager.log = Log(new_log)
-            manager.write()
-        preservation_note = "• Original conversation backed up to recovery view"
+            if use_view_branch:
+                view_name = manager.get_next_view_name()
+                manager.create_view(view_name, new_log)
+                manager.switch_view(view_name)
+                preservation_note = (
+                    "• Original conversation preserved losslessly on disk"
+                )
+            else:
+                # Save the full original log as a backup view before replacing it.
+                _idx = 1
+                while f"pre-compact-{_idx:03d}" in getattr(manager, "_views", {}):
+                    _idx += 1
+                manager.preserve_lossless_log()
+                manager.create_view(f"pre-compact-{_idx:03d}", manager.log)
+                manager.log = Log(new_log)
+                manager.write()
+                preservation_note = "• Original conversation backed up to recovery view"
+            installed = True
+    except KeyboardInterrupt as exc:
+        if not installed:
+            raise
+        # Report the committed change before propagating a deferred Ctrl+C.
+        install_interrupt = exc
 
     yield Message(
         "system",
@@ -1380,6 +1394,8 @@ def _apply_native_compaction(
         f"{preservation_note}",
         hide=use_view_branch,
     )
+    if install_interrupt is not None:
+        raise _CompactionAppliedInterrupt from install_interrupt
     return True
 
 

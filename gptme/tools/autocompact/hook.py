@@ -34,6 +34,7 @@ from .handlers import cmd_compact_handler
 from .resume import (
     _apply_native_compaction,
     _checkpoint_fits,
+    _CompactionAppliedInterrupt,
     _resume_via_llm,
     build_checkpoint_prompt,
 )
@@ -477,9 +478,17 @@ def autocompact_hook(
                 # Create a view branch with compacted content
                 # Master branch (main) stays intact with full history
                 view_name = manager.get_next_view_name()
-                with hold_thread_interrupt():
-                    manager.create_view(view_name, compacted_msgs)
-                    manager.switch_view(view_name)
+                install_interrupt: KeyboardInterrupt | None = None
+                try:
+                    with hold_thread_interrupt():
+                        manager.create_view(view_name, compacted_msgs)
+                        manager.switch_view(view_name)
+                except KeyboardInterrupt as exc:
+                    if manager.current_view != view_name:
+                        raise
+                    # The view took effect. Publish its bookkeeping before
+                    # handing the deferred Ctrl+C back to the turn loop.
+                    install_interrupt = exc
                 post_trim_count = _effective_message_count(manager.log.messages)
                 _last_autocompact_attempt[conv_key] = (current_time, post_trim_count)
                 # The latch deliberately survives a successful trim: an ineffective
@@ -531,6 +540,8 @@ def autocompact_hook(
                     hide=True,  # Hide to prevent triggering responses
                     ui_only=True,  # Status message: never sent to the provider
                 )
+                if install_interrupt is not None:
+                    raise install_interrupt
         except Exception as e:
             logger.error(f"Auto-compact failed during compaction: {e}")
             # Don't yield error message to avoid triggering more hooks
@@ -543,6 +554,7 @@ def autocompact_hook(
         original_count = len(messages)
         view_before = manager.current_view
         summarize_method = "summarize"
+        summarize_interrupt: KeyboardInterrupt | None = None
         try:
             # Read compact_instructions and keep_recent_tokens from project config
             compact_instructions: str | None = None
@@ -585,16 +597,22 @@ def autocompact_hook(
                     # must move to the front of the history before it can fall
                     # outside the recent tail, or compaction would replace the
                     # new prompt while keeping the old startup prompt.
-                    native_applied = yield from _apply_native_compaction(
-                        manager,
-                        prepare_messages(checkpoint_source),
-                        use_view_branch=True,
-                        compact_instructions=compact_instructions,
-                        keep_recent_tokens=keep_recent_tokens,
-                        keep_head=_get_keep_head(),
-                        model_meta=m,
-                        llm_unlocked=llm_unlocked,
-                    )
+                    try:
+                        native_applied = yield from _apply_native_compaction(
+                            manager,
+                            prepare_messages(checkpoint_source),
+                            use_view_branch=True,
+                            compact_instructions=compact_instructions,
+                            keep_recent_tokens=keep_recent_tokens,
+                            keep_head=_get_keep_head(),
+                            model_meta=m,
+                            llm_unlocked=llm_unlocked,
+                        )
+                    except _CompactionAppliedInterrupt as exc:
+                        # An interrupt deferred through installation is not a
+                        # failed compaction. Finalize it, then propagate it.
+                        native_applied = True
+                        summarize_interrupt = exc
                     if native_applied:
                         applied = True
                         summarize_method = "native"
@@ -742,7 +760,11 @@ def autocompact_hook(
             )
         except Exception as e:
             logger.error(f"Auto-summarize failed: {e}")
+            if summarize_interrupt is not None:
+                raise summarize_interrupt from e
             return
+        if summarize_interrupt is not None:
+            raise summarize_interrupt
 
 
 # Tool specification

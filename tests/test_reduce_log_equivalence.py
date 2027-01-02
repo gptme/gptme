@@ -270,5 +270,5 @@ def test_tool_use_answers_hold_no_conversation_text(monkeypatch):
     reduce_mod._tool_use_answers.clear()
     for i in range(5000):
         message_contains_tool_use(Message("assistant", f"words {i} \ud800"))
-    assert len(reduce_mod._tool_use_answers) <= 4096
+    assert 0 < len(reduce_mod._tool_use_answers) <= 4096
     assert all(len(key) == 32 for key in reduce_mod._tool_use_answers)

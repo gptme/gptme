@@ -12,7 +12,7 @@ from .config import _get_keep_head
 from .context_provider import CompressionConfig, get_context_provider
 from .decision import should_auto_compact
 from .events import append_compaction_event
-from .resume import _resume_via_llm
+from .resume import _CompactionAppliedInterrupt, _resume_via_llm
 
 logger = logging.getLogger(__name__)
 
@@ -128,9 +128,15 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
     # stays intact, so the byte-range recovery references the trim stamped
     # into truncated messages keep pointing at the original content.
     view_name = ctx.manager.get_next_view_name()
-    with hold_thread_interrupt():
-        ctx.manager.create_view(view_name, compacted_msgs)
-        ctx.manager.switch_view(view_name)
+    install_interrupt: KeyboardInterrupt | None = None
+    try:
+        with hold_thread_interrupt():
+            ctx.manager.create_view(view_name, compacted_msgs)
+            ctx.manager.switch_view(view_name)
+    except KeyboardInterrupt as exc:
+        if ctx.manager.current_view != view_name:
+            raise
+        install_interrupt = exc
 
     reduction_pct = (
         ((original_tokens - compacted_tokens) / original_tokens * 100)
@@ -154,6 +160,8 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
         f"• Tokens: {original_tokens:,} → {compacted_tokens:,} "
         f"({reduction_pct:.1f}% reduction)",
     )
+    if install_interrupt is not None:
+        raise install_interrupt
 
 
 # Keep the old name as an alias for backward compatibility with internal callers
@@ -193,15 +201,20 @@ def _compact_summarize(
     started = monotonic()
     m = get_default_model()
     original_tokens = len_tokens(msgs, m.model) if m else 0
+    install_interrupt: KeyboardInterrupt | None = None
     try:
-        applied, summarize_method = yield from _resume_via_llm(
-            ctx.manager,
-            msgs,
-            use_view_branch=False,
-            compact_instructions=merged_instructions,
-            keep_recent_tokens=proj_keep_recent,
-            keep_head=_get_keep_head(),
-        )
+        try:
+            applied, summarize_method = yield from _resume_via_llm(
+                ctx.manager,
+                msgs,
+                use_view_branch=False,
+                compact_instructions=merged_instructions,
+                keep_recent_tokens=proj_keep_recent,
+                keep_head=_get_keep_head(),
+            )
+        except _CompactionAppliedInterrupt as exc:
+            applied, summarize_method = True, "native"
+            install_interrupt = exc
         if not applied:
             return
         compacted_messages = ctx.manager.log.messages
@@ -236,6 +249,8 @@ def _compact_summarize(
                 "/edit preserves a backup branch."
             )
         yield Message("system", f"❌ Failed to generate resume: {error_msg}")
+    if install_interrupt is not None:
+        raise install_interrupt
 
 
 # Keep the old name as an alias for backward compatibility with internal callers

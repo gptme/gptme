@@ -118,8 +118,17 @@ def test_no_compaction_after_an_interrupt(make_manager, monkeypatch):
     assert list(autocompact_hook(make_manager(), interrupted=True)) == []
 
 
-def test_ctrl_c_does_not_split_installing_a_view(make_manager, monkeypatch):
-    """Ctrl+C while the view is written waits until the view is in use."""
+@pytest.mark.parametrize("method", ["trim", "native", "trim-manual", "native-manual"])
+@pytest.mark.parametrize("interrupt_at", ["never", "request", "install"])
+def test_ctrl_c_does_not_split_installing_a_view(
+    make_manager, monkeypatch, method, interrupt_at
+):
+    """An installed view gets its notifications even when Ctrl+C is pending."""
+    from types import SimpleNamespace
+
+    from gptme.tools.autocompact import handlers, hook, native_anthropic
+    from gptme.tools.autocompact.events import read_compaction_events
+
     monkeypatch.setattr(
         "gptme.tools.autocompact.hook.get_context_budget", lambda *a, **k: 3000
     )
@@ -137,29 +146,133 @@ def test_ctrl_c_does_not_split_installing_a_view(make_manager, monkeypatch):
             ),
         ]
     )
+    manual = method.endswith("-manual")
+    method = method.removesuffix("-manual")
+    original_size = sum(len(msg.content) for msg in manager.log.messages)
+    if manual and method == "trim":
+        from dataclasses import replace
+
+        from gptme.llm.models import get_default_model
+
+        trim_model = replace(get_default_model(), context=3750)
+        monkeypatch.setattr(
+            "gptme.tools.autocompact.engine.get_default_model", lambda: trim_model
+        )
+        monkeypatch.setattr(
+            handlers, "should_auto_compact", lambda *a, **k: "rule_based"
+        )
+    key = (str(manager.logdir), manager.current_branch)
+    monkeypatch.setattr(hook, "_last_autocompact_attempt", {})
+    monkeypatch.setattr(
+        hook, "_failed_summarize", {key: 1000} if method == "trim" else {}
+    )
+
+    def interrupt_request(*args, **kwargs):
+        raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+        pytest.fail("The request should have been interrupted")
+
+    if method == "trim" and interrupt_at == "request":
+        monkeypatch.setattr(hook, "get_context_provider", interrupt_request)
+        monkeypatch.setattr(handlers, "get_context_provider", interrupt_request)
+    if method == "native":
+        from gptme.llm.models import get_model
+
+        model = get_model("anthropic/claude-sonnet-4-5")
+        monkeypatch.setattr(
+            hook,
+            "get_project_config",
+            lambda *a: SimpleNamespace(
+                context=SimpleNamespace(compact_instructions=None, keep_recent_tokens=0)
+            ),
+        )
+        monkeypatch.setattr(handlers, "get_project_config", hook.get_project_config)
+        monkeypatch.setattr(hook, "get_default_model", lambda: model)
+        monkeypatch.setattr(
+            "gptme.tools.autocompact.resume.get_default_model", lambda: model
+        )
+        monkeypatch.setattr(hook, "should_auto_compact", lambda *a, **k: "summarize")
+        monkeypatch.setattr(hook, "_checkpoint_fits", lambda *a: True)
+        monkeypatch.setattr(
+            native_anthropic, "anthropic_compaction_supported", lambda m: True
+        )
+        monkeypatch.setattr(
+            native_anthropic,
+            "anthropic_native_compact",
+            interrupt_request
+            if interrupt_at == "request"
+            else lambda *a, **k: Message("assistant", "signed summary"),
+        )
+
+    notifications = []
+
+    def invalidated(manager, **kwargs):
+        notifications.append(manager.current_view)
+        yield from ()
+
+    register_hook("test.compaction_interrupt", HookType.CACHE_INVALIDATED, invalidated)
     create_view = manager.create_view
     caught = []
+    emitted = []
 
     def interrupted_create(name, log):
-        raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+        if interrupt_at == "install":
+            raise_in_thread(threading.get_ident(), KeyboardInterrupt)
         create_view(name, log)
 
     monkeypatch.setattr(manager, "create_view", interrupted_create)
 
     def run():
         try:
-            list(autocompact_hook(manager))
+            if manual:
+                ctx = SimpleNamespace(manager=manager)
+                compact = (
+                    handlers._compact_trim
+                    if method == "trim"
+                    else handlers._compact_summarize
+                )
+                emitted.extend(compact(ctx, manager.log.messages))
+            else:
+                emitted.extend(autocompact_hook(manager))
         except KeyboardInterrupt:
             caught.append(True)
 
     from contextvars import copy_context
 
     thread = threading.Thread(target=copy_context().run, args=(run,))
-    thread.start()
-    thread.join(20)
-    assert caught
-    assert manager.current_view
-    assert (manager.logdir / "views" / f"{manager.current_view}.jsonl").exists()
+    try:
+        thread.start()
+        thread.join(20)
+    finally:
+        unregister_hook("test.compaction_interrupt", HookType.CACHE_INVALIDATED)
+    assert not thread.is_alive()
+    assert bool(caught) == (interrupt_at != "never")
+    if interrupt_at == "request":
+        assert manager.current_view is None
+        assert key not in hook._last_autocompact_attempt
+        assert not notifications
+        assert read_compaction_events(manager.logdir) == []
+        return
+    assert sum(len(msg.content) for msg in manager.log.messages) < original_size
+    if not (manual and method == "native"):
+        assert manager.current_view
+        assert (manager.logdir / "views" / f"{manager.current_view}.jsonl").exists()
+    else:
+        assert manager.current_view is None
+        assert "signed summary" in [msg.content for msg in manager.log.messages]
+    if not manual:
+        assert key in hook._last_autocompact_attempt
+        if method == "trim":
+            assert hook._failed_summarize[key] < 1000
+    assert notifications == ([] if manual else [manager.current_view])
+    events = read_compaction_events(manager.logdir)
+    assert len(events) == 1
+    assert events[0]["method"] == method
+    assert any(
+        "Auto-compacted" in msg.content
+        or "Trim compaction completed" in msg.content
+        or "Native compaction completed" in msg.content
+        for msg in emitted
+    )
 
 
 def _reply(*contents, interrupt=lambda: None):
