@@ -679,6 +679,12 @@ def _complete_hook(
                 count_pushbacks,
                 early_complete_pushback,
             )
+            from ..util.ran_vs_asked import (
+                count_notices,
+                notice_for_last_complete,
+                ran_vs_asked_notice,
+                shows_notice,
+            )
 
             # Without an owning log the instruction cannot be recorded, so
             # neither the insist rule nor the cap could ever fire: don't
@@ -719,6 +725,20 @@ def _complete_hook(
                     )
                     if not any(ask.content in m.content for m in after_complete):
                         yield ask
+                    # The answer comes before any notice about what ran.
+                    return
+                # Once per request, show which commands ran before accepting the stop.
+                # On a retry of the same complete the notice is already in the log.
+                notice = notice_for_last_complete(episode)
+                if notice is None and (notice := ran_vs_asked_notice(episode)):
+                    owner.append(notice)
+                    # Prepared before this append, so the snapshot can't show the
+                    # notice, even if a tool printed the same words.
+                    yield notice
+                    return
+                if notice is not None:
+                    if not shows_notice(messages):
+                        yield notice
                     return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
@@ -872,14 +892,14 @@ def _complete_hook(
                 )
                 # Subtract 1 to exclude the current attempt's own marker
                 # (already present before GENERATION_PRE fires), and every
-                # complete that was pushed back: it never ran verification.
-                prior_attempts = max(
-                    0,
-                    _episode_count
-                    - 1
-                    - count_pushbacks(_verify_episode)
-                    - count_answer_pushbacks(_verify_episode),
+                # complete that --persist, the answer pushback or the ran-vs-asked
+                # notice held back: it never ran verification.
+                _held_back = (
+                    count_pushbacks(_verify_episode)
+                    + count_answer_pushbacks(_verify_episode)
+                    + count_notices(_verify_episode)
                 )
+                prior_attempts = max(0, _episode_count - 1 - _held_back)
                 if prior_attempts < max_retries:
                     try:
                         result = _run_verify_cmd(

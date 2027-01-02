@@ -261,6 +261,23 @@ def _writes_checkpoint(messages: Sequence[Message]) -> bool:
     return asked is not None and "compaction_checkpoint_view" in (asked.metadata or {})
 
 
+def has_own_line(content: str, prefix: str) -> bool:
+    """Whether a paragraph outside code blocks starts with ``prefix``.
+
+    Finds gptme's own notice in a prepared view, which merges system messages.
+    Inside a code block the words are something a tool printed.
+    """
+    lines = content.split("\n")
+    return any(
+        line.startswith(prefix)
+        and depth == 0
+        and (row == 0 or not lines[row - 1].strip())
+        for row, (line, (depth, _, _)) in enumerate(
+            zip(lines, _line_fence_states(content), strict=True)
+        )
+    )
+
+
 def awaits_correction(messages: Sequence[Message]) -> bool:
     """Whether a correction follows the latest reply.
 
@@ -270,14 +287,7 @@ def awaits_correction(messages: Sequence[Message]) -> bool:
     for msg in reversed(messages):
         if msg.role == "assistant":
             return False
-        lines = msg.content.split("\n")
-        states = _line_fence_states(msg.content)
-        if any(
-            line.startswith(CORRECTION_PREFIX)
-            and depth == 0
-            and (row == 0 or not lines[row - 1].strip())
-            for row, (line, (depth, _, _)) in enumerate(zip(lines, states, strict=True))
-        ):
+        if has_own_line(msg.content, CORRECTION_PREFIX):
             return True
     return False
 

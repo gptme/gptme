@@ -296,6 +296,8 @@ class MessageMetadata(TypedDict, total=False):
     persist_pushback: bool
     # Marks the instruction to a silent ``complete`` to tell the user the result.
     answer_pushback: bool
+    # Marks the saved notice listing what ran, shown before a headless run ends.
+    ran_vs_asked: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.

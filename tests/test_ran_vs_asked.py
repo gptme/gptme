@@ -1,0 +1,259 @@
+"""The notice that lists what ran before a headless run may end (gptme#6491)."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.tools import init_tools
+from gptme.tools.base import set_tool_format
+from gptme.tools.complete import (
+    _TASK_COMPLETE_MSG,
+    SessionCompleteException,
+    complete_hook,
+)
+from gptme.util.ran_vs_asked import (
+    _NOTICE_OPEN,
+    count_notices,
+    ran_vs_asked_notice,
+)
+
+RUN = Message("assistant", "```shell\npython check_viewer.py\n```")
+SAVE = Message("assistant", "```save a.txt\nhello\n```")
+COMPLETE = [
+    Message("assistant", "Done.\n```complete\n```"),
+    Message("system", _TASK_COMPLETE_MSG),
+]
+
+
+@pytest.fixture(autouse=True)
+def _setup(monkeypatch):
+    init_tools(allowlist=["complete", "save", "shell", "ipython"])
+    for var in ("GPTME_PERSIST", "GPTME_VERIFY_COMPLETION"):
+        monkeypatch.delenv(var, raising=False)
+    _set_interactive(monkeypatch, False)
+
+
+def _set_interactive(monkeypatch, interactive: bool) -> None:
+    monkeypatch.setattr(
+        "gptme.tools.complete._effective_chat",
+        lambda manager: SimpleNamespace(interactive=interactive),
+    )
+
+
+def _log(tmp_path, *messages: Message) -> LogManager:
+    return LogManager(
+        [Message("user", "Rehearse viewer.py"), *messages],
+        logdir=tmp_path / "conv",
+        lock=False,
+    )
+
+
+def _complete(manager: LogManager) -> list:
+    return list(complete_hook(list(manager.log.messages), manager=manager))
+
+
+def test_first_complete_lists_the_commands_and_the_second_ends(tmp_path):
+    manager = _log(tmp_path, RUN, *COMPLETE)
+    (notice,) = _complete(manager)
+    assert "- shell: python check_viewer.py" in notice.content
+    assert count_notices(manager.log.messages) == 1
+
+    for m in COMPLETE:
+        manager.append(m.replace(timestamp=notice.timestamp))
+    with pytest.raises(SessionCompleteException):
+        _complete(manager)
+
+
+def test_retry_of_the_same_complete_does_not_end_or_repeat(tmp_path):
+    manager = _log(tmp_path, RUN, *COMPLETE)
+    before = list(manager.log.messages)
+    _complete(manager)
+    # A retry rebuilt from the log already shows the notice.
+    assert _complete(manager) == []
+    # A snapshot without it gets the saved notice again.
+    assert len(list(complete_hook(before, manager=manager))) == 1
+    assert count_notices(manager.log.messages) == 1
+
+
+def test_a_tool_that_prints_the_notice_does_not_hide_it(tmp_path):
+    """`cat` on this module, in the same reply as `complete`, prints the words."""
+    printed = Message("system", f"Ran command: `cat x`\n\n{_NOTICE_OPEN}")
+    manager = _log(tmp_path, RUN, COMPLETE[0], printed, COMPLETE[1])
+    (notice,) = _complete(manager)
+    assert "- shell: python check_viewer.py" in notice.content
+
+
+def test_a_retry_shows_the_notice_again_if_only_a_tool_printed_it(tmp_path):
+    printed = Message("system", f"Ran command: `cat x`\n\n```\n{_NOTICE_OPEN}\n```")
+    manager = _log(tmp_path, RUN, COMPLETE[0], printed, COMPLETE[1])
+    before = list(manager.log.messages)
+    _complete(manager)
+    # Prepared without the saved notice: the tool output must not stand in for it.
+    (notice,) = complete_hook(before, manager=manager)
+    assert isinstance(notice, Message)
+    assert "- shell: python check_viewer.py" in notice.content
+
+
+def test_a_new_request_gets_its_own_notice(tmp_path):
+    manager = _log(tmp_path, RUN, *COMPLETE)
+    _complete(manager)
+    manager.append(Message("user", "Now run it again"))
+    for m in (RUN, *COMPLETE):
+        manager.append(Message(m.role, m.content))
+    assert len(_complete(manager)) == 1
+
+
+def test_no_notice_when_nothing_ran(tmp_path):
+    with pytest.raises(SessionCompleteException):
+        _complete(_log(tmp_path, SAVE, *COMPLETE))
+
+
+def test_no_notice_when_a_person_is_present(tmp_path, monkeypatch):
+    _set_interactive(monkeypatch, True)
+    with pytest.raises(SessionCompleteException):
+        _complete(_log(tmp_path, RUN, *COMPLETE))
+
+
+def test_held_back_complete_is_not_a_verification_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "false")
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_MAX_RETRIES", "1")
+    manager = _log(tmp_path, RUN, *COMPLETE)
+    (notice,) = _complete(manager)
+    for m in COMPLETE:
+        manager.append(m.replace(timestamp=notice.timestamp))
+    # The one allowed retry is still there: verification fails without ending.
+    assert any("verification failed" in m.content for m in _complete(manager))
+
+
+def test_native_tool_calls_are_listed():
+    set_tool_format("tool")
+    try:
+        call = '@shell(call_1): {"command": "python check_viewer.py"}'
+        code = '@ipython(call_2): {"code": "import viewer"}'
+        notice = ran_vs_asked_notice(
+            [Message("assistant", call), Message("assistant", code)]
+        )
+    finally:
+        set_tool_format("markdown")
+    assert notice is not None
+    assert "- shell: python check_viewer.py\n- ipython: import viewer" in notice.content
+
+
+def test_long_lists_keep_the_last_commands():
+    notice = ran_vs_asked_notice(
+        [Message("assistant", f"```shell\necho {i}\n```") for i in range(20)]
+    )
+    assert notice is not None
+    assert "- ... 5 earlier\n- shell: echo 5\n" in notice.content
+    assert "echo 19" in notice.content
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("tool", ["shell", "ipython", "tmux"])
+def test_denied_calls_are_not_reported_as_run(native, tool, monkeypatch, tmp_path):
+    """Use execute_msg's actual denial results, including per-message indices."""
+    from gptme.hooks import HookType
+    from gptme.tools import execute_msg, get_tool
+    from gptme.tools.base import ToolSpec
+
+    executed = []
+
+    def execute(code, args, kwargs):
+        executed.append(code or (kwargs or {}).get("command"))
+        yield Message("system", "checked helper only")
+
+    def hooks(hook_type, data, **kwargs):
+        if (
+            hook_type == HookType.TOOL_EXECUTE_PRE
+            and data.tool_use.content == "python viewer.py"
+        ):
+            data.deny("not approved")
+        if (
+            hook_type == HookType.TOOL_EXECUTE_PRE
+            and (data.tool_use.kwargs or {}).get("command") == "python viewer.py"
+        ):
+            data.deny("not approved")
+        return []
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hooks)
+    fake = ToolSpec(name=tool, desc="test", execute=execute)
+    # Only the tool under test: `complete` must stay `complete`.
+    monkeypatch.setattr(
+        "gptme.tools.get_tool",
+        lambda name: fake if name == tool else get_tool(name),
+    )
+    set_tool_format("tool" if native else "markdown")
+    try:
+
+        def calls(*commands):
+            if native:
+                import json
+
+                return Message(
+                    "assistant",
+                    "\n".join(
+                        f"@{tool}(call-{i}): {json.dumps({'command': command})}"
+                        for i, command in enumerate(commands)
+                    ),
+                )
+            return Message(
+                "assistant",
+                "\n".join(f"```{tool}\n{command}\n```" for command in commands),
+            )
+
+        attempted = calls("python viewer.py", "python check_viewer.py")
+        results = list(execute_msg(attempted))
+        assert len(results) == 2
+        assert results[0].metadata is not None
+        assert results[0].metadata["tool_status"] == "denied"
+        assert executed == ["python check_viewer.py"]
+        # A later message reuses call index zero: it must not inherit the denial.
+        later = calls("python another_check.py")
+        later_results = list(execute_msg(later))
+        episode = [
+            Message("user", "Rehearse viewer"),
+            attempted,
+            *results,
+            later,
+            *later_results,
+        ]
+        notice = ran_vs_asked_notice(episode)
+        assert notice is not None
+        assert "python viewer.py" not in notice.content
+        assert f"- {tool}: python check_viewer.py" in notice.content
+        assert f"- {tool}: python another_check.py" in notice.content
+        denied_only = calls("python viewer.py")
+        assert ran_vs_asked_notice([denied_only, *execute_msg(denied_only)]) is None
+        completion = (
+            [Message("assistant", "Done.\n@complete(call-end): {}"), COMPLETE[1]]
+            if native
+            else COMPLETE
+        )
+        manager = _log(tmp_path, *episode, *completion)
+        (saved_notice,) = _complete(manager)
+        assert saved_notice.content == notice.content
+    finally:
+        set_tool_format("markdown")
+
+
+def test_a_long_command_keeps_its_end():
+    script = "cat > run.py <<EOF\n" + "x = 1\n" * 60 + "EOF\npython viewer.py"
+    notice = ran_vs_asked_notice([Message("assistant", f"```shell\n{script}\n```")])
+    assert notice is not None
+    assert " … " in notice.content
+    assert "python viewer.py" in notice.content
+
+
+def test_no_notice_for_a_subagent(monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    assert ran_vs_asked_notice([RUN]) is None
+
+
+def test_subagent_complete_ends_on_the_first_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    manager = _log(tmp_path, RUN, COMPLETE[0])
+    with pytest.raises(SessionCompleteException):
+        _complete(manager)
+    assert count_notices(manager.log.messages) == 0
