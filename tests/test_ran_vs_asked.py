@@ -30,7 +30,7 @@ COMPLETE = [
 @pytest.fixture(autouse=True)
 def _setup(monkeypatch):
     init_tools(allowlist=["complete", "save", "shell", "ipython"])
-    for var in ("GPTME_PERSIST", "GPTME_VERIFY_COMPLETION"):
+    for var in ("GPTME_PERSIST", "GPTME_VERIFY_COMPLETION", "GPTME_MAX_STEPS"):
         monkeypatch.delenv(var, raising=False)
     _set_interactive(monkeypatch, False)
 
@@ -141,13 +141,30 @@ def test_native_tool_calls_are_listed():
     assert "- shell: python check_viewer.py\n- ipython: import viewer" in notice.content
 
 
-def test_long_lists_keep_the_last_commands():
+def test_long_lists_keep_the_first_and_last_commands():
     notice = ran_vs_asked_notice(
         [Message("assistant", f"```shell\necho {i}\n```") for i in range(20)]
     )
     assert notice is not None
-    assert "- ... 5 earlier\n- shell: echo 5\n" in notice.content
+    assert "echo 4\n- ... 5 more, not shown\n- shell: echo 10\n" in notice.content
+    assert "- shell: echo 0\n" in notice.content
     assert "echo 19" in notice.content
+
+
+@pytest.mark.parametrize(
+    ("limit", "given"), [("2", False), ("3", False), ("4", True), ("x", True)]
+)
+def test_no_notice_when_it_would_hit_the_step_limit(
+    monkeypatch, tmp_path, limit: str, given: bool
+):
+    """A finished run must not become a step-limit stop."""
+    monkeypatch.setenv("GPTME_MAX_STEPS", limit)
+    manager = _log(tmp_path, RUN, *COMPLETE)
+    if given:
+        assert len(_complete(manager)) == 1
+    else:
+        with pytest.raises(SessionCompleteException):
+            _complete(manager)
 
 
 @pytest.mark.parametrize("native", [False, True])

@@ -12,6 +12,7 @@ it is given once per request and survives compaction and resume.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 
 _NOTICE_OPEN = "<system>Before you finish, compare what ran with what was asked."
 _RUN_TOOLS = frozenset({"shell", "ipython", "tmux"})
-_MAX_LISTED = 15
+_LISTED_FIRST, _LISTED_LAST = 5, 10
 _MAX_COMMAND_CHARS = 160
 
 
@@ -106,9 +107,18 @@ def shows_notice(messages: list[Message]) -> bool:
     )
 
 
+def _reaches_step_limit(episode: list[Message]) -> bool:
+    """Whether one more reply would end a finished run on ``GPTME_MAX_STEPS``."""
+    try:
+        limit = int(os.environ["GPTME_MAX_STEPS"])
+    except (KeyError, ValueError):
+        return False
+    return sum(m.role == "assistant" for m in episode) + 1 >= limit
+
+
 def ran_vs_asked_notice(episode: list[Message]) -> Message | None:
     """The notice for this request, or None if it was given or nothing ran."""
-    if count_notices(episode):
+    if count_notices(episode) or _reaches_step_limit(episode):
         return None
     # A subagent's `complete` is read by its parent, not by a user.
     from .persist import _in_subagent
@@ -118,21 +128,23 @@ def ran_vs_asked_notice(episode: list[Message]) -> Message | None:
     commands = _commands(episode)
     if not commands:
         return None
-    if (hidden := len(commands) - _MAX_LISTED) > 0:
-        commands = [f"- ... {hidden} earlier", *commands[hidden:]]
+    if (hidden := len(commands) - _LISTED_FIRST - _LISTED_LAST) > 0:
+        commands[_LISTED_FIRST:-_LISTED_LAST] = [f"- ... {hidden} more, not shown"]
 
     from ..message import Message
 
     return Message(
         "system",
-        f"{_NOTICE_OPEN} These are the commands you ran for this request:\n"
+        f"{_NOTICE_OPEN} These are the shell, ipython and tmux commands of this "
+        "request, including any that failed. Other tools are not listed:\n"
         + "\n".join(commands)
         + "\n\nCheck them against what the user asked you to run or do. A script "
         "that imports a program's functions, or a test of it, is not a run of "
-        "that program. If something the user asked to be started or done is "
-        "not in this list, do it now (interactive programs: `tmux`, or "
-        "Python's `pty`), or say plainly in your reply that it was not done. "
-        "Then call complete again.</system>",
+        "that program. If something the user asked to be started or done has "
+        "not happened, do it now (interactive programs: `tmux`, or Python's "
+        "`pty`), or say plainly in your reply that it was not done. Do not "
+        "repeat what you already did. Then give the user your full final answer "
+        "again, because only the last reply may be read, and call complete.</system>",
         hide=True,
         metadata={"ran_vs_asked": True},
     )
