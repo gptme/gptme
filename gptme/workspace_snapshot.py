@@ -323,6 +323,12 @@ _EXCLUDE_RULES = (
 )
 
 
+# A restored file has to have the bytes it had. This file outranks the workspace's own
+# .gitattributes, and ``-text`` also switches off core.autocrlf, which Git for Windows
+# sets: a shell script with LF line ends came back with CRLF and did not run any more.
+_ATTRIBUTE_RULES = "* -text -ident -working-tree-encoding\n"
+
+
 def _excludes_for(workspace: Path) -> str:
     """Exclude rules for the shadow repo — keep snapshots cheap."""
     del workspace  # rules are workspace-agnostic for v1
@@ -405,6 +411,9 @@ def init_shadow(workspace: Path) -> Shadow:
     excludes = shadow.git_dir / "info" / "exclude"
     excludes.parent.mkdir(parents=True, exist_ok=True)
     excludes.write_text(_excludes_for(workspace), encoding="utf-8")
+    # Only for a new shadow repo. Snapshots in an older one were converted when they were
+    # saved, and need the same rules to be converted back.
+    (excludes.parent / "attributes").write_text(_ATTRIBUTE_RULES, encoding="utf-8")
 
     # Take an initial snapshot so `restore` always has a target.
     snapshot(shadow, label="initial")
