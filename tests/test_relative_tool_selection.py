@@ -364,6 +364,85 @@ def test_relative_flag_changes_the_configured_list(
     assert resumed.chat.tools == expected
 
 
+@pytest.mark.parametrize(
+    ("saved", "flag", "expected"),
+    [
+        (["read", "save"], "-save", ["read"]),
+        (["read", "save"], "+patch", ["read", "save", "patch"]),
+        (["read", "save"], "-shell", ["read", "save"]),  # not saved: no error
+        (["read-only"], "+save", ["read", "save"]),
+        ([], "+read", ["read"]),
+        ([], "-read", []),
+        (["read", "save"], "shell", ["shell"]),  # an exact list still replaces it
+    ],
+)
+def test_relative_flag_changes_the_saved_list(tmp_path, saved, flag, expected):
+    """``--tools=-x`` on a resume changes the conversation's own tools.
+
+    Applying it to the defaults instead would drop the saved list and
+    turn ``shell`` back on for a conversation that never had it.
+    """
+    ChatConfig(_logdir=tmp_path / "logs", tools=saved).save()
+    resumed = _setup(tmp_path, flag, True)
+    assert resumed.chat
+    assert resumed.chat.tools == expected
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == expected
+
+    plain = _setup(tmp_path, None, True)
+    assert plain.chat
+    assert plain.chat.tools == expected
+
+
+def test_resume_relative_flags_round_trip_on_saved_tools(tmp_path, monkeypatch):
+    """The issue's sequence: exact start, ``-save`` resume, ``+save`` resume."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    first = _setup(tmp_path, None, True)
+    assert first.chat
+    assert first.chat.tools == ["read", "save"]
+
+    resumed = _setup(tmp_path, "-save", True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["read"]
+    assert "shell" not in (resumed.chat.tools or [])
+
+    again = _setup(tmp_path, "+save", True)
+    assert again.chat
+    assert again.chat.tools == ["read", "save"]
+    assert "shell" not in (again.chat.tools or [])
+
+
+@pytest.mark.parametrize(
+    ("saved", "flag", "spec", "present", "absent"),
+    [
+        (["-shell"], "-save", "-shell,save", {"read"}, {"shell", "save"}),
+        (["+patch"], "-save", "-save,+patch", {"patch", "shell"}, {"save"}),
+        (["-shell"], "+shell", "+shell", {"shell"}, set()),
+    ],
+)
+def test_relative_flag_joins_a_saved_relative_selector(
+    tmp_path, saved, flag, spec, present, absent
+):
+    """A saved ``+x``/``-x`` selector composes with the flag, not the defaults."""
+    ChatConfig(_logdir=tmp_path / "logs", tools=saved).save()
+    resumed = _setup(tmp_path, flag, True)
+    assert resumed.chat
+    tools = set(resumed.chat.tools or [])
+    assert present <= tools
+    assert not absent & tools
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [spec]
+
+
+def test_relative_flag_keeps_unavailable_saved_tool(tmp_path):
+    """A saved tool that cannot run here stays saved, as on a plain resume."""
+    ChatConfig(
+        _logdir=tmp_path / "logs", tools=["read", "resume_unknown_tool"]
+    ).save()
+    resumed = _setup(tmp_path, "-read", True)
+    assert resumed.chat
+    assert resumed.chat.tools == ["resume_unknown_tool"]
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["resume_unknown_tool"]
+
+
 def test_relative_flag_joins_a_relative_setting(tmp_path, monkeypatch):
     monkeypatch.setenv("TOOL_ALLOWLIST", "-shell")
     first = _setup(tmp_path, "-save", True)
