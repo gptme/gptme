@@ -2803,8 +2803,9 @@ def step(
                         )
 
                 except Exception as error:
-                    # The end that no client got yet: a stop before the retry saves it.
-                    if sse_token_batch:
+                    # The end that no client got yet: a stop before the retry saves it,
+                    # unless that would replace text from an earlier attempt.
+                    if sse_token_batch and not streamed.superseded:
                         with session.step_lock:
                             streamed.add("".join(sse_token_batch))
                     mark_llm_reply_origin(error, output_emitted=bool(output))
@@ -2863,7 +2864,9 @@ def step(
                     return
                 # Clients blank the half reply now. A stop sends them its saved copy.
                 if session.streamed_reply is not None:
-                    session.streamed_reply.superseded = True
+                    session.streamed_reply.superseded = bool(
+                        session.streamed_reply.chunks
+                    )
                 SessionManager.add_event(
                     conversation_id,
                     {

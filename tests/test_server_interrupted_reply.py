@@ -129,6 +129,9 @@ def test_stop_keeps_shown_text(
         # The end of the text is shorter than a batch, so no client had it.
         ([STORY + "It sank"], "wait", STORY + "It sank"),
         ([STORY, "", ""], "wait", STORY.strip()),
+        # No client had "It", so it must not replace what they showed.
+        ([STORY, "It"], "wait", STORY.strip()),
+        (["", "It"], "wait", "It"),
         ([""], "wait", None),
         ([STORY, ""], "next attempt", STORY.strip()),
         ([STORY, "A new story.\n"], "next attempt", "A new story."),
