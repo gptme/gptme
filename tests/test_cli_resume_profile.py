@@ -1315,3 +1315,63 @@ def test_cli_resume_relative_change_is_not_applied_to_the_profile_for_a_typed_li
     assert resumed.returncode == 0, resumed.stderr
     assert _saved(logdir)["tools"] == [change]
     assert "profile_tool_spec" not in _saved(logdir)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("typed", ["read,chats", "chats,read", "read"])
+@pytest.mark.parametrize("via", ["repeat", "another profile"])
+def test_cli_repeating_profile_remembers_an_explicit_list(
+    tmp_path: Path, typed: str, via: str
+) -> None:
+    """Reapplying a profile temporarily replaces even an equal explicit list."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=typed
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)["tools"]
+    assert "profile_tool_spec" not in _saved(logdir)
+
+    profiles = ["explorer"] if via == "repeat" else ["isolated", "explorer"]
+    for name in profiles:
+        run = _run_cli(tmp_path, "--agent-profile", name, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools_before_profile"] == before
+
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == before
+        assert "## save" not in _provider_context(tmp_path)
+        assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("via_profile", [True, False])
+@pytest.mark.parametrize("env_tools", [None, "read"])
+def test_cli_saved_missing_tool_survives_profile_exit(
+    tmp_path: Path, via_profile: bool, env_tools: str | None
+) -> None:
+    """Restoring a saved file selection behaves like a plain resume of it."""
+    tool = tmp_path / "mine.py"
+    tool.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=f"read,{tool}")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)["tools"]
+    if via_profile:
+        entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+        assert entered.returncode == 0, entered.stderr
+    tool.unlink()
+
+    extra_env = {"GPTME_TOOL_ALLOWLIST": env_tools} if env_tools else {}
+    for args in (["--agent-profile", "default"] if via_profile else [], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None, extra_env=extra_env)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == before
+        assert "## read" in _provider_context(tmp_path)
+        assert "## shell" not in _provider_context(tmp_path)
+        assert "EXPLORER mode" not in _provider_context(tmp_path)

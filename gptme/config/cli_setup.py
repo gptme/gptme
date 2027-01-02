@@ -225,14 +225,13 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
 
 
 def _tools_before_profile(
-    existing: ChatConfig, agent_profile: str | None, tools: list[str] | None
+    existing: ChatConfig, agent_profile: str | None
 ) -> list[str] | None:
-    """The conversation's own tools, now that ``agent_profile`` gives it ``tools``."""
+    """The conversation's own tools, now that ``agent_profile`` supplies tools."""
     if agent_profile in (None, existing.agent_profile):
-        if existing.profile_tool_spec is not None or existing.tools == tools:
-            # Still the same profile's list (or one that doesn't say so because
-            # an older version saved it).
+        if existing.profile_tool_spec is not None:
             return existing.tools_before_profile
+        # An equal list is still the user's boundary without profile provenance.
         before = existing.tools
     else:
         # From one profile to another: what leaving the first would have saved.
@@ -721,18 +720,25 @@ def setup_config_from_cli(
         or persist_relative_spec is not None
         or left_profile_tools
     ):
-        config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
+        if (
+            left_profile_tools
+            and allowlist_spec is None
+            and persist_relative_spec is None
+        ):
+            # Restoring a concrete saved list is like a plain resume: tools that
+            # disappeared are reported as unavailable by init_tools, not rejected
+            # as a newly typed selection here.
+            config.chat.tools = resolved_tool_allowlist
+            config.chat._saved_tools = tuple(resolved_tool_allowlist or ())
+        else:
+            config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
         if saved_additions:
             config.chat.tools = [*(config.chat.tools or []), *not_here]
             config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
     config.chat.profile_tool_spec = saved_profile_tool_spec
     config.chat.tools_before_profile = (
-        _tools_before_profile(
-            existing_chat_config,
-            agent_profile,
-            saved_tools if tools_for_this_run else config.chat.tools,
-        )
+        _tools_before_profile(existing_chat_config, agent_profile)
         if existing_chat_config and saved_profile_tool_spec is not None
         else None
     )
