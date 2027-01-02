@@ -560,10 +560,13 @@ def embed_attached_file_content(
         if stored_content is not None:
             # Use stored content (preserves original version). A document
             # gets the same convert hint as a live read; the snapshot is
-            # what fresh context shows the model.
+            # what fresh context shows the model. The hint names the snapshot:
+            # the file under the label may have changed since.
             block = md_codeblock(f, stored_content)
             if f.suffix.lower() in DOCUMENT_SUFFIXES:
-                block = _with_rest_hint(block, stored_path or f)
+                block = _with_rest_hint(
+                    block, stored_path or f, name_path=stored_path is not None
+                )
             files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
@@ -1149,6 +1152,7 @@ def _include_paths(
         if key not in included_paths:
             omitted.setdefault(key, path)
     skipped_paths = list(omitted.values())
+    left_out: list[str] = []
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
@@ -1158,7 +1162,7 @@ def _include_paths(
 
         # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
-        attached.append(
+        left_out.append(
             "Not included, because this message is over its size limit: "
             + ", ".join(skipped_paths)
             + ". Read them with a tool if you can. Otherwise say that they were "
@@ -1174,14 +1178,15 @@ def _include_paths(
         msg = msg.replace(files=msg.files + files)
 
     # append the message with the file contents
-    if attached:
+    if attached or left_out:
         from .screen_text import shorten_for_screen  # fmt: skip
 
         # The terminal shows the start and end of each: the user has the file.
+        # The names of those left out are not in any file, so they stay whole.
         typed = msg.terminal_display_content  # already short if it was piped in
         typed = msg.content if typed is None else typed
-        shown = "\n\n".join([typed, *map(shorten_for_screen, attached)])
-        content = "\n\n".join([msg.content, *attached])
+        shown = "\n\n".join([typed, *map(shorten_for_screen, attached), *left_out])
+        content = "\n\n".join([msg.content, *attached, *left_out])
         msg = msg.replace(
             content=content,
             terminal_display_content=shown if shown != content else None,

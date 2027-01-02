@@ -82,6 +82,17 @@ def test_files_left_out_are_named_on_screen(ws, monkeypatch):
     assert "over its size limit: b.log" in shown
 
 
+def test_every_file_left_out_is_named_on_screen(ws, monkeypatch):
+    monkeypatch.setattr(context, "INCLUDE_PATHS_MAX_CONTENT", 10)
+    names = [f"invoice-from-a-long-supplier-name-{i:02}.log" for i in range(20)]
+    for name in names:
+        (ws / name).write_text(_lines(30))
+    msg = include_paths(Message("user", " ".join(f"@{name}" for name in names)))
+    _, note = msg.content.split("over its size limit: ")
+    _, shown = format_msgs([msg])[0].split("over its size limit: ")
+    assert all(name in note and name in shown for name in names)
+
+
 def test_the_model_learns_how_to_reach_the_rest_of_a_long_document(long_pdf):
     init_tools(["convert"])
     msg = include_paths(Message("user", "what about jury duty? @guide.pdf"))
@@ -248,7 +259,8 @@ def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
     pdf.write_bytes(b"%PDF-1.4")
     logdir = ws / "log"
     logdir.mkdir()
-    file_hash, _ = store_file(logdir, pdf)
+    file_hash, stored_name = store_file(logdir, pdf)
+    pdf.write_bytes(b"%PDF-1.4 a later version")
     monkeypatch.setattr(
         "gptme.logmanager.LogManager.get_current_log",
         staticmethod(lambda: SimpleNamespace(logdir=logdir)),
@@ -267,7 +279,9 @@ def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
     finally:
         clear_tools()
     assert "[Content truncated from " in msg.content
-    assert "call the `convert` tool with a temporary `.txt` file" in msg.content
+    # Not guide.pdf, which is another document by now.
+    stored = logdir / "files" / stored_name
+    assert f"call the `convert` tool with `{stored}` as `input_path`" in msg.content
 
 
 def test_convert_shows_the_start_and_end_of_a_long_document(long_pdf):

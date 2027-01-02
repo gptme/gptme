@@ -38,13 +38,14 @@ def _convert_refuses(path: Path) -> bool:
     return _package_size_error(path) is not None
 
 
-def _with_rest_hint(block: str, path: Path) -> str:
+def _with_rest_hint(block: str, path: Path, *, name_path: bool = False) -> str:
     """Point at ``convert`` when it has more than this block shows.
 
     Cut for length: ``convert`` writes the whole extraction. Stopped by the
     reader: only some converters read on. With both, and one that doesn't, it
     still has more than is shown here, but not the end of the document. A file
-    it refuses gets no hint, whatever was cut.
+    it refuses gets no hint, whatever was cut. ``name_path`` says which file to
+    convert, for a block whose label names another one.
     """
     end = block[-400:]
     cut = "[Content truncated from " in end
@@ -58,7 +59,8 @@ def _with_rest_hint(block: str, path: Path) -> str:
     if stopped and not reads_on:
         what = "pages that were" if "pages " in stopped[0] else "text that was"
         rest = f"the rest of the {what} read"
+    source = f"`{path}` as `input_path` and " if name_path else ""
     return block + (
         f"\n\nThis is only the beginning. For {rest}, call the `convert` tool "
-        "with a temporary `.txt` file as `output_path`, and search that file."
+        f"with {source}a temporary `.txt` file as `output_path`, and search that file."
     )
