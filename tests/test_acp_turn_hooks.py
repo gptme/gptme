@@ -308,3 +308,43 @@ def test_long_chat_is_compacted(tmp_path):
     session_id = asyncio.run(scenario())
     views = tmp_path / "logs" / session_id / "views"
     assert sorted(views.glob("*.jsonl")), "the chat was never compacted"
+
+
+def test_stop_does_not_cut_a_write_to_the_log(chat, hook, monkeypatch):
+    """Stop lands as a hook's note is written: the write ends, then the turn does."""
+    written = []
+    real_append = chat.log.append
+
+    def append(msg, *args, **kwargs):
+        if msg.content == "note":
+            chat.agent._active_turns["s1"].cancel()  # Stop, in the middle of it
+            time.sleep(0.01)  # where a KeyboardInterrupt would have landed
+            written.append(msg.content)
+        return real_append(msg, *args, **kwargs)
+
+    monkeypatch.setattr(chat.log, "append", append)
+    hook(HookType.STEP_POST, lambda manager: iter([Message("system", "note")]))
+    chat.replies = ["Done."]
+
+    assert asyncio.run(chat.send()) == "cancelled"
+
+    assert written == ["note"]
+    assert chat.saved == ["go", "Done.", "note", "Interrupted by user"]
+
+
+def test_step_limit_is_shown_after_a_compaction(chat, hook, monkeypatch):
+    """Compaction moves the chat to a new log, where hook output is not copied from."""
+    monkeypatch.setenv("GPTME_MAX_STEPS", "1")
+    hook(HookType.STEP_POST, lambda manager: iter([Message("system", "note")]))
+
+    def compact(self, manager):
+        manager.create_view("compacted", [Message("system", "You are a bot")])
+        manager.switch_view("compacted")
+
+    monkeypatch.setattr("gptme.step_follow_up.StepFollowUp.after_step", compact)
+    chat.replies = ["Done."]
+
+    assert asyncio.run(chat.send()) == "max_turn_requests"
+
+    assert "note" in chat.shown
+    assert "Stopped: reached max steps limit (1)" in chat.shown

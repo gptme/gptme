@@ -2137,6 +2137,8 @@ class GptmeAgent:
                 settle_step_tool_calls()
                 return None
 
+            saved_here: list[Message] = []  # what the loop itself saved in this part
+
             def run_hooks(
                 run: Callable[[], str | None],
             ) -> Callable[[list[Message]], str | None]:
@@ -2144,6 +2146,7 @@ class GptmeAgent:
 
                 def work(_: list[Message]) -> str | None:
                     view, before = log.current_view, len(log.log)
+                    saved_here.clear()
                     # Stop ends checks and compaction too, not just tools.
                     turn.tool.start()
                     try:
@@ -2151,9 +2154,11 @@ class GptmeAgent:
                     finally:
                         turn.tool.end()
                     turn.raise_if_cancelled()
-                    if log.current_view == view:  # else these are in another log
-                        # In order with the replies before and after them.
-                        batch_buffer.extend(map(hook_text, log.log[before:]))
+                    # In order with the replies before and after them. After a
+                    # compaction switched the log, only what this loop saved
+                    # itself (step notes, the step cap) can be shown.
+                    shown = log.log[before:] if log.current_view == view else saved_here
+                    batch_buffer.extend(map(hook_text, shown))
                     return stop_reason
 
                 return work
@@ -2168,7 +2173,15 @@ class GptmeAgent:
 
             def save_hook_msg(msg: Message) -> None:
                 turn.raise_if_cancelled()
-                log.append(msg)
+                # Stop must not cut a write to the log in two: it may only land
+                # before the write, or once the window is open again.
+                turn.tool.end()
+                try:
+                    log.append(msg)
+                    saved_here.append(msg)
+                finally:
+                    turn.tool.start()
+                turn.raise_if_cancelled()
 
             def after_step() -> str | None:
                 """Run the hooks after a step, compact, and decide whether to go on."""
