@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from gptme.llm.openai_responses import (
+    TEXT_TOOL_FORMAT_NOTE,
     MessageDict,
     _messages_dicts_to_responses_input,
     _messages_to_responses_input,
@@ -436,3 +437,42 @@ def test_result_pairs_only_with_a_call_from_its_own_turn(first_answered: bool) -
     assert len(second) == 1, items
     assert second[0]["role"] == "user"
     assert second[0]["content"] == "Tool result:\nSECOND-RESULT-42"
+
+
+@pytest.mark.parametrize(
+    ("tool_format", "overview", "expect_note"),
+    [
+        ("markdown", "# Tools Overview", True),
+        ("xml", "<tools>\n</tools>", True),
+        ("tool", "# Tools Overview", False),
+        ("markdown", "", False),  # a title or summary request has no tools in it
+    ],
+)
+def test_api_route_tells_the_model_its_tools_are_in_the_prompt(
+    tool_format: str, overview: str, expect_note: bool
+):
+    """gpt-6-luna said "no tool is available" when the API's tool list was empty."""
+    from gptme.llm.llm_openai import _prepare_messages_for_responses_api
+    from gptme.tools import clear_tools, get_tool_format, init_tools, set_tool_format
+
+    previous_format = get_tool_format()
+    init_tools(["shell"])
+    set_tool_format(tool_format)  # type: ignore[arg-type]
+    try:
+        instructions, _, tools = _prepare_messages_for_responses_api(
+            [
+                Message(role="system", content=f"You are gptme.\n\n{overview}".strip()),
+                Message(role="user", content="hello"),
+            ],
+            "openai/gpt-6-luna",
+            None,
+        )
+    finally:
+        # The format lives in a context variable that outlasts the test.
+        set_tool_format(previous_format)
+        clear_tools()
+
+    assert tools is None
+    assert instructions is not None
+    assert instructions.startswith("You are gptme.")
+    assert instructions.endswith(TEXT_TOOL_FORMAT_NOTE) is expect_note

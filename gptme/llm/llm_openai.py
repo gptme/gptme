@@ -70,7 +70,9 @@ from .openai_responses import (
     _ResponseFunctionCall,
     _stream_responses_events,
     _tool_spec_to_responses_tool,
+    clamp_responses_instructions,
     served_model_from,
+    text_tool_format_note,
 )
 from .provider_plugins import is_plugin_provider
 from .request_cancel import RequestAborted, owned_provider_client, request_aborted
@@ -776,6 +778,8 @@ def _prepare_messages_for_responses_api(
     typed_messages = _transform_msgs_for_special_provider(messages_dicts, model_meta)
     messages_list = list(typed_messages)
     instructions, input_items = _messages_dicts_to_responses_input(messages_list)
+    if note := text_tool_format_note(tools, instructions):
+        instructions = clamp_responses_instructions(f"{instructions}\n\n{note}")
     responses_tools = (
         [_tool_spec_to_responses_tool(tool) for tool in tools] if tools else None
     )

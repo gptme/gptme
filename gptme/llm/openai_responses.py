@@ -28,6 +28,42 @@ _RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576
 _RESPONSES_INSTRUCTIONS_TRUNCATION_MARKER = "\n\n[... middle of instructions truncated to fit the Responses API character cap ...]\n\n"
 
 
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# OpenAI's models are trained to treat that list as the whole truth about their
+# tools: with it empty they say "no tool is available", make up the output, or
+# announce a step and stop, though the prompt describes the tools. Measured with
+# gptme's five basic evals on gpt-6-luna; the wording matters, so measure a change.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "start your first reply with the call itself: a message that only says what you "
+    "are about to do ends your turn, and nothing is done. Never say a tool is "
+    "unavailable, and never guess what a tool would have returned."
+)
+
+
+def text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded.
+    """
+    if tools:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
+
+
 def clamp_responses_instructions(
     text: str | list[str],
     limit: int = _RESPONSES_INSTRUCTIONS_MAX_CHARS,
