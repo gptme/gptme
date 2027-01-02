@@ -333,3 +333,22 @@ def test_gemini_gets_one_system_message(
     assert "a tool result" in rest
     assert "a saved result" in rest
     assert not any("call_id" in m for m in sent)
+
+
+@pytest.mark.parametrize("tools", [None, []])
+def test_llama_on_openrouter_gets_a_tool_result_as_user_message(tools):
+    """Amazon Bedrock refuses a conversation that ends with a system message."""
+    from gptme.llm.llm_openai import _prepare_messages_for_api
+
+    messages, _ = _prepare_messages_for_api(
+        [
+            Message("system", "You can save files."),
+            Message("user", "write hello.py"),
+            Message("assistant", "<tool-use>...</tool-use>"),
+            Message("system", "Saved to hello.py"),
+        ],
+        "openrouter/meta-llama/llama-3.1-70b-instruct",
+        tools,
+    )
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert "Saved to hello.py" in str(messages[-1]["content"])
