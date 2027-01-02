@@ -293,7 +293,7 @@ def _is_python(name: str) -> bool:
     return rest != name and (rest == "" or rest[0] in "23.")
 
 
-def _argv_names(pid: int, limit: int = 3) -> list[str]:
+def _argv_names(pid: int, limit: int = 8) -> list[str]:
     with open(f"/proc/{pid}/cmdline", "rb") as f:
         parts = [p for p in f.read(4096).split(b"\0") if p][:limit]
     if parts:
@@ -308,7 +308,7 @@ def _is_launcher(pid: int) -> bool:
 
     ``busybox time`` puts the applet in argv[1]; a ``time`` symlink puts it in
     argv[0]. ``poetry`` and ``hatch`` are Python scripts, so the exe is python
-    and the script name is argv[1] (or argv[2] after ``python -m``).
+    and the script name is argv[1], or the word after ``-m`` when flags precede it.
     """
     names = _argv_names(pid)
     if not names:
@@ -321,10 +321,12 @@ def _is_launcher(pid: int) -> bool:
     if exe in _LAUNCHERS:
         return True
     if _is_python(names[0]) and len(names) > 1:
-        if names[1] == "-m" and len(names) > 2:
-            return names[2] in _LAUNCHERS
-        if not names[1].startswith("-"):
-            return names[1] in _LAUNCHERS
+        # `python -u -m poetry run gptme`: flags may precede `-m`.
+        if "-m" in names[:-1]:
+            return names[names.index("-m") + 1] in _LAUNCHERS
+        for name in names[1:]:
+            if not name.startswith("-"):
+                return name in _LAUNCHERS
     return False
 
 

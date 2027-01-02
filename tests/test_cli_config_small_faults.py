@@ -516,15 +516,16 @@ def test_a_program_that_reads_the_pipe_after_gptme_keeps_its_exit_code(
 ):
     """``producer | python drive.py`` owns the text it reads after gptme.
 
-    drive.py runs ``subprocess.run(['gptme', 'tools'])`` and then reads
-    stdin. The bytes were never gptme's, so the run must stay exit 0.
+    drive.py runs ``subprocess.run(['gptme', '-n', 'explain'])`` and then
+    reads stdin. ``explain`` exits 0 on its own, so a forced exit 2 is visible.
+    The bytes were never gptme's.
     """
     driver = tmp_path / "drive.py"
     gptme = Path(sys.executable).parent / "gptme"
     driver.write_text(
         "import subprocess\n"
         "import sys\n"
-        "rc = subprocess.run([sys.argv[1], '-n', 'tools']).returncode\n"
+        "rc = subprocess.run([sys.argv[1], '-n', 'explain']).returncode\n"
         "rest = sys.stdin.read()\n"
         "sys.stdout.write(f'rc={rc} text={rest!r}\\n')\n"
     )
@@ -565,19 +566,26 @@ def test_a_python_script_launcher_is_passed_over(tmp_path: Path, name: str):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
-def test_python_module_launcher_is_passed_over(tmp_path: Path):
-    """``python -m poetry run gptme explain`` names the launcher after ``-m``."""
+@pytest.mark.parametrize("flags", ["", "-u "])
+def test_python_module_launcher_is_passed_over(tmp_path: Path, flags: str):
+    """``python -u -m poetry run gptme explain`` names the launcher after ``-m``.
+
+    Flags before ``-m`` still count. ``-u`` used to hide the module name.
+    """
     package = tmp_path / "poetry"
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "__main__.py").write_text(
         "import subprocess\n"
         "import sys\n"
-        "raise SystemExit(subprocess.call(sys.argv[1:]))\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == ['run']:\n"
+        "    args = args[1:]\n"
+        "raise SystemExit(subprocess.call(args))\n"
     )
     script = (
         f"printf 'boom\\n' | PYTHONPATH={shlex.quote(str(tmp_path))} "
-        f"{shlex.quote(sys.executable)} -m poetry gptme -n explain "
+        f"{shlex.quote(sys.executable)} {flags}-m poetry run gptme -n explain "
         ">/dev/null; echo rc=$?"
     )
     result = _run(tmp_path, "/bin/sh", "-c", script)
