@@ -523,13 +523,35 @@ class TestNoProvider:
         assert all(m.startswith("openrouter/") for m in saved)
 
     @pytest.mark.parametrize(
-        ("error", "shown"), [(EOFError(), ""), (RuntimeError("no [luck]"), "no [luck]")]
+        ("error", "failure"),
+        [(EOFError(), None), (RuntimeError("no [luck]"), "Setup failed: no [luck]")],
     )
-    def test_leaving_or_failing_shows_the_manual_steps(self, run, capsys, error, shown):
+    def test_leaving_or_failing_shows_the_manual_steps(
+        self, run, capsys, error, failure
+    ):
         assert run(MagicMock(side_effect=error)) == 1
         out = capsys.readouterr().out
-        assert shown in out
         assert "Option 1" in out
+        if failure:
+            assert failure in out
+        else:
+            assert "Setup failed" not in out
+
+    def test_unsaved_default_does_not_ask_to_sign_in_again(
+        self, run, capsys, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "gptme.cli.onboard._current_default_model", lambda: (None, False)
+        )
+        monkeypatch.setattr(
+            "gptme.config.save_default_model",
+            MagicMock(side_effect=OSError("disk full")),
+        )
+        assert run(lambda: ("openrouter", "key")) == 0
+        out = capsys.readouterr().out
+        assert "Connected to openrouter" in out
+        assert "disk full" in out
+        assert "Option 1" not in out
 
     @pytest.mark.parametrize("kwargs", [{"tty": False}, {"check": True}])
     def test_never_asks_when_checking_or_piped(self, run, capsys, kwargs):

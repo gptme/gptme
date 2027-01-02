@@ -522,14 +522,6 @@ def _connect_provider() -> bool:
     console.print("\n[bold]Step 2: Connect a provider[/bold]")
     try:
         provider, _ = ask_for_api_key(require_default_model=True)
-        # The sign-ins save a default themselves. A custom provider does not, and
-        # the next start would not find it. Keep a default that already fits.
-        model, _ = _current_default_model()
-        if not model or not model.startswith(f"{provider}/"):
-            model = get_model(provider).model
-            if not model.startswith(f"{provider}/"):
-                model = f"{provider}/{model}"
-            save_default_model(model)
     except EOFError:
         # Ctrl-D leaves the menu: show how to do it by hand.
         console.print()
@@ -537,6 +529,24 @@ def _connect_provider() -> bool:
     except Exception as e:
         console.print(f"[red]❌ Setup failed: {escape(str(e))}[/red]")
         return False
+
+    # The sign-ins save a default themselves. A custom provider does not, and
+    # the next start would not find it. Keep a default that already fits.
+    try:
+        model, _ = _current_default_model()
+        if not model or not model.startswith(f"{provider}/"):
+            model = get_model(provider).model
+            if not model.startswith(f"{provider}/"):
+                model = f"{provider}/{model}"
+            save_default_model(model)
+    except Exception as e:
+        # The credentials are saved: don't send the user through sign-in again.
+        console.print(
+            f"[green]✅ Connected to {escape(provider)}.[/green]\n"
+            f"[yellow]⚠️ Could not save a default model: {escape(str(e))}[/yellow]\n"
+            f"Start with: gptme -m {escape(provider)}/MODEL-NAME"
+        )
+        return True
     console.print(
         Panel.fit(
             f"[green]✅ Connected to {escape(provider)}![/green]\n\n"
