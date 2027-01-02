@@ -56,3 +56,11 @@ async def test_stable_stream_labels(tmp_path: Path) -> None:
         stream.append_token(" more")
         assert tool.content is original
         assert "DSML" not in str(row.content)
+
+
+def test_draft_does_not_consume_answer_or_native_arguments() -> None:
+    native = '\n@save(id): {"content":"</｜DSML｜ calls>"}'
+    for prefix in ("<｜DSML｜ calls>", "<｜DSML｜ unknown", "<｜DSML｜"):
+        assert _display_reply(prefix + native).endswith(native)
+        answer = "</think>answer" + native
+        assert _display_reply("<think>" + prefix + answer).endswith(answer)

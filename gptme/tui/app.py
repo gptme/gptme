@@ -358,7 +358,7 @@ def _literal_region_end(content: str, match: re.Match[str]) -> int:
 
 
 _DSML_DISPLAY_RE = re.compile(
-    _LITERAL_OR_THINK_RE.pattern + r"|(?P<dsml></?｜DSML｜\s*(?P<tag>\w*))",
+    _LITERAL_OR_THINK_RE.pattern + r"|(?P<dsml></?｜DSML｜[ \t]*(?P<tag>\w*))",
     re.MULTILINE,
 )
 
@@ -380,18 +380,24 @@ def _display_reply(content: str) -> str:
         tag = match.group("tag")
         if tag in ("calls", "invoke", "parameter") and not match[0].startswith("</"):
             pieces.append("[tool draft]")
-            close = re.compile(r"</｜DSML｜\s*" + tag + r"\s*>").search(
-                content, match.end()
-            )
-            if not close:
-                # An interrupted draft must not swallow the answer after reasoning.
-                end = re.compile(r"</think(?:ing)?>").search(content, match.end())
-                pos = end.start() if end else len(content)
-            else:
-                pos = close.end()
+            # Never pair a draft with a closer inside a later tool or answer.
+            boundary = re.compile(
+                r"(?P<close></｜DSML｜\s*"
+                + tag
+                + r"\s*>)|</?think(?:ing)?\b|"
+                + _NATIVE_HEADER_RE.pattern
+                + r"|^ {0,3}(?:```|~~~)|<(?:tool-use|function_calls)\b",
+                re.MULTILINE,
+            ).search(content, match.end())
+            pos = len(content)
+            if boundary:
+                pos = boundary.end() if boundary.group("close") else boundary.start()
+                if content[pos - 1] == "\n":
+                    pos -= 1
         else:
-            end_tag = content.find(">", match.end())
-            pos = end_tag + 1 if end_tag >= 0 else len(content)
+            # A malformed header must not consume the next tag or line.
+            header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())
+            pos = header.end() if header else match.end()
         start = pos
     tail = content[start:]
     partial = tail.rfind("<")
