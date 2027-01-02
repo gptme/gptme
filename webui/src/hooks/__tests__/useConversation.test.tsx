@@ -3188,55 +3188,66 @@ describe('useConversation', () => {
     });
   });
 
-  it('replaces the streamed text with its saved copy when the provider fails', async () => {
-    const { result } = renderHook(() => useConversation('chat-placeholder'));
-    await act(async () => {
-      await result.current.sendMessage({ message: 'A story' });
-    });
-    const error = 'Error code: 402 - Payment required';
-    const saved: Message = {
-      role: 'assistant',
-      content: 'Once upon a time [INTERRUPTED]',
-      timestamp: '2026-11-18T16:00:00.123456Z',
-    };
-    const system = (content: string, hide: boolean): Message => ({
-      role: 'system',
-      content,
-      hide,
-      timestamp: `2026-11-18T16:00:0${hide ? 1 : 2}Z`,
-    });
-    const log$ = conversations$.get('chat-placeholder')!.data.log;
-    const shown = () =>
-      log$
-        .get()
-        .filter((message) => message.role === 'assistant')
-        .map((message) => message.content);
-    act(() => {
-      eventHandlers!.onMessageStart!();
-      eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
-    });
-    await waitFor(() => expect(shown()).toEqual(['Once upon a time\n\n```shell\nls']));
-    act(() => {
-      eventHandlers!.onMessageAdded!(system('LLM request failed: it broke off.', true));
-      eventHandlers!.onMessageAdded!(system(`Error: ${error}`, false));
-      eventHandlers!.onError!(error, saved);
-    });
-    expect(shown()).toEqual([saved.content]);
-    const roles = log$.get().map((message) => message.role);
-    expect(roles.slice(-4)).toEqual(['user', 'assistant', 'system', 'system']);
+  it.each([
+    ['', false],
+    [' after a reconnect completed its row', true],
+  ])(
+    'replaces the streamed text with its saved copy when the provider fails%s',
+    async (_, folded) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await act(async () => {
+        await result.current.sendMessage({ message: 'A story' });
+      });
+      const error = 'Error code: 402 - Payment required';
+      const saved: Message = {
+        role: 'assistant',
+        content: 'Once upon a time [INTERRUPTED]',
+        timestamp: '2026-11-18T16:00:00.123456Z',
+      };
+      const system = (content: string, hide: boolean): Message => ({
+        role: 'system',
+        content,
+        hide,
+        timestamp: `2026-11-18T16:00:0${hide ? 1 : 2}Z`,
+      });
+      const log$ = conversations$.get('chat-placeholder')!.data.log;
+      const shown = () =>
+        log$
+          .get()
+          .filter((message) => message.role === 'assistant')
+          .map((message) => message.content);
+      act(() => {
+        eventHandlers!.onMessageStart!();
+        eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
+      });
+      await waitFor(() => expect(shown()).toEqual(['Once upon a time\n\n```shell\nls']));
+      act(() => {
+        if (folded) {
+          const row$ = log$[log$.length - 1];
+          const { role, content, timestamp } = row$.peek();
+          row$.set({ role, content, timestamp });
+        }
+        eventHandlers!.onMessageAdded!(system('LLM request failed: it broke off.', true));
+        eventHandlers!.onMessageAdded!(system(`Error: ${error}`, false));
+        eventHandlers!.onError!(error, saved);
+      });
+      expect(shown()).toEqual([saved.content]);
+      const roles = log$.get().map((message) => message.role);
+      expect(roles.slice(-4)).toEqual(['user', 'assistant', 'system', 'system']);
 
-    // A replay of the event after a reconnect adds nothing.
-    act(() => eventHandlers!.onError!(error, saved));
-    expect(shown()).toEqual([saved.content]);
+      // A replay of the event after a reconnect adds nothing.
+      act(() => eventHandlers!.onError!(error, saved));
+      expect(shown()).toEqual([saved.content]);
 
-    const prompt = log$.get().find((message) => message.content === 'A story')!;
-    expect(prompt._status).toBe('failed');
-    (step as jest.Mock).mockClear();
-    await act(async () => {
-      await result.current.retryMessage(prompt);
-    });
-    expect(step).toHaveBeenCalledTimes(1);
-  });
+      const prompt = log$.get().find((message) => message.content === 'A story')!;
+      expect(prompt._status).toBe('failed');
+      (step as jest.Mock).mockClear();
+      await act(async () => {
+        await result.current.retryMessage(prompt);
+      });
+      expect(step).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);

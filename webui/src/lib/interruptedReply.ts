@@ -21,13 +21,17 @@ export function markLastReplyInterrupted(messages$: Observable<Message[]> | unde
 export function settleReplyOnError(
   conversationId: string,
   saved: Message | undefined,
-  streamingMessage: () => Observable<Message> | undefined
+  streamingMessage: (options: { allowComplete: boolean }) => Observable<Message> | undefined
 ): void {
   const conversation$ = conversations$.get(conversationId);
   const messages$ = conversation$?.data.log;
   // A reconnect may have loaded the saved copy already.
   if (saved && !messages$?.peek().some((entry) => sameLogMessage(entry, saved))) {
-    streamingMessage()?.set({ ...saved, isComplete: true } as StreamingMessage);
+    // allowComplete: a reconnect may have left the streamed row without `isComplete: false`.
+    streamingMessage({ allowComplete: true })?.set({
+      ...saved,
+      isComplete: true,
+    } as StreamingMessage);
     // The error row has folded the streamed text into a step: group again.
     conversation$?.logRevision.set((value) => (value ?? 0) + 1);
   }

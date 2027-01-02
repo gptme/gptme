@@ -240,3 +240,42 @@ def test_provider_error_keeps_shown_text(
     wait_for("generation_complete")
     assert prompts[1][-1][0] != "assistant"
     assert (("assistant", saved) in prompts[1]) == bool(saved)
+
+
+@pytest.mark.timeout(60)
+def test_error_is_saved_when_the_text_cannot_be(
+    setup_conversation, auth_headers, monkeypatch
+):
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+
+    def stream(messages, model, *args, **kwargs):
+        def gen():
+            yield STORY
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "1")
+    monkeypatch.setattr("gptme.server.session_step._stream", stream)
+    monkeypatch.setattr("gptme.server.session_step.save_broken_off_reply", broken)
+    for path, body in (
+        ("", {"role": "user", "content": "a story"}),
+        ("/step", {"session_id": session_id, "model": "openai/gpt-4o-mini"}),
+    ):
+        requests.post(
+            url + path, json=body, headers=auth_headers, timeout=10
+        ).raise_for_status()
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    deadline = time.monotonic() + 20
+    while not any(e["type"] == "error" for e in session.events):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    log = requests.get(url, headers=auth_headers, timeout=10).json()["log"]
+    assert log[-1]["role"] == "system"
+    assert log[-1]["content"].startswith("Error: ")

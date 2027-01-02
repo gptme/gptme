@@ -3251,10 +3251,14 @@ def step(
                 # Same stale manager as the reply commit: serialize with
                 # resume/A2A writers.
                 with SessionManager.conversation_lock(conversation_id):
-                    if broken_off := save_broken_off_reply(
-                        manager, session, my_step_seq, output, e
-                    ):
-                        failure_event["message"] = broken_off
+                    try:
+                        if broken_off := save_broken_off_reply(
+                            manager, session, my_step_seq, output, e
+                        ):
+                            failure_event["message"] = broken_off
+                    except Exception:
+                        # The error row below matters more than the text.
+                        logger.exception("Failed to keep the broken-off reply")
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
