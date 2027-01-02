@@ -113,6 +113,46 @@ def test_failure_keeps_status_and_state(shell: ShellSession) -> None:
 
     assert shell.run("sudo sh -c 'exit 7'", output=False)[0] == 7
     assert shell.run("V=4; sudo true; exit 5", output=False)[0] == 5
+    assert shell.run('echo "$V"', output=False)[1] == "4"
+
+
+def test_failure_under_set_e_keeps_folder_and_variables(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    (tmp_path / "build").mkdir()
+
+    result = shell.run(
+        "set -e\ncd build && V=1 && sudo sh -c 'exit 7'; echo went on", output=False
+    )
+
+    assert result == (7, "", "")
+    assert shell.run('echo "$V"; pwd', output=False)[1] == (
+        f"1\n{(tmp_path / 'build').resolve()}"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { local V=local; sudo true; exit 7; }; f inner",
+        "V=after; trap 'echo bye' EXIT; sudo true; exit 7",
+        "V=after; sudo true; exec sh -c 'exit 7'",
+    ],
+)
+def test_says_when_changes_are_lost(shell: ShellSession, command: str) -> None:
+    shell.run("V=before; set -- outer", output=False)
+
+    status, _, stderr = shell.run(command, output=False)
+
+    assert status == 7
+    assert "what it changed in the shell" in stderr
+    assert shell.run('echo "$V $1"', output=False)[1] == "before outer"
+
+
+def test_trap_of_the_command_runs_once(shell: ShellSession) -> None:
+    result = shell.run("V=3; trap 'echo bye' EXIT; sudo true", output=False)
+
+    assert result == (0, "bye", "")
     assert shell.run('echo "$V"', output=False)[1] == "3"
 
 
@@ -409,6 +449,47 @@ def test_state_written_again_is_private(
     assert (status, stderr) == (0, "")
     assert stdout.startswith("drwx------")
     assert shell.run('echo "$V"', output=False)[1] == "after"
+
+
+def test_state_is_not_written_through_a_link(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp, target = tmp_path / "tmp", tmp_path / "target"
+    tmp.mkdir()
+    target.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+
+    status, _, stderr = shell.run(
+        f'umask 022; d=$(echo {tmp}/*); sudo rm -rf "$d"; ln -s {target} "$d"',
+        output=False,
+    )
+
+    assert status == 0
+    assert "what it changed in the shell" in stderr
+    assert list(target.iterdir()) == []
+
+
+def test_state_file_is_private_whatever_the_umask(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+
+    subprocess.run(
+        ["bash", "-c", f"umask 022; {shell_tty.save_state(str(state))}"], check=True
+    )
+
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert "umask 0022" in state.read_text(encoding="utf-8")
+
+
+def test_state_behind_a_link_is_not_used(tmp_path: Path) -> None:
+    folder, link = tmp_path / "folder", tmp_path / "link"
+    folder.mkdir()
+    link.symlink_to(folder)
+    subprocess.run(
+        ["bash", "-c", shell_tty.save_state(str(folder / "state"))], check=True
+    )
+
+    assert shell_tty.is_complete(str(folder / "state"))
+    assert not shell_tty.is_complete(str(link / "state"))
 
 
 def test_state_of_another_user_is_not_used(

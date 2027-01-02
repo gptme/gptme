@@ -71,19 +71,22 @@ def save_state(path: str, *, removals: bool = False) -> str:
 
     Every variable is in there, secrets too, so the file must stay private: the
     caller puts it in a directory for its owner only and deletes it after the command.
-    If the command deleted that directory, nothing is written, not even if another
-    user has made a new one of the same name.
+    If the command deleted that directory, nothing is written, not even if there is
+    something else of the same name now: another user's directory, or a link.
     """
+    folder, file = shlex.quote(str(Path(path).parent)), shlex.quote(path)
     gone = "builtin printf '%s\\n' \"$__gptme_gone\"; builtin unset -v __gptme_gone; "
     return (
-        f"builtin test -O {shlex.quote(str(Path(path).parent))} && "
+        f"builtin test ! -L {folder} && builtin test -O {folder} && "
+        # Made here, as the umask of the command may let others read it.
+        f"( builtin umask 077; builtin : >| {file} ) 2>/dev/null && "
         f"{{ {gone if removals else ''}"
         "builtin printf 'builtin cd -- %q\\n' \"$(builtin pwd -P)\"; "
         "builtin printf 'builtin set --'; "
         "if [ $# -gt 0 ]; then builtin printf ' %q' \"$@\"; fi; builtin echo; "
         "builtin umask -p; "
         "builtin declare -p; builtin declare -f; builtin shopt -p; builtin set +o; "
-        f"builtin echo '{_COMPLETE}'; }} >| {shlex.quote(path)} 2>/dev/null"
+        f"builtin echo '{_COMPLETE}'; }} >| {file} 2>/dev/null"
     )
 
 
@@ -99,10 +102,11 @@ def load_state(path: str) -> str:
 def is_complete(path: str) -> bool:
     """Whether :func:`save_state` got to the end, e.g. without filling the disk.
 
-    The command itself can have deleted the file, as ``sudo rm -rf /tmp/*`` does.
+    The command can have been stopped before that, or have deleted the file itself,
+    as ``sudo rm -rf /tmp/*`` does.
     """
     try:
-        if Path(path).stat().st_uid != os.geteuid():
+        if Path(path).parent.is_symlink() or Path(path).stat().st_uid != os.geteuid():
             return False
         return Path(path).read_bytes().endswith(_COMPLETE.encode() + b"\n")
     except OSError:
@@ -145,7 +149,10 @@ _REMOVALS = (
 
 
 def with_state(command: str, path: str) -> str:
-    """``command`` with the state in ``path``, which it updates unless it exits.
+    """``command`` with the state in ``path``, which it replaces by the one afterwards.
+
+    The file is emptied in between, so if the command is stopped, :func:`is_complete`
+    doesn't take the old state for the new one.
 
     All on one line but for ``command``: after ``set -v``, Bash prints each line that
     it reads. ``set -x`` is paused too, or it would show the ``eval``.
@@ -154,14 +161,30 @@ def with_state(command: str, path: str) -> str:
         '{ builtin test -z "$__gptme_trace" || builtin set "-$__gptme_trace"; '
         f'builtin : "${{__gptme_last_arg:-}}"; }} 2>/dev/null\n{command}'
     )
+    save = (
+        f"__gptme_gone=$({_REMOVALS}); "
+        "builtin unset -v __gptme_before __gptme_k __gptme_n; "
+        # Under ``set -e``, a failure here must not replace the command's status.
+        f"{{ {save_state(path, removals=True)}; }} || builtin :; "
+        "builtin exit $__gptme_rc"
+    )
+    # ``exit``, or a failure under ``set -e``, ends this Bash within the ``eval``. In a
+    # function, its arguments and local variables would pass for the shell's own.
+    on_exit = (
+        "{ __gptme_rc=$?; builtin trap - EXIT; "
+        f'if [ "${{#FUNCNAME[@]}}" -eq 0 ]; then {save}; fi; '
+        "builtin exit $__gptme_rc; } 2>/dev/null"
+    )
     return (
         # Bash keeps its whole ``-c`` text in this variable. The shell has no such one.
         "{ builtin unset -v BASH_EXECUTION_STRING; "
         f"{load_state(path)}; __gptme_trace=${{-//[!vx]/}}; builtin set +vx; "
-        f"__gptme_before={_NAMES}; }} 2>/dev/null; "
+        f"builtin : >| {shlex.quote(path)} || builtin :; "
+        f"__gptme_before={_NAMES}; builtin trap {shlex.quote(on_exit)} EXIT; }} "
+        "2>/dev/null; "
         f"builtin eval -- {shlex.quote(traced)}; "
-        f"{{ __gptme_rc=$?; __gptme_gone=$({_REMOVALS}); "
-        "builtin unset -v __gptme_before __gptme_k __gptme_n; "
-        f"{save_state(path, removals=True)}; "
-        "builtin exit $__gptme_rc; } 2>/dev/null"
+        # The command may have set a trap of its own, which then runs after this.
+        f"{{ __gptme_rc=$?; "
+        'case "$(builtin trap -p EXIT)" in *__gptme_rc*) builtin trap - EXIT;; esac; '
+        f"{save}; }} 2>/dev/null"
     )
