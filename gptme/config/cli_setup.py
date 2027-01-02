@@ -483,7 +483,7 @@ def setup_config_from_cli(
     ):
         # ``--tools=-x`` changes the configured tools, not the built-in defaults:
         # those would bring back tools that the setting leaves out.
-        if tools_env := config.get_env("TOOL_ALLOWLIST"):
+        if tools_env := resolution_config.get_env("TOOL_ALLOWLIST"):
             _parse_tool_setting(tools_env)  # names the setting if it is invalid
             try:
                 allowlist_spec = apply_spec_to_configured_tools(
@@ -708,17 +708,9 @@ def setup_config_from_cli(
             config.chat.tools = [*(config.chat.tools or []), *not_here]
             config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
-    if tool_allowlist is not None:
-        # An explicit override replaces the old intent, including clearing it.
-        config.chat.exclude_complete = (
-            excludes_complete(tool_allowlist) and persist_relative_spec is None
-        )
-    elif left_profile_tools:
-        # Leaving or entering a profile replaces the saved list, so the old
-        # exclusion does not apply to that new boundary.
-        config.chat.exclude_complete = False
-    # Capture this run's intent before restoring the saved one for later saves.
-    run_excludes_complete = config.chat.exclude_complete
+    # ``--tools=-complete`` on an exact configured list is not recorded: the list
+    # cannot spell it, so it holds for this run only.
+    run_excludes_complete = excludes_complete(tool_allowlist)
     config.chat.profile_tool_spec = saved_profile_tool_spec
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
@@ -750,14 +742,6 @@ def setup_config_from_cli(
     if existing_chat_config is not None and tools_for_this_run:
         # The environment limits this run only. Keep the saved boundary unless
         # the explicit profile change above retired it, relative spec included.
-        # A profile change is a new tool boundary, so the old complete-exclusion
-        # does not come with it.
-        if left_profile_tools:
-            config.chat.exclude_complete = False
-            saved_exclude_complete = False
-        else:
-            config.chat.exclude_complete = existing_chat_config.exclude_complete
-            saved_exclude_complete = existing_chat_config.exclude_complete
         saved_implicit_watch = (
             False if left_profile_tools else existing_chat_config.implicit_watch
         )
@@ -765,7 +749,6 @@ def setup_config_from_cli(
             persist_chat,
             tools=saved_tools,
             implicit_watch=saved_implicit_watch,
-            exclude_complete=saved_exclude_complete,
             _relative_tool_spec=None,
         )
         # The live config is what later saves write from (``/tools load``

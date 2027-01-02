@@ -254,9 +254,6 @@ class ChatConfig:
     # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
     # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
-    # An exact list cannot encode an explicit -complete selector. Keep that
-    # intent across non-interactive resume without broadening the saved list.
-    exclude_complete: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -348,10 +345,6 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
-    # True after from_logdir read a file, even when that file's tool list is
-    # empty. A fresh object is false, so the first tools assigned to it are
-    # initial configuration, not a replacement of a saved boundary.
-    _loaded_tool_boundary: bool = field(default=False, repr=False, compare=False)
     # The [chat] values this object's last save() wrote.
     _written: dict = field(default_factory=dict, repr=False, compare=False)
 
@@ -540,10 +533,6 @@ class ChatConfig:
             chat_data["implicit_watch"], bool
         ):
             raise ValueError("chat.implicit_watch must be a boolean")
-        if "exclude_complete" in chat_data and not isinstance(
-            chat_data["exclude_complete"], bool
-        ):
-            raise ValueError("chat.exclude_complete must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(
@@ -600,7 +589,6 @@ class ChatConfig:
             "_saved_tools_baseline",
             "_tools_for_this_run",
             "_saved_tools",
-            "_loaded_tool_boundary",
             "_written",
             "_load_failure",
             "agent",
@@ -796,7 +784,6 @@ class ChatConfig:
                     config._degraded = True
             config._preserved = preserved
             config._saved_tools = tuple(config.tools or ())
-            config._loaded_tool_boundary = True
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
@@ -925,34 +912,6 @@ class ChatConfig:
         ):
             self.run_kind = declared_run_kind()
 
-    def _replaced_tool_boundary(self) -> bool:
-        """Whether ``tools`` is a caller's list, not the one ``exclude_complete`` names.
-
-        CLI setup records the boundary before it adds run-mode tools. A load
-        records the list it read. An env-limited run keeps the saved list while
-        its live tools differ, and that is not a replacement.
-        """
-        current = tuple(self.tools or ())
-        if self._relative_tool_spec is not None and current == self._relative_tools:
-            return False
-        if (
-            self._saved_tools_to_persist is not None
-            and current == self._saved_tools_baseline
-        ):
-            return False
-        # Still the selection this flag was loaded with, including an empty
-        # list and the copy setup writes back on an env-limited resume.
-        if self._loaded_tool_boundary and current == self._saved_tools:
-            return False
-        if self._tools_before_mode_adjustment is not None:
-            return (
-                current != self._tools_before_mode_adjustment
-                and current != self._relative_tools
-            )
-        # A loaded empty list is a boundary. A fresh object has neither, so an
-        # initial exclude_complete is kept.
-        return self._loaded_tool_boundary and current != self._saved_tools
-
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -984,11 +943,6 @@ class ChatConfig:
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
         self._declare_run_kind()
-        # The flag names one saved boundary. A caller that substituted a new
-        # tool list (save of an assigned list, or /tools load) must not keep
-        # suppressing complete on the next non-interactive resume.
-        if self.exclude_complete and self._replaced_tool_boundary():
-            self.exclude_complete = False
 
         config_dict = self.to_dict()
         if (
@@ -1152,14 +1106,6 @@ class ChatConfig:
             for (section, k), stand_in in self._preserved.items()
             if k in keep_raw.get(section, set())
         }
-        # A constructed object has no loaded boundary until this write. Record
-        # it so a later assignment of tools is a replacement, not the first list.
-        if (
-            not self._loaded_tool_boundary
-            and self._tools_before_mode_adjustment is None
-        ):
-            self._saved_tools = tuple(self.tools or ())
-            self._loaded_tool_boundary = True
         return self
 
     def to_dict(self) -> dict:
@@ -1187,8 +1133,6 @@ class ChatConfig:
         # conversations after a rollback. Missing already means False.
         if not self.implicit_watch:
             config_dict.pop("implicit_watch", None)
-        if not self.exclude_complete:
-            config_dict.pop("exclude_complete", None)
 
         # Save chat-specific settings into [chat] table
         for k in list(config_dict):
@@ -1296,20 +1240,12 @@ class ChatConfig:
 
         # A replacement tool list is a new explicit boundary unless its caller
         # also supplied provenance for an interactive default or a profile.
-        # A saved complete-exclusion belonged to the previous list. A full-config
-        # echo still carries that flag, so a different list clears it instead of
-        # copying the echo.
         if cli_config is not None and cli_config.tools is not None:
             config = replace(
                 config,
                 implicit_watch=cli_config.implicit_watch,
                 profile_tool_spec=cli_config.profile_tool_spec,
             )
-            if (
-                config._loaded_tool_boundary
-                and tuple(cli_config.tools) != config._saved_tools
-            ):
-                config = replace(config, exclude_complete=False)
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

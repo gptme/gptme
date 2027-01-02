@@ -463,10 +463,6 @@ def cmd_tools(ctx: CommandContext):
                 live_chat._tools_before_mode_adjustment = None
                 live_chat._saved_tools_to_persist = None
                 live_chat.implicit_watch = chat_config.implicit_watch
-                # save() drops a complete-exclusion that belonged to the list
-                # this load replaced. The hints above are cleared, so the next
-                # save of this object would otherwise write the old flag back.
-                live_chat.exclude_complete = chat_config.exclude_complete
         model = get_default_model()
         if model is None:
             raise ValueError("No model configured")

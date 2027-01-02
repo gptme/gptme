@@ -200,14 +200,11 @@ replaces the setting. The resulting list is stored as an exact list, unless
 composed and stored as one relative expression: ``TOOL_ALLOWLIST=-shell`` with
 ``--tools=+save`` saves ``-shell,+save``. On resume this excludes ``shell`` from
 the current defaults and adds ``save``, even without the setting or flag.
-An explicit ``--tools=-complete`` is also remembered when the result is an exact
-list, so a non-interactive resume does not add ``complete`` back. A run-only
-``GPTME_TOOL_ALLOWLIST`` override does not change this saved intent. Agent
+``--tools=-complete`` on an exact list keeps ``complete`` out of that run only;
+a later non-interactive resume adds it back. Agent
 profiles supply their own starting list; their relative selectors, and relative
 ``GPTME_TOOL_ALLOWLIST`` values, do not compose with ``TOOL_ALLOWLIST``.
-An explicit replacement selection clears the old completion exclusion; a
-run-only override may enable ``complete`` temporarily without changing the saved
-selection. Exclusions that cannot be established without loading a configured
+Exclusions that cannot be established without loading a configured
 pattern, hint, or custom tool file are refused: use exact tool names instead.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
