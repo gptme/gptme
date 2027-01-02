@@ -451,6 +451,86 @@ def test_excluded_complete_stays_out_of_a_configured_list(tmp_path, monkeypatch,
     assert "complete" in (replaced.chat.tools or [])
 
 
+@pytest.mark.parametrize(
+    "how",
+    ["save", "load_or_create", "load_or_create_echoes_the_flag"],
+)
+def test_replacing_the_tool_list_drops_a_saved_complete_exclusion(
+    tmp_path, monkeypatch, how
+):
+    """An exact list cannot spell ``-complete``, so the flag remembers it.
+
+    That flag belongs to the list it was saved with. Replacing the list through
+    ``save()`` or ``load_or_create()`` — including a settings echo that still
+    sends the old flag — must drop it, or the next non-interactive resume
+    leaves ``complete`` out.
+    """
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    first = _setup(tmp_path, "-complete", False)
+    assert first.chat
+    assert "complete" not in (first.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    # An unrelated save keeps the exclusion with the list it belongs to.
+    first.chat.name = "kept"
+    first.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    if how == "save":
+        first.chat.tools = ["read"]
+        first.chat.save()
+    else:
+        request = ChatConfig(
+            tools=["read"],
+            exclude_complete=how == "load_or_create_echoes_the_flag",
+        )
+        ChatConfig.load_or_create(tmp_path / "logs", request).save()
+
+    saved = ChatConfig.from_logdir(tmp_path / "logs")
+    assert saved.tools == ["read"]
+    assert not saved.exclude_complete
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "complete" in (resumed.chat.tools or [])
+
+
+def test_tools_load_then_a_later_save_drops_a_saved_complete_exclusion(
+    tmp_path, monkeypatch
+):
+    """``/tools load`` replaces the list, and the session's next save must not
+    write the old exclusion back."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    first = _setup(tmp_path, "-complete", False)
+    assert first.chat and first.chat.exclude_complete
+    init_tools(first.chat.tools)
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    monkeypatch.setattr(
+        "gptme.commands.llm._replacement_prompt", lambda *a, **k: iter(())
+    )
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model", lambda: MagicMock(full="test")
+    )
+    manager = MagicMock(logdir=tmp_path / "logs")
+    list(
+        cmd_tools(
+            CommandContext(
+                manager=manager, args=["load", "patch"], full_args="load patch"
+            )
+        )
+    )
+    assert not ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    live = get_config().chat
+    assert live is not None
+    live.name = "named"
+    live.save()
+    assert not ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "complete" in (resumed.chat.tools or [])
+
+
 @pytest.mark.parametrize("configured", [None, "+save", "read,save"])
 @pytest.mark.parametrize(
     ("flag", "message"),

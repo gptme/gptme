@@ -908,6 +908,33 @@ class ChatConfig:
         ):
             self.run_kind = declared_run_kind()
 
+    def _replaced_tool_boundary(self) -> bool:
+        """Whether ``tools`` is a caller's list, not the one ``exclude_complete`` names.
+
+        CLI setup records the boundary before it adds run-mode tools. A load
+        records the list it read. An env-limited run keeps the saved list while
+        its live tools differ, and that is not a replacement.
+        """
+        current = tuple(self.tools or ())
+        if self._relative_tool_spec is not None and current == self._relative_tools:
+            return False
+        if (
+            self._saved_tools_to_persist is not None
+            and current == self._saved_tools_baseline
+        ):
+            return False
+        # Still the selection this flag was loaded with, including the copy
+        # setup writes back on an env-limited resume.
+        if self._saved_tools and current == self._saved_tools:
+            return False
+        if self._tools_before_mode_adjustment is not None:
+            return (
+                current != self._tools_before_mode_adjustment
+                and current != self._relative_tools
+            )
+        # Loaded, then assigned a different list, with no CLI boundary recorded.
+        return bool(self._saved_tools)
+
     def save(self) -> Self:
         """Save the chat config to the log directory.
 
@@ -939,6 +966,11 @@ class ChatConfig:
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"
         self._declare_run_kind()
+        # The flag names one saved boundary. A caller that substituted a new
+        # tool list (save of an assigned list, or /tools load) must not keep
+        # suppressing complete on the next non-interactive resume.
+        if self.exclude_complete and self._replaced_tool_boundary():
+            self.exclude_complete = False
 
         config_dict = self.to_dict()
         if (
@@ -1236,9 +1268,14 @@ class ChatConfig:
                 config = replace(config, **{field_name: cli_value})
 
         # A replacement tool list is a new explicit boundary unless its caller
-        # also supplied provenance for an interactive default.
+        # also supplied provenance for an interactive default. A saved
+        # complete-exclusion belonged to the previous list. A full-config echo
+        # still carries that flag, so a different list clears it instead of
+        # copying the echo.
         if cli_config is not None and cli_config.tools is not None:
             config = replace(config, implicit_watch=cli_config.implicit_watch)
+            if tuple(cli_config.tools) != config._saved_tools:
+                config = replace(config, exclude_complete=False)
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:
