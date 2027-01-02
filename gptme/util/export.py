@@ -282,6 +282,33 @@ def _role_label(role: str) -> str:
     return labels.get(role, role.capitalize())
 
 
+# How Markdown ends a block that starts with one of these; for a tag it is </tag>.
+_HTML_BLOCK_ENDS = {"!--": "-->", "?": "?>", "![cdata[": "]]>", "!": ">"}
+
+
+def _close_open_block(content: str) -> str:
+    """Close a code or HTML block that *content* leaves open.
+
+    An interrupted reply does that, or a message that starts a line with `<!--`.
+    The messages after it would otherwise be part of that block.
+    """
+    from markdown_it import MarkdownIt  # fmt: skip
+
+    # A heading after the content ends up as the last thing, unless a block takes it.
+    parser = MarkdownIt().disable("inline")  # only the blocks matter
+    last = parser.parse(f"{content}\n\n# next")[-1]
+    if last.type == "fence":
+        return f"{content}\n{last.markup}"
+    if last.type == "html_block" and (
+        start := re.match(
+            r"\s*<(!--|\?|!\[CDATA\[|!|[a-z]+)", last.content, re.IGNORECASE
+        )
+    ):
+        opener = start[1].lower()
+        return f"{content}\n{_HTML_BLOCK_ENDS.get(opener, f'</{opener}>')}"
+    return content
+
+
 def export_chat_to_markdown(name: str, chat_data: Log, output_path: Path) -> None:
     """Export a chat log to a markdown file."""
     lines: list[str] = []
@@ -299,7 +326,7 @@ def export_chat_to_markdown(name: str, chat_data: Log, output_path: Path) -> Non
             header += f"  ({ts})"
         lines.append(header)
         lines.append("")
-        lines.append(msg.content)
+        lines.append(_close_open_block(msg.content))
         lines.append("")
 
     # A truncated emoji can leave an unpaired surrogate in a saved message.

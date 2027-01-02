@@ -1,6 +1,7 @@
 """The TUI compacts, runs end-of-turn hooks and shows command output as `gptme` does."""
 
 import asyncio
+import importlib
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -38,7 +39,11 @@ from gptme.tui.app import (
 @pytest.fixture
 def make_app(tmp_path, monkeypatch):
     # the auto-naming thread would outlive a test that ends right after a turn
-    monkeypatch.setattr("gptme.chat.try_auto_name", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        importlib.import_module("gptme.chat"),
+        "try_auto_name",
+        lambda *args, **kwargs: None,
+    )
     init(
         "mock/echo", interactive=True, tool_allowlist=["shell"], tool_format="markdown"
     )

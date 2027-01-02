@@ -6,11 +6,14 @@ import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
 import type { ConversationSummary } from '@/types/conversation';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { conversations$ } from '@/stores/conversations';
+import * as textSearch from '@/hooks/useTextSearch';
 
 // Mock the ApiContext
 const mockDeleteConversation = jest.fn().mockResolvedValue(undefined);
+const mockSearchMessages = jest.fn();
+const mockApiIsConnected$ = observable(false);
 let mockBaseUrl = 'http://localhost:5700';
 const mockGetChatConfig = jest.fn().mockResolvedValue({
   chat: {
@@ -31,6 +34,8 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
       deleteConversation: mockDeleteConversation,
+      searchMessages: mockSearchMessages,
+      isConnected$: mockApiIsConnected$,
       getChatConfig: mockGetChatConfig,
       updateChatConfig: mockUpdateChatConfig,
     },
@@ -105,6 +110,7 @@ describe('ConversationList', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockBaseUrl = 'http://localhost:5700';
+    mockApiIsConnected$.set(false);
     conversations$.set(new Map());
   });
 
@@ -266,6 +272,67 @@ describe('ConversationList', () => {
     expect(screen.queryByTestId('conversation-title')).not.toBeInTheDocument();
   });
 
+  it.each([true, false])(
+    'waits for message search before reporting no matches (found: %s)',
+    async (found) => {
+      jest.useFakeTimers();
+      mockApiIsConnected$.set(true);
+      let finishSearch!: (page: { hits: textSearch.TextSearch['hits']; next_cursor: null }) => void;
+      mockSearchMessages.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSearch = resolve;
+        })
+      );
+      try {
+        renderWithProviders(<ConversationList {...defaultProps} />);
+        fireEvent.change(screen.getByLabelText('Search conversations'), {
+          target: { value: 'boiler' },
+        });
+
+        // The real search hook is still debouncing, with no title or text hits yet.
+        expect(screen.getByText('Searching the messages…')).toBeInTheDocument();
+        expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+        expect(mockSearchMessages).not.toHaveBeenCalled();
+
+        await act(async () => jest.advanceTimersByTime(300));
+        expect(mockSearchMessages).toHaveBeenCalledWith('boiler', undefined);
+        expect(screen.getByText('Searching the messages…')).toBeInTheDocument();
+        expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+
+        await act(async () => {
+          finishSearch({
+            hits: found
+              ? [
+                  {
+                    id: 'letter',
+                    name: 'Letter to the landlord',
+                    modified: 1,
+                    message_index: 1,
+                    role: 'user',
+                    before: 'The ',
+                    match: 'boiler',
+                    after: ' is broken',
+                  },
+                ]
+              : [],
+            next_cursor: null,
+          });
+        });
+        expect(screen.queryByText('Searching the messages…')).not.toBeInTheDocument();
+        if (found) {
+          expect(
+            screen.getByRole('button', { name: /You: The boiler is broken/ })
+          ).toBeInTheDocument();
+          expect(screen.queryByText('No conversations match your search.')).not.toBeInTheDocument();
+        } else {
+          expect(screen.getByText('No conversations match your search.')).toBeInTheDocument();
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it('clears the conversation filter', () => {
     const convs = [
       createConversation({ id: 'conv-1', name: 'Alpha Project' }),
@@ -366,6 +433,92 @@ describe('ConversationList', () => {
     expect(screen.queryByText(END_MESSAGE)).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Starred: show all conversations'));
     expect(screen.getByText(END_MESSAGE)).toBeInTheDocument();
+  });
+
+  it('does not search the messages while only starred ones are shown', () => {
+    const search = jest.spyOn(textSearch, 'useTextSearch');
+    renderWithProviders(<ConversationList {...defaultProps} />, { initialSearch: 'boiler' });
+    expect(search).toHaveBeenLastCalledWith('boiler');
+    fireEvent.click(screen.getByLabelText('All: show starred only'));
+    expect(search).toHaveBeenLastCalledWith('');
+    search.mockRestore();
+  });
+
+  it('lists a conversation once when its title and a message both match', () => {
+    const conv = createConversation({ id: 'boiler', name: 'Boiler manual' });
+    const search = jest.spyOn(textSearch, 'useTextSearch').mockReturnValue({
+      query: 'boiler',
+      hits: [
+        {
+          id: 'boiler',
+          name: 'Boiler manual',
+          modified: conv.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+      isSearching: false,
+      hasOlder: false,
+      searchOlder: jest.fn(),
+    });
+    try {
+      renderWithProviders(<ConversationList {...defaultProps} conversations={[conv]} />, {
+        initialSearch: 'boiler',
+      });
+      expect(screen.queryAllByTestId('conversation-title')).toHaveLength(0);
+      expect(screen.getAllByText(/Boiler manual/)).toHaveLength(1);
+      expect(screen.getByText('boiler').tagName).toBe('MARK');
+    } finally {
+      search.mockRestore();
+    }
+  });
+
+  it('keeps the other URL params when a text hit is opened', () => {
+    const conv = createConversation({ id: 'letter', name: 'Letter to the landlord' });
+    const search = jest.spyOn(textSearch, 'useTextSearch').mockReturnValue({
+      query: 'boiler',
+      hits: [
+        {
+          id: 'letter',
+          name: 'Letter to the landlord',
+          modified: conv.modified,
+          message_index: 1,
+          role: 'user',
+          before: 'The ',
+          match: 'boiler',
+          after: ' is broken',
+        },
+      ],
+      isSearching: false,
+      hasOlder: false,
+      searchOlder: jest.fn(),
+    });
+    const ShowLocation = () => {
+      const location = useLocation();
+      return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+    };
+    // `chatRoute` forwards from the browser URL, which is what a hit opened from
+    // this list has to keep.
+    window.history.replaceState(null, '', '/?demo=1&search=boiler');
+    try {
+      render(
+        <MemoryRouter initialEntries={['/?demo=1&search=boiler']}>
+          <TooltipProvider>
+            <ConversationList {...defaultProps} conversations={[conv]} />
+            <ShowLocation />
+          </TooltipProvider>
+        </MemoryRouter>
+      );
+      fireEvent.click(screen.getByRole('button', { name: /You: The boiler is broken/ }));
+      // A title row in the same list keeps `demo=1`; a text hit must too.
+      expect(screen.getByTestId('location')).toHaveTextContent('/chat/letter?demo=1&search=boiler');
+    } finally {
+      window.history.replaceState(null, '', '/');
+      search.mockRestore();
+    }
   });
 
   it('hides end-of-list message while more pages exist', () => {

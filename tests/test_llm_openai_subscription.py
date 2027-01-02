@@ -19,7 +19,10 @@ from gptme.hooks.server_confirm import current_conversation_id
 from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
 from gptme.llm.models import get_model
-from gptme.llm.openai_responses import _messages_to_responses_input
+from gptme.llm.openai_responses import (
+    TEXT_TOOL_FORMAT_NOTE,
+    _messages_to_responses_input,
+)
 from gptme.llm.recovery import is_transient_provider_error
 from gptme.message import Message
 from gptme.telemetry import clear_conversation_context, set_conversation_context
@@ -1386,7 +1389,7 @@ def test_stream_clamps_joined_system_instructions_to_codex_char_cap():
             return_value=response,
         ) as mock_post,
         patch(
-            "gptme.llm.llm_openai_subscription._text_tool_format_note", return_value=""
+            "gptme.llm.llm_openai_subscription.text_tool_format_note", return_value=""
         ),
     ):
         list(llm_openai_subscription.stream(messages, "gpt-5.6-sol"))
@@ -1459,9 +1462,7 @@ def test_text_tool_format_tells_the_model_its_tools_are_in_the_prompt(
 
     instructions = mock_post.call_args.kwargs["json"]["instructions"]
     assert instructions.startswith("You are gptme.")
-    assert (
-        llm_openai_subscription.TEXT_TOOL_FORMAT_NOTE in instructions
-    ) is expect_note
+    assert (TEXT_TOOL_FORMAT_NOTE in instructions) is expect_note
 
 
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
