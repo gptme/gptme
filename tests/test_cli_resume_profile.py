@@ -1020,6 +1020,20 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     assert _saved(logdir)["tools"] == kept
     assert "## save" not in _provider_context(tmp_path)
 
+    # Further changes between profiles without tools must not attribute the
+    # retained list to those profiles or repeat the warning.
+    (profiles / "observer.toml").write_text('name = "observer"\ndescription = "test"\n')
+    for next_profile in ("observer", "default"):
+        changed = _run_cli(
+            tmp_path, "--agent-profile", next_profile, "again", tools=None
+        )
+        assert changed.returncode == 0, changed.stderr
+        assert "Keeping this conversation's tools" not in changed.stderr
+        assert _saved(logdir)["agent_profile"] == next_profile
+        assert _saved(logdir)["tools"] == kept
+        assert "profile_tool_spec" not in _saved(logdir)
+        assert "## save" not in _provider_context(tmp_path)
+
     chosen = _run_cli(tmp_path, "now save", tools="read,save")
     assert chosen.returncode == 0, chosen.stderr
     assert _saved(logdir)["tools"] == ["read", "save"]

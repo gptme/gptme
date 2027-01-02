@@ -437,6 +437,9 @@ def setup_config_from_cli(
                     ", ".join(saved_tools) or "none",
                     old_name,
                 )
+                # The retained restriction now belongs to the conversation,
+                # not the new profile (which brought no tools).
+                saved_profile_tool_spec = None
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
