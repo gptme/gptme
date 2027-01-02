@@ -160,18 +160,13 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
-def _saved_form_strict(
-    profile_tools: list[str], adjustment: str | None = None
-) -> list[str] | None:
-    """A profile's ``tools``, with a ``+x``/``-x`` from --tools applied, as saved.
+def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
+    """A profile's ``tools``, as saved.
 
     Patterns become names and file paths absolute. None if they name the
     defaults. Raises ValueError for tools that do not resolve.
     """
-    if adjustment:
-        spec: str | None = apply_spec_to_profile_tools(adjustment, profile_tools)
-    else:
-        spec = parse_tool_specs(profile_tools or ["none"])
+    spec = parse_tool_specs(profile_tools or ["none"])
     if spec is None:
         return None
     if spec.startswith(("+", "-")):
@@ -208,7 +203,7 @@ def _tools_after_leaving(
             )
         else:
             expected = _apply_to_own_tools(profile_tool_spec, profile_selection)
-        if saved != expected:
+        if not _same_tools(saved, expected):
             return False, saved
     except ValueError:
         return False, saved
@@ -220,6 +215,22 @@ def _tools_after_leaving(
         return True, _apply_to_own_tools(profile_tool_spec, before)
     except ValueError:
         return False, saved
+
+
+def _same_tools(a: list[str] | None, b: list[str] | None) -> bool:
+    """Whether two saved selections name the same tools, in any order.
+
+    Taking a tool out and adding it again moves it to the end of the list.
+    """
+    if a is None or b is None:
+        return a is b
+    spec_a, spec_b = relative_tool_selector(a), relative_tool_selector(b)
+    if spec_a is None or spec_b is None:
+        return spec_a is spec_b and set(a) == set(b)
+    return all(
+        set(names(spec_a)) == set(names(spec_b))
+        for names in (relative_spec_additions, relative_spec_exclusions)
+    )
 
 
 def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
@@ -244,7 +255,7 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
         return list(
             dict.fromkeys([*base, *(t for t in normalized_added if t not in base)])
         )
-    return _saved_form_strict(tools, spec)
+    return [canonicalize_relative_spec(apply_spec_to_saved_tools(spec, tools))]
 
 
 def _merge_profile_adjustments(previous: str, change: str) -> str:
@@ -515,11 +526,13 @@ def setup_config_from_cli(
                     if existing_chat_config.implicit_watch:
                         current = [t for t in current if t != "watch"]
                     tool_allowlist = apply_spec_to_profile_tools(
-                        tool_allowlist, current
+                        tool_allowlist,
+                        current,
+                        saved=existing_chat_config.tools is not None,
                     )
                     if existing_chat_config.tools is not None:
                         kept_names = {
-                            part for part in tool_allowlist.split(",") if part
+                            part for part in (tool_allowlist or "").split(",") if part
                         }
                         preserved_saved_tools = [
                             name

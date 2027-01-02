@@ -1059,6 +1059,82 @@ def test_cli_excluded_tool_stays_out_after_a_profile(tmp_path):
     assert "## shell" not in context
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("chosen", "change", "restored"),
+    [
+        (["-chats,-save"], "+shell", ["-chats,save,+shell"]),
+        (["-chats,-save"], "+save", ["-chats,+save"]),
+        (["-chats", "+todo"], "-read", ["-chats,read,+todo"]),
+    ],
+)
+def test_cli_several_exclusions_survive_a_changed_profile(
+    tmp_path: Path, chosen: list[str], change: str, restored: list[str]
+) -> None:
+    """A saved ``-chats,save`` excludes both; it is not what a user may type."""
+    for i, tools in enumerate(chosen):
+        model = [] if i else ["-m", "mock/echo"]
+        run = _run_cli(tmp_path, *model, "hi", tools=tools)
+        assert run.returncode == 0, run.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=change)
+    assert entered.returncode == 0, entered.stderr
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "Keeping this conversation's tools" not in left.stderr
+    assert _saved(logdir)["tools"] == restored
+    assert "## chats" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+def test_cli_change_to_a_profile_with_several_exclusions(tmp_path: Path) -> None:
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\ntools = ["-chats", "-save"]\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    entered = _run_cli(tmp_path, "--agent-profile", "custom", "again", tools=None)
+    assert entered.returncode == 0, entered.stderr
+    assert _saved(logdir)["tools"] == ["-chats,save"]
+
+    for change, tools in (("+todo", "-chats,save,+todo"), ("-read", None)):
+        run = _run_cli(tmp_path, "again", tools=change)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == [tools or "-chats,save,read,+todo"]
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "Keeping this conversation's tools" not in left.stderr
+    assert _saved(logdir)["tools"] == ["todo"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["+todo", "-chats", "+"])
+def test_cli_change_to_a_profile_of_the_defaults_keeps_them(
+    tmp_path: Path, change: str
+) -> None:
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\ntools = ["+"]\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read")
+    assert first.returncode == 0, first.stderr
+    for profile in (["--agent-profile", "custom"], []):
+        run = _run_cli(tmp_path, *profile, "again", tools=change)
+        assert run.returncode == 0, run.stderr
+        assert "## save" in _provider_context(tmp_path)
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    kept = ["read", "todo"] if change == "+todo" else ["read"]
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == kept
+
+
 def test_cli_switch_between_two_profiles_that_name_tools(tmp_path):
     logdir = tmp_path / "logs" / "resume-fmt"
     for name in ("explorer", "isolated"):
@@ -1489,6 +1565,7 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
         (("-chats", "+todo", "+watch"), "chats", ["read", "save", "todo", "watch"]),
         (("+todo", "-todo", "+watch"), "todo", ["read", "save", "watch"]),
         (("-chats", "+chats"), "todo", ["read", "save", "chats"]),
+        (("+todo", "-chats", "+chats"), "save", ["read", "save", "todo", "chats"]),
     ],
 )
 def test_cli_profile_relative_edits_accumulate_on_resume(
