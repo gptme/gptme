@@ -14284,6 +14284,18 @@ requires an existing configured agent memory directory. ``user`` writes under
 ``<gptme config directory>/memory/``. When ``GPTME_MEMORY_DIRS`` is set, it
 replaces all other roots: only ``explicit`` is available. An unavailable or
 invalid scope fails without falling back or creating another root.
+``GPTME_AGENT_WORKSPACE`` names the folder whose ``memory/`` follows you into every
+other workspace. Set it in the environment or in your own ``config.toml``:
+
+.. code-block:: toml
+
+   [env]
+   GPTME_AGENT_WORKSPACE = "~/my-agent"
+
+From the config it is skipped in a workspace that is itself an agent's (one whose
+``gptme.toml`` has an ``[agent]`` section), and it is ignored in a project's
+``gptme.toml``. An empty environment variable turns it off for one run.
+
 Relative paths in ``GPTME_MEMORY_DIRS`` and ``GPTME_AGENT_WORKSPACE`` are resolved
 against the selected workspace (the conversation workspace on the server),
 before directory availability checks and duplicate-root removal. Absolute paths
@@ -24125,7 +24137,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 428,013 source lines · 687,793 test lines · generated 2027-01-02T12:41:48+00:00
+Profile: **monorepo** · 428,047 source lines · 687,883 test lines · generated 2027-01-02T12:46:37+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24178,7 +24190,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 166,882 | 12,096 | 7% | 2027-01-02 |
+| Core | 166,916 | 12,096 | 7% | 2027-01-02 |
 | Tools | 75,264 | 0 | 0% | 2027-01-02 |
 | Web UI | 71,028 | 84,130 | 54% | 2027-01-02 |
 | Server | 35,347 | 0 | 0% | 2027-01-02 |
@@ -24189,7 +24201,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 742 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 590,714 | 100% | 2027-01-02 |
+| Tests | 0 | 590,804 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24202,7 +24214,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | f657122be6 | 428,013 | 687,793 | `gptme/tui/app.py` (7,456) |
+| 2026-W53 | cc1a8f306c | 428,047 | 687,883 | `gptme/tui/app.py` (7,456) |
 
 
    :parser: myst_parser.parsers.docutils_

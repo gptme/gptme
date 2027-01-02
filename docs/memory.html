@@ -878,7 +878,16 @@ requires an existing configured agent memory directory. <code class="docutils li
 <code class="docutils literal notranslate"><span class="pre">&lt;gptme</span> <span class="pre">config</span> <span class="pre">directory&gt;/memory/</span></code>. When <code class="docutils literal notranslate"><span class="pre">GPTME_MEMORY_DIRS</span></code> is set, it
 replaces all other roots: only <code class="docutils literal notranslate"><span class="pre">explicit</span></code> is available. An unavailable or
 invalid scope fails without falling back or creating another root.
-Relative paths in <code class="docutils literal notranslate"><span class="pre">GPTME_MEMORY_DIRS</span></code> and <code class="docutils literal notranslate"><span class="pre">GPTME_AGENT_WORKSPACE</span></code> are resolved
+<code class="docutils literal notranslate"><span class="pre">GPTME_AGENT_WORKSPACE</span></code> names the folder whose <code class="docutils literal notranslate"><span class="pre">memory/</span></code> follows you into every
+other workspace. Set it in the environment or in your own <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[env]</span>
+<span class="n">GPTME_AGENT_WORKSPACE</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"~/my-agent"</span>
+</pre></div>
+</div>
+<p>From the config it is skipped in a workspace that is itself an agent’s (one whose
+<code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> has an <code class="docutils literal notranslate"><span class="pre">[agent]</span></code> section), and it is ignored in a project’s
+<code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>. An empty environment variable turns it off for one run.</p>
+<p>Relative paths in <code class="docutils literal notranslate"><span class="pre">GPTME_MEMORY_DIRS</span></code> and <code class="docutils literal notranslate"><span class="pre">GPTME_AGENT_WORKSPACE</span></code> are resolved
 against the selected workspace (the conversation workspace on the server),
 before directory availability checks and duplicate-root removal. Absolute paths
 and <code class="docutils literal notranslate"><span class="pre">~</span></code>-expanded paths keep their configured destinations.</p>
