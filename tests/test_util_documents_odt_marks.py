@@ -390,6 +390,23 @@ _STRUCK = (
             "old terms</text:a></text:p>",
             "~~old terms~~ (https://example.com)",
         ),
+        # The address of a link inside crossed-out text is where it leads, not
+        # something that was deleted.
+        (
+            '<text:p text:style-name="Old">See <text:a xlink:href="https://x.example/t">'
+            "terms</text:a> now</text:p>",
+            "~~See terms~~ (https://x.example/t) ~~now~~",
+        ),
+        (
+            '<text:p><text:span text:style-name="S">See <text:a '
+            'xlink:href="https://x.example/t">terms</text:a> now</text:span></text:p>',
+            "~~See terms~~ (https://x.example/t) ~~now~~",
+        ),
+        (
+            '<text:p text:style-name="Old">See <text:a xlink:href="#Price">terms</text:a>'
+            " now</text:p>",
+            "~~See terms now~~",
+        ),
     ],
 )
 def test_crossed_out_text_is_marked(tmp_path: Path, paragraph: str, shown: str) -> None:

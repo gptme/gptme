@@ -301,8 +301,14 @@ def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
                 break
         return default
 
-    def texts(el: ET.Element, struck: bool) -> Iterator[tuple[ET.Element, str, bool]]:
-        """Each piece of text of a paragraph: where it is kept, and if it is struck."""
+    def texts(
+        el: ET.Element, struck: bool
+    ) -> Iterator[tuple[ET.Element, str, bool | None]]:
+        """Each piece of text of a paragraph: where it is kept, and if it is struck.
+
+        None marks the end of a link that gets its address: the strike stops there,
+        so the address is not part of the crossed-out text.
+        """
         yield el, "text", struck
         for child in el:
             kind = _local(child.tag)
@@ -313,13 +319,20 @@ def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
             # A note or a text box has paragraphs of its own.
             if kind not in ("note", "annotation", "frame", "number", "p", "h"):
                 yield from texts(child, inner)
+            if kind == "a" and _shows_address(child):
+                yield child, "address", None
             yield child, "tail", struck
 
     for p in [e for e in root.iter() if _local(e.tag) in ("p", "h")]:
         group: list[tuple[ET.Element, str]] = []
         own = is_struck("paragraph", _attr(p, "style-name"), False)
-        pieces: list[tuple[ET.Element, str, bool]] = [*texts(p, own)]
+        pieces = [*texts(p, own)]
         for el, place, struck in pieces:
+            if struck is None:
+                if group:
+                    _strike(group)
+                    group = []
+                continue
             text = getattr(el, place) or ""
             if struck and text.strip():
                 group.append((el, place))
@@ -351,18 +364,24 @@ def _words(el: ET.Element) -> Iterator[str]:
         yield child.tail or ""
 
 
+def _shows_address(link: ET.Element) -> bool:
+    """Whether a link has text, and leads to an address rather than to a place."""
+    target = _one_line(_attr(link, "href") or "")
+    # "#Chapter 2" and "../other.odt" lead to a place, not to an address.
+    return bool("".join(_words(link)).strip()) and bool(
+        re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", target)
+    )
+
+
 def odt_mark_links(
     root: ET.Element, behind: Callable[[str, str], str], room: int
 ) -> None:
     """Write the address behind the text of each link that does not show it."""
     for link in root.iter():
-        if _local(link.tag) != "a":
+        if _local(link.tag) != "a" or not _shows_address(link):
             continue
         target = _one_line(_attr(link, "href") or "")
         shown = "".join(_words(link)).strip()
-        # "#Chapter 2" and "../other.odt" lead to a place, not to an address.
-        if not shown or not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", target):
-            continue
         address = behind(shown, target)
         room -= len(address)
         if room < 0:  # the addresses alone already fill the output
