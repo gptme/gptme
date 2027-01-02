@@ -667,7 +667,8 @@ gptme-util<span class="w"> </span>profile<span class="w"> </span>show<span class
 subagents in thread mode: only the allowed tools are loaded, so the model can’t
 call the others. <code class="docutils literal notranslate"><span class="pre">read_only</span></code> is enforced too: it drops the tools that can write
 (<code class="docutils literal notranslate"><span class="pre">save</span></code>, <code class="docutils literal notranslate"><span class="pre">patch</span></code>, <code class="docutils literal notranslate"><span class="pre">append</span></code>, <code class="docutils literal notranslate"><span class="pre">shell</span></code>, <code class="docutils literal notranslate"><span class="pre">ipython</span></code>, <code class="docutils literal notranslate"><span class="pre">computer</span></code> and others), even
-if the profile lists them. <code class="docutils literal notranslate"><span class="pre">no_network</span></code> is soft: it is expressed in the system
+if the profile lists them. It stays in force when you continue the conversation in the web
+UI, the TUI or an editor. <code class="docutils literal notranslate"><span class="pre">no_network</span></code> is soft: it is expressed in the system
 prompt, not enforced at the tool level.</p>
 <p><code class="docutils literal notranslate"><span class="pre">--tools</span></code> changes the profile’s tools for a session. <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+chats</span></code> adds to the
 profile’s list, <code class="docutils literal notranslate"><span class="pre">--tools=-chats</span></code> removes a tool it names, and an exact list replaces it.
