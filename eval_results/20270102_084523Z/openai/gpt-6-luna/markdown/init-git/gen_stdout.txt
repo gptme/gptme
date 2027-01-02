@@ -1,0 +1,15 @@
+
+--- Start of generation ---
+[08:44:42] Using model: openai/gpt-6-luna                                       
+[08:44:43] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2027-01-02-gptme-evals-openai--gpt-6-luna-m
+           arkdown-6bdf680b                                                     
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2027-01-02-gptme-evals-openai--gpt-6-luna-m
+           arkdown-6bdf680b/workspace                                           
+Skipped 5 hidden system messages (/log --hidden to show)
+User: initialize a git repository, write a main.py file, and commit it
+Assistant: Thinking...                                                                                Assistant: 
+I’ll initialize the repository, add a minimal `main.py`, and commit it.                                                                                [08:44:46] Session: $0.00 | 1 turns | 2k context | 0% cached                    
+--- Finished generation ---
+
