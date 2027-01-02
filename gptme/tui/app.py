@@ -4393,7 +4393,7 @@ class GptmeApp(App):
         self._turn_interrupts = 0
         # see _interrupt_step()
         self._generation_thread: int | None = None
-        self._step_lock = threading.Lock()
+        self._step_lock = threading.RLock()
         self._in_step = False
         self._step_processes: set[int] = set()  # started during the step
         self._quitting = False
@@ -7373,9 +7373,12 @@ class GptmeApp(App):
         with self._step_lock:
             self._turn_interrupts += 1
             self._interrupt_event.set()
+            # In the same lock: a raise that came later could hit the
+            # end-of-turn checks, which only a second Ctrl+C may stop.
+            if self.generating:
+                self._interrupt_step()
         if self.generating:
             self._set_state("interrupting…")
-            self._interrupt_step()
 
     def _leave_step(self) -> None:
         """End the window in which Ctrl+C raises into this (worker) thread.

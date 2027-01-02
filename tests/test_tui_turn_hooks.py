@@ -318,6 +318,44 @@ async def test_second_ctrl_c_before_checks_does_not_get_lost(
 
 
 @pytest.mark.asyncio
+async def test_slow_first_ctrl_c_does_not_stop_the_checks(make_app, hook, monkeypatch):
+    """The checks may start while the app still handles the key that ended the turn."""
+    # the marker is there already, so the worker doesn't wait for the app to show it
+    app = make_app([Message("user", "hi"), Message("system", "Interrupted by user")])
+    waiting, checking = Event(), Event()
+    finished = []
+    set_state = app._set_state
+
+    def slow_set_state(state, *args, **kwargs):
+        if state == "interrupting…":
+            assert checking.wait(10), "the checks didn't start"
+        return set_state(state, *args, **kwargs)
+
+    def wait_for_key(manager, **kwargs):
+        waiting.set()
+        assert app._interrupt_event.wait(10)
+        yield from ()
+
+    def check(manager, **kwargs):
+        checking.set()
+        for _ in range(50):
+            time.sleep(0.01)
+        finished.append(1)
+        yield from ()
+
+    monkeypatch.setattr(app, "_set_state", slow_set_state)
+    hook(HookType.STEP_PRE, wait_for_key)
+    hook(HookType.TURN_POST, check)
+    async with app.run_test() as pilot:
+        app._start_generation()
+        await _until(pilot, waiting.is_set)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+    assert finished == [1]
+
+
+@pytest.mark.asyncio
 async def test_second_ctrl_c_stops_the_checks(make_app, hook, monkeypatch):
     started = []
     step_started = Event()
