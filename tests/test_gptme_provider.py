@@ -523,7 +523,12 @@ def test_auth_logout_removes_legacy_fleet_token(tmp_path: Path):
     )
 
     runner = CliRunner()
-    with patch("gptme.llm.llm_gptme._TOKEN_DIR", tmp_path):
+    revoked = MagicMock(status_code=200)
+    revoked.json.return_value = {"revoked": True}
+    with (
+        patch("gptme.llm.llm_gptme._TOKEN_DIR", tmp_path),
+        patch("requests.post", return_value=revoked),
+    ):
         result = runner.invoke(auth_main, ["logout"])
 
     assert result.exit_code == 0, result.output
