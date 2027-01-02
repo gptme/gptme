@@ -1169,14 +1169,16 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain.
 ``--agent-profile default`` ends
-another profile: its instructions go, and so do the tools it brought. A list you
+another profile: its instructions go, and so do the tools it brought. The tools
+you had chosen before that profile come back, or else the defaults. A list you
 typed with ``--tools`` stays, even one identical to the profile's. A change you
-made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
-default tools from then on. Conversations saved by older versions don't record
-where their tools came from and keep them. So do conversations whose tools no
-longer match the profile (it was edited, a tool file it names is gone, or
-``/tools load`` changed the list): gptme warns and keeps them, and you choose
-others with an explicit list such as ``--tools shell,read,save,patch``.
+made to the profile's list (``--tools +todo`` or ``-chats``, also when resuming
+without ``--agent-profile``) applies to those tools from then on. Conversations
+saved by older versions don't record where their tools came from and keep them.
+So do conversations whose tools no longer match the profile (it was edited, a
+tool file it names is gone, or ``/tools load`` changed the list): gptme warns and
+keeps them, and you choose others with an explicit list such as
+``--tools shell,read,save,patch``.
 An older gptme (checked with 0.41.3) resumes these conversations too: it warns
 that it ignores ``profile_tool_spec`` in ``config.toml`` and keeps the saved tools.
 
@@ -6584,7 +6586,7 @@ and ``--tools=-tool`` change that selection, not ``TOOL_ALLOWLIST``: a conversat
 started with ``--tools read,save`` and resumed with ``--tools=-save`` keeps
 ``read``. A conversation without one starts from ``TOOL_ALLOWLIST`` or the
 defaults, as a new one does. If its tools came from an agent profile, the flag
-starts from the defaults.
+changes the profile's list.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the
@@ -24137,7 +24139,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 428,098 source lines · 688,039 test lines · generated 2027-01-02T12:56:22+00:00
+Profile: **monorepo** · 428,367 source lines · 688,735 test lines · generated 2027-01-02T13:01:22+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24190,7 +24192,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 166,967 | 12,096 | 7% | 2027-01-02 |
+| Core | 167,236 | 12,096 | 7% | 2027-01-02 |
 | Tools | 75,264 | 0 | 0% | 2027-01-02 |
 | Web UI | 71,028 | 84,130 | 54% | 2027-01-02 |
 | Server | 35,347 | 0 | 0% | 2027-01-02 |
@@ -24201,7 +24203,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 742 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 590,960 | 100% | 2027-01-02 |
+| Tests | 0 | 591,656 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24214,7 +24216,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | b7fe2b042a | 428,098 | 688,039 | `gptme/tui/app.py` (7,456) |
+| 2026-W53 | b21b55468f | 428,367 | 688,735 | `gptme/tui/app.py` (7,456) |
 
 
    :parser: myst_parser.parsers.docutils_

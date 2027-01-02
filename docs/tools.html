@@ -823,7 +823,7 @@ and <code class="docutils literal notranslate"><span class="pre">--tools=-tool</
 started with <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">read,save</span></code> and resumed with <code class="docutils literal notranslate"><span class="pre">--tools=-save</span></code> keeps
 <code class="docutils literal notranslate"><span class="pre">read</span></code>. A conversation without one starts from <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> or the
 defaults, as a new one does. If its tools came from an agent profile, the flag
-starts from the defaults.</p>
+changes the profile’s list.</p>
 <p>Otherwise, relative selections (<code class="docutils literal notranslate"><span class="pre">+tool</span></code> / <code class="docutils literal notranslate"><span class="pre">-tool</span></code>) are stored as that
 expression and re-resolved against the current default toolset when the
 conversation is resumed — so a tool that later becomes a default is included,
