@@ -1,9 +1,9 @@
 """Publish a complete single-file replacement without truncating its original."""
 
-import difflib
 import errno
 import io
 import os
+import re
 import stat
 import sys
 import uuid
@@ -152,57 +152,43 @@ def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
     return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
 
 
-def restore_line_endings(original: bytes, text: str) -> str:
-    """Give ``text`` (LF only) the line endings of the file it was edited from.
+def splice_line_endings(content: str, start: int, end: int, updated: str) -> str:
+    """Splice an LF-normalized match span into raw text, keeping all other bytes.
 
-    Write the result with ``newline=""``. In a file that mixes CRLF and LF, each
-    line that the edit left alone keeps its own ending, a replaced block keeps the
-    ending it closes with, and an added line takes that of the line before it.
+    Only the replacement's LF characters need endings. Reuse those inside the
+    matched span by position, extending its last internal ending for extra lines.
+    A terminating ending outside the span is never touched (e.g. a CSV record's
+    CRLF after an edited multiline cell). Callers must write with ``newline=""``.
     """
-    crlf = original.count(b"\r\n")
-    if not crlf:
-        return text
-    if crlf == original.count(b"\n"):
-        return text.replace("\n", "\r\n")
+    raw_start, raw_end = start, end
+    for removed, match in enumerate(re.finditer("\r\n", content)):
+        offset = match.start() - removed
+        if offset < start:
+            raw_start += 1
+        if offset < end:
+            raw_end += 1
+        else:
+            break
 
-    # The part after the last "\n" has no ending.
-    old = [line + "\n" for line in original.decode("utf-8").split("\n")[:-1]]
-    endings = ["\r\n" if line.endswith("\r\n") else "\n" for line in old]
-    old = [line.replace("\r\n", "\n") for line in old]
-    *new, tail = text.split("\n")
-    new = [line + "\n" for line in new]
+    def ending_at(offset: int) -> str:
+        return "\r\n" if offset > 0 and content[offset - 1] == "\r" else "\n"
 
-    # Most edits touch one place: compare only what lies between the equal ends.
-    shorter = min(len(old), len(new))
-    start = 0
-    while start < shorter and old[start] == new[start]:
-        start += 1
-    end = 0
-    while end < shorter - start and old[-1 - end] == new[-1 - end]:
-        end += 1
-    result = endings[:start]
-    changed = new[start : len(new) - end]
-    matcher = difflib.SequenceMatcher(
-        None,
-        old[start : len(old) - end],
-        changed,
-        # Exact, but quadratic when the same line is there thousands of times.
-        autojunk=len(changed) > 4000,
-    )
-    for _tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if i1 == i2:  # only added lines
-            result += (result[-1:] or endings[:1]) * (j2 - j1)
-        elif j1 < j2:
-            # The last line closes the block: in a CSV record with line breaks
-            # inside a cell, it has the CRLF and the others have LF.
-            *inner, last = endings[start + i1 : start + i2]
-            inner += [(inner or [last])[-1]] * (j2 - j1 - 1 - len(inner))
-            result += [*inner[: j2 - j1 - 1], last]
-    result += endings[len(endings) - end :]
-    return (
-        "".join(line[:-1] + ending for line, ending in zip(new, result, strict=True))
+    endings = [ending_at(i) for i in range(raw_start, raw_end) if content[i] == "\n"]
+    # A one-line replacement inherits that line's ending. At EOF, inherit the
+    # last terminated line instead. A file with no endings starts with LF.
+    next_lf = content.find("\n", raw_start)
+    fallback = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
+    *lines, tail = updated.split("\n")
+    assigned = endings[: len(lines)]
+    assigned += [endings[-1] if endings else fallback] * (len(lines) - len(assigned))
+    if endings and updated.endswith("\n") and content[raw_start:raw_end].endswith("\n"):
+        # When both spans contain the closing break, keep the old block's close.
+        assigned[-1] = endings[-1]
+    replacement = (
+        "".join(line + ending for line, ending in zip(lines, assigned, strict=True))
         + tail
     )
+    return content[:raw_start] + replacement + content[raw_end:]
 
 
 def write_text_preserving_original(

@@ -15,7 +15,7 @@ from pathlib import Path
 from ..llm import _chat_complete, list_available_providers
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
-from ..util.file_write import restore_line_endings, write_text_preserving_original
+from ..util.file_write import write_text_preserving_original
 from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
@@ -26,6 +26,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
+    file_newline,
     get_path,
     read_text_lf,
 )
@@ -277,13 +278,11 @@ def execute_morph_impl(
         )
 
         # Write the edited content back to file, keeping its line endings
-        original_bytes = path.read_bytes()
+        newline = file_newline(path)
         # Validate UTF-8 before touching the file, then replace it atomically so an
         # encode error or a full disk cannot leave the target truncated.
         text.encode("utf-8")
-        write_text_preserving_original(
-            path, restore_line_endings(original_bytes, text), newline=""
-        )
+        write_text_preserving_original(path, text, newline=newline)
 
         # Provide detailed success message with diff
         if diff_lines:
