@@ -241,6 +241,38 @@ describe('the pass of the app for gptme.ai', () => {
     }
   );
 
+  it('says that the sign-in has ended when the gateway refuses in HTML, as production does', async () => {
+    global.fetch = fetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'Content-Type': 'text/html' }),
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    const client = newClient(sse(3600));
+    await expect(client.checkConnection()).resolves.toBe(false);
+    expect(client.signInEnded$.get()).toBe(true);
+    expect(client.lastConnectionResult$.get()).toMatchObject({ ok: false, message: ENDED });
+  });
+
+  it('does not take a 401 in JSON without a reason for the end, and not an HTML 403', async () => {
+    for (const [status, type] of [
+      [401, 'application/json'],
+      [403, 'text/html'],
+    ] as const) {
+      global.fetch = fetchMock = jest.fn().mockResolvedValue({
+        ok: false,
+        status,
+        headers: new Headers({ 'Content-Type': type }),
+        json: async () => ({}),
+      });
+      const client = newClient(sse(3600));
+      await expect(client.getVoiceStatus()).rejects.toThrow();
+      expect(client.signInEnded$.get()).toBe(false);
+    }
+  });
+
   it('ends the slow retries too, when the sign-in ended during an outage', async () => {
     global.fetch = fetchMock = jest.fn().mockRejectedValue(new TypeError('offline'));
     const client = newClient(sse(3600));
