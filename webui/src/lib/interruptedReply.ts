@@ -21,17 +21,29 @@ export function markLastReplyInterrupted(messages$: Observable<Message[]> | unde
 export function settleReplyOnError(
   conversationId: string,
   saved: Message | undefined,
-  streamingMessage: (options: { allowComplete: boolean }) => Observable<Message> | undefined
+  streamingMessage: (options: {
+    allowComplete: boolean;
+    create?: boolean;
+  }) => Observable<Message> | undefined
 ): void {
   const conversation$ = conversations$.get(conversationId);
   const messages$ = conversation$?.data.log;
   // A reconnect may have loaded the saved copy already.
   if (saved && !messages$?.peek().some((entry) => sameLogMessage(entry, saved))) {
     // allowComplete: a reconnect may have left the streamed row without `isComplete: false`.
-    streamingMessage({ allowComplete: true })?.set({
-      ...saved,
-      isComplete: true,
-    } as StreamingMessage);
+    const streamed$ = streamingMessage({ allowComplete: true, create: false });
+    const complete: StreamingMessage = { ...saved, isComplete: true };
+    if (streamed$) {
+      streamed$.set(complete);
+    } else if (messages$) {
+      // A missed generation_started/token stream leaves no row to replace. The
+      // server saved this reply immediately before its hidden failure marker.
+      const marker = messages$
+        .peek()
+        .map((entry) => entry.role === 'system' && entry.content.startsWith('LLM request failed:'))
+        .lastIndexOf(true);
+      messages$.splice(marker >= 0 ? marker : messages$.length, 0, complete);
+    }
     // The error row has folded the streamed text into a step: group again.
     conversation$?.stepGroupingRevision.set((value) => (value ?? 0) + 1);
   }

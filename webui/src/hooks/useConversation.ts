@@ -427,7 +427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Keep stream ownership by identity: a late attachment POST can append
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
-        const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
+        const streamingMessage = (options: { allowComplete?: boolean; create?: boolean } = {}) => {
           showMainForLiveEvent(conversationId);
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
@@ -462,6 +462,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             streamingTimestamp = rebound?.timestamp.get();
             return rebound;
           }
+          if (options.create === false) return undefined;
           const placeholder: StreamingMessage = {
             role: 'assistant',
             content: '',

@@ -3235,11 +3235,12 @@ describe('useConversation', () => {
   });
 
   it.each([
-    ['', false],
-    [' after a reconnect completed its row', true],
+    ['', 'streamed'],
+    [' after a reconnect completed its row', 'folded'],
+    [' without generation_started or tokens', 'missing'],
   ])(
     'replaces the streamed text with its saved copy when the provider fails%s',
-    async (_, folded) => {
+    async (_, delivery) => {
       const { result } = renderHook(() => useConversation('chat-placeholder'));
       await act(async () => {
         await result.current.sendMessage({ message: 'A story' });
@@ -3262,13 +3263,15 @@ describe('useConversation', () => {
           .get()
           .filter((message) => message.role === 'assistant')
           .map((message) => message.content);
+      if (delivery !== 'missing') {
+        act(() => {
+          eventHandlers!.onMessageStart!();
+          eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
+        });
+        await waitFor(() => expect(shown()).toEqual(['Once upon a time\n\n```shell\nls']));
+      }
       act(() => {
-        eventHandlers!.onMessageStart!();
-        eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
-      });
-      await waitFor(() => expect(shown()).toEqual(['Once upon a time\n\n```shell\nls']));
-      act(() => {
-        if (folded) {
+        if (delivery === 'folded') {
           const row$ = log$[log$.length - 1];
           const { role, content, timestamp } = row$.peek();
           row$.set({ role, content, timestamp });
