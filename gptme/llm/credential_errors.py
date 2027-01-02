@@ -236,7 +236,7 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 # The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
-# Shorter keys are only taken out where they stand alone.
+# A shorter piece of text can be part of an ordinary word or number by chance.
 _SHORT_KEY = 8
 
 
@@ -269,14 +269,19 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
-        if len(key) < _SHORT_KEY:
-            # A made-up key for a local server ("x") is part of ordinary words.
-            text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
+        # A made-up key for a local server ("x", "123") is taken out only where it
+        # stands alone. ASCII, because Chinese text has no spaces around a key.
+        wordlike = len(key) < _SHORT_KEY and (key.isalpha() or key.isdigit())
+        if wordlike:
+            alone = rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])"
+            text = re.sub(alone, "[REDACTED]", text)
         else:
             text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
-            if text.endswith(f"{key[:length]}…"):
+            if text.endswith(f"{key[:length]}…") and (
+                not wordlike or not re.search(r"[A-Za-z0-9]$", text[: -length - 1])
+            ):
                 text = text[: -length - 1] + "[REDACTED]…"
                 break
     return text

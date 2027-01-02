@@ -1299,12 +1299,25 @@ def test_provider_text_is_shown_without_the_key(
     assert text.format(key="[REDACTED]") in message
 
 
-def test_a_made_up_short_key_does_not_garble_the_error() -> None:
-    """Local servers often get a dummy key, which ordinary words contain."""
+@pytest.mark.parametrize(
+    ("text", "key", "shown"),
+    [
+        # Local servers often get a made-up key, which ordinary words contain.
+        ("context exceeded", "x", "context exceeded"),
+        ("bad key: x.", "x", "bad key: [REDACTED]."),
+        ("please read…", "dummy", "please read…"),
+        ("the key dum…", "dummy", "the key [REDACTED]…"),
+        # A short password is taken out wherever it is.
+        ("invalid key_hunter2", "hunter2", "invalid key_[REDACTED]"),
+        ("密钥secret无效", "secret", "密钥[REDACTED]无效"),
+    ],
+)
+def test_short_keys_are_removed_without_garbling(
+    text: str, key: str, shown: str
+) -> None:
     from gptme.llm.credential_errors import redact_keys
 
-    assert redact_keys("context exceeded", ["x"]) == "context exceeded"
-    assert redact_keys("bad key: x.", ["x"]) == "bad key: [REDACTED]."
+    assert redact_keys(text, [key]) == shown
 
 
 @pytest.mark.parametrize("verbose", [False, True])
