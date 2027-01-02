@@ -98,7 +98,10 @@ def test_list_manual_breaks_stay_inside_item(
     txt = tmp_path / "list-breaks.txt"
     assert convert_file(source, md).success
     assert convert_file(source, txt).success
-    assert txt.read_text() == "intro" + "\n" * breaks + indent + "*literal*\noutside"
+    number = "1. " if style == "List Number" else ""
+    assert txt.read_text() == (
+        number + "intro" + "\n" * breaks + indent + "*literal*\noutside"
+    )
 
     tokens = MarkdownIt("commonmark").parse(md.read_text())
     assert sum(t.type == "list_item_open" for t in tokens) == 1

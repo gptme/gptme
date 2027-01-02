@@ -1,0 +1,273 @@
+"""What Word draws or keeps beside the text: numbers, links, comments, crossed-out text."""
+
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from gptme.tools.convert import convert_file
+from gptme.util.documents import document_to_text
+
+_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    f'xmlns:r="{_OFFICE}" '
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+    'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
+)
+_PARTS = ("numbering", "styles", "comments", "commentsExtended")
+
+
+def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
+    rels = "".join(
+        f'<Relationship Id="{name}" Type="{_OFFICE}/{name}" Target="{name}.xml"/>'
+        for name in _PARTS
+        if name in parts
+    )
+    if link:
+        rels += (
+            f'<Relationship Id="link" Type="{_OFFICE}/hyperlink" '
+            f'TargetMode="External" Target="{link}"/>'
+        )
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="xml" ContentType="application/xml"/><Default '
+            'Extension="rels" ContentType="application/vnd.openxmlformats-package.'
+            'relationships+xml"/><Override PartName="/word/document.xml" '
+            f'ContentType="{main}.document.main+xml"/></Types>',
+        )
+        z.writestr(
+            "_rels/.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="r1" '
+            f'Type="{_OFFICE}/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        z.writestr(
+            "word/_rels/document.xml.rels",
+            f'<Relationships xmlns="{package}">{rels}</Relationships>',
+        )
+        z.writestr(
+            "word/document.xml",
+            f"<w:document {_NS}><w:body>{body}</w:body></w:document>",
+        )
+        for name, xml in parts.items():
+            z.writestr(f"word/{name}.xml", f"<w:{name} {_NS}>{xml}</w:{name}>")
+    return path
+
+
+def _p(text: str, num: int | None = None, lvl: int = 0, style: str = "") -> str:
+    props = f'<w:pStyle w:val="{style}"/>' if style else ""
+    if num is not None:
+        props += f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{num}"/></w:numPr>'
+    return f"<w:p><w:pPr>{props}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def _level(n: int, fmt: str, text: str, extra: str = "", start: int = 1) -> str:
+    return (
+        f'<w:lvl w:ilvl="{n}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/>'
+        f'{extra}<w:lvlText w:val="{text}"/></w:lvl>'
+    )
+
+
+def _abstract(n: int, *levels: str) -> str:
+    return f'<w:abstractNum w:abstractNumId="{n}">{"".join(levels)}</w:abstractNum>'
+
+
+def _num(n: int, abstract: int, extra: str = "") -> str:
+    return f'<w:num w:numId="{n}"><w:abstractNumId w:val="{abstract}"/>{extra}</w:num>'
+
+
+def _lines(path: Path) -> list[str]:
+    return [line for line in document_to_text(path).text.splitlines() if line]
+
+
+def test_clauses_of_a_contract_have_their_numbers(tmp_path):
+    """Headings get the number from their style, clauses from the paragraph."""
+    path = _word(
+        tmp_path / "contract.docx",
+        _p("Services", style="Kop1")
+        + _p("The supplier delivers.", 1, 1)
+        + _p("The customer pays.", 1, 1)
+        + _p("by card", 1, 2)
+        + _p("by invoice", 1, 2)
+        + _p("Annex without a number", 0, 0, style="Kop1")
+        + _p("Liability", style="Kop1")
+        + "<w:tbl><w:tr><w:tc>"
+        + _p("Limited to the fee.", 1, 1)
+        + "</w:tc></w:tr></w:tbl>"
+        + _p("No other claims.", 1, 1),
+        numbering=_abstract(
+            0,
+            _level(0, "upperRoman", "Article %1", '<w:pStyle w:val="Kop1"/>'),
+            _level(1, "decimal", "%1.%2", "<w:isLgl/>"),
+            _level(2, "lowerLetter", "(%3)"),
+        )
+        + _num(1, 0),
+        styles='<w:style w:type="paragraph" w:styleId="Kop1"><w:name w:val="heading 1"/>'
+        '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>',
+    )
+    assert _lines(path) == [
+        "# Article I Services",
+        "1.1 The supplier delivers.",
+        "1.2 The customer pays.",
+        "(a) by card",
+        "(b) by invoice",
+        "# Annex without a number",
+        "# Article II Liability",
+        "| 2.1 Limited to the fee. |",
+        "| --- |",
+        "2.2 No other claims.",
+    ]
+
+
+def test_lists_count_on_or_start_again(tmp_path):
+    restart = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'
+    path = _word(
+        tmp_path / "lists.docx",
+        _p("a", 1)
+        + _p("b", 1)
+        + _p("same rules, counts on", 2)
+        + _p("starts again", 3)
+        + _p("and goes on", 3)
+        + _p("point", 4)
+        + _p("below it", 4, 1),
+        numbering=_abstract(0, _level(0, "decimal", "%1."))
+        + _abstract(1, _level(0, "bullet", "·"), _level(1, "bullet", "o"))
+        + _num(1, 0)
+        + _num(2, 0)
+        + _num(3, 0, restart)
+        + _num(4, 1),
+    )
+    assert _lines(path) == [
+        "1. a",
+        "2. b",
+        "3. same rules, counts on",
+        "1. starts again",
+        "2. and goes on",
+        "- point",
+        "  - below it",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "start", "shown"),
+    [
+        ("lowerLetter", 28, "bb"),
+        ("upperLetter", 3, "C"),
+        ("lowerRoman", 49, "xlix"),
+        ("decimalZero", 4, "04"),
+        ("ordinal", 12, "12th"),
+        ("ordinal", 22, "22nd"),
+        ("lowerLetter", 900_000, "900000"),
+        ("none", 5, ""),
+        ("arabicAbjad", 5, "5"),
+    ],
+)
+def test_number_formats(tmp_path, fmt, start, shown):
+    path = _word(
+        tmp_path / "n.docx",
+        _p("x", 1),
+        numbering=_abstract(0, _level(0, fmt, "[%1]", start=start)) + _num(1, 0),
+    )
+    assert _lines(path) == [f"[{shown}] x"]
+
+
+def test_damaged_numbering_still_reads_the_text(tmp_path):
+    path = _word(
+        tmp_path / "n.docx",
+        _p("no such list", 9) + _p("no such level", 1, 7) + _p("loop", style="A"),
+        numbering='<w:abstractNum w:abstractNumId="0"/>'
+        + _num(1, 0)
+        + '<w:num w:numId="2"/>',
+        styles='<w:style w:styleId="A"><w:basedOn w:val="B"/></w:style>'
+        '<w:style w:styleId="B"><w:basedOn w:val="A"/></w:style>',
+    )
+    assert _lines(path) == ["- no such list", "- no such level", "loop"]
+
+
+@pytest.mark.parametrize(
+    ("link", "label", "shown"),
+    [
+        ("https://a.example/report", "the site", "the site (https://a.example/report)"),
+        ("https://a.example/report", "report", "report (https://a.example/report)"),
+        ("https://www.a.example/", "a.example", "a.example"),
+        ("mailto:ann@a.example", "ann@a.example", "ann@a.example"),
+    ],
+)
+def test_links_show_where_they_lead(tmp_path, link, label, shown):
+    run = f"<w:r><w:t>{label}</w:t></w:r>"
+    path = _word(
+        tmp_path / "l.docx",
+        f'<w:p><w:hyperlink r:id="link">{run}</w:hyperlink></w:p>',
+        link=link,
+    )
+    assert _lines(path) == [shown]
+
+
+def test_crossed_out_text_is_marked(tmp_path):
+    def run(text: str, props: str = "") -> str:
+        return (
+            f'<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+        )
+
+    path = _word(
+        tmp_path / "s.docx",
+        "<w:p>"
+        + run("Due in ")
+        + run("30", "<w:strike/>")
+        + "<w:proofErr/>"
+        + run(" days", "<w:strike/><w:b/>")
+        + run(" 14 days", '<w:strike w:val="0"/>')
+        + "</w:p>",
+    )
+    assert _lines(path) == ["Due in ~~30 days~~ 14 days"]
+
+
+def test_comments_are_read_but_not_converted(tmp_path):
+    def comment(n: int, author: str, text: str) -> str:
+        return (
+            f'<w:comment w:id="{n}" w:author="{author}"><w:p w14:paraId="0000000{n}">'
+            f"<w:r><w:annotationRef/></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:comment>"
+        )
+
+    def ref(n: int) -> str:
+        return f'<w:r><w:commentReference w:id="{n}"/></w:r>'
+
+    path = _word(
+        tmp_path / "c.docx",
+        f"<w:p><w:r><w:t>Fee: 500</w:t></w:r>{ref(4)}</w:p>"
+        f"<w:p><w:r><w:t>Term: one year</w:t></w:r>{ref(2)}</w:p>",
+        comments=comment(2, "Bo", "Make it two.") + comment(4, "Ann", "Per month?"),
+        commentsExtended='<w15:commentEx w15:paraId="00000004" w15:done="1"/>',
+    )
+    assert _lines(path) == [
+        "Fee: 500[^c1]",
+        "Term: one year[^c2]",
+        "[^c1]: Comment by Ann (resolved): Per month?",
+        "[^c2]: Comment by Bo: Make it two.",
+    ]
+    out = tmp_path / "c.txt"
+    assert convert_file(path, out).success
+    assert out.read_text().split("\n") == ["Fee: 500", "Term: one year"]
+
+
+def test_converted_files_keep_the_numbers(tmp_path):
+    path = _word(
+        tmp_path / "n.docx",
+        _p("one", 1) + _p("two", 1) + _p("deep", 1, 1),
+        numbering=_abstract(
+            0, _level(0, "decimal", "%1."), _level(1, "decimal", "%1.%2")
+        )
+        + _num(1, 0),
+    )
+    for suffix, expected in {
+        ".md": ["1. one", "2. two", r"2\.1 deep"],
+        ".txt": ["1. one", "2. two", "2.1 deep"],
+    }.items():
+        out = tmp_path / f"out{suffix}"
+        assert convert_file(path, out).success
+        assert [line for line in out.read_text().splitlines() if line] == expected

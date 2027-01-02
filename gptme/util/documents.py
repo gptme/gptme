@@ -507,6 +507,8 @@ class DocxParagraph:
     runs: list[tuple[str, bool, bool]]  # text, bold, italic
     heading: int = 0  # 1-6
     is_list: bool = False
+    number: str = ""  # what Word counts and draws itself: "2.", "a)", "§ 4.1"
+    level: int = 0  # how deep in the list, from 0
 
     @property
     def text(self) -> str:
@@ -519,7 +521,8 @@ DocxTable = list[list[str]]
 def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
     """The paragraphs and tables of a Word file, in the order of the document.
 
-    Page headers come first, notes and page footers last.
+    Page headers come first, notes and page footers last. Comments, link targets
+    and struck-out text are not marked: this is the text for a converted file.
     """
 
     def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
@@ -541,7 +544,7 @@ def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
 def _docx(r: _ZipReader) -> DocumentText:
     out = _Out()
     paragraphs = tables = 0
-    for block, in_body in _docx_blocks(r):
+    for block, in_body in _docx_blocks(r, marks=True):
         if isinstance(block, list):
             tables += in_body
         elif block.text.strip():
@@ -565,8 +568,10 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
         out.add("")
     elif block.text.strip():
         prefix = "#" * block.heading + " " if block.heading else ""
-        if block.is_list and not prefix:
-            prefix = "- "
+        if block.number:
+            prefix += block.number + " "
+        elif block.is_list and not prefix:
+            prefix = "  " * block.level + "- "
         out.add(prefix + block.text + "\n")
 
 
@@ -577,6 +582,9 @@ _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
 _DOCX_SKIP = {"pPr", "rPr", "sdtPr", "del", "moveFrom", "Fallback"}
 # Where a reference to a note keeps the number that is shown for it.
 _DOCX_NOTE_MARK = "gptme-note-mark"
+# Where a paragraph keeps its own number and its depth in the list.
+_DOCX_NUMBER = "gptme-number"
+_DOCX_LEVEL = "gptme-level"
 
 
 def _ooxml_children(el: ET.Element) -> Iterator[ET.Element]:
@@ -597,18 +605,23 @@ def _docx_main_part(r: _ZipReader) -> str:
     return "word/document.xml"
 
 
-def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, bool]]:
+def _docx_blocks(
+    r: _ZipReader, *, marks: bool = False
+) -> Iterator[tuple[DocxParagraph | DocxTable, bool]]:
     """Page headers, the body, foot- and endnotes, then page footers.
 
-    With each block, whether it belongs to the body.
+    With each block, whether it belongs to the body. ``marks`` adds the reviewers'
+    comments, the targets of links, and ``~~`` around struck-out text.
     """
     main = _docx_main_part(r)
     root = r.xml(main)
     body = next((c for c in root if _local(c.tag) == "body"), root)
     # Style ids are translated ("berschrift1"); the names in styles.xml are not.
     styles: dict[str, str] = {}
+    style_root = None
     if r.has("word/styles.xml"):
-        for style in r.xml("word/styles.xml"):
+        style_root = r.xml("word/styles.xml")
+        for style in style_root:
             name = next((e for e in style if _local(e.tag) == "name"), None)
             if name is not None:
                 styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
@@ -617,6 +630,13 @@ def _docx_blocks(r: _ZipReader) -> Iterator[tuple[DocxParagraph | DocxTable, boo
         *_docx_notes(r, body, rels, "footnote", ""),
         *_docx_notes(r, body, rels, "endnote", "e"),
     ]
+    numbering = next((t for kind, t in rels.values() if kind == "numbering"), None)
+    if numbering is not None:
+        _docx_number_paragraphs(body, r.xml(numbering), style_root)
+    if marks:
+        notes += _docx_comments(r, body, rels)
+        _docx_mark_links(body, _docx_link_targets(r, main))
+        _docx_mark_struck(body)
     headers, footers = _docx_headers_footers(r, body, rels, styles)
     yield from ((block, False) for block in headers)
     yield from ((block, True) for block in _docx_content(body, styles))
@@ -684,6 +704,268 @@ def _docx_notes(
             mark = marks.setdefault(_attr(ref, "id"), f"[^{prefix}{len(marks) + 1}]")
             ref.set(_DOCX_NOTE_MARK, mark)
     return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+
+
+def _docx_comments(
+    r: _ZipReader, body: ET.Element, rels: dict[str, tuple[str, str]]
+) -> list[tuple[str, ET.Element]]:
+    """What reviewers wrote in the margin, marked where the commented text ends."""
+    found = _docx_notes(r, body, rels, "comment", "c")
+    resolved: set[str | None] = set()
+    part = next((t for kind, t in rels.values() if kind == "commentsExtended"), None)
+    if found and part is not None:
+        resolved = {
+            _attr(e, "paraId")
+            for e in r.xml(part)
+            if _attr(e, "done") in ("1", "true", "on")
+        }
+    comments = []
+    for mark, comment in found:
+        label = f"{mark}: Comment by {(_attr(comment, 'author') or 'unknown')[:200]}"
+        # Word ties the state to the last paragraph of a comment.
+        ids = [_attr(p, "paraId") for p in comment if _local(p.tag) == "p"]
+        if ids and ids[-1] is not None and ids[-1] in resolved:
+            label += " (resolved)"
+        comments.append((label, comment))
+    return comments
+
+
+def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
+    """Relationship id -> address, for links that lead out of the document."""
+    folder, _, name = part.rpartition("/")
+    rels_part = f"{folder}/_rels/{name}.rels".lstrip("/")
+    if not r.has(rels_part):
+        return {}
+    return {
+        rel.get("Id", ""): rel.get("Target", "")
+        for rel in r.xml(rels_part)
+        if rel.get("TargetMode") == "External"
+        and rel.get("Type", "").endswith("/hyperlink")
+    }
+
+
+def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
+    """Write the address behind the text of each link that does not show it."""
+    room = MAX_CHARS  # one long address can be used by any number of links
+    for link in _docx_live(body):
+        if _local(link.tag) != "hyperlink":
+            continue
+        target = targets.get(_attr(link, "id") or "", "")
+        texts = [e for e in _docx_live(link) if _local(e.tag) == "t" and e.text]
+        shown = "".join(e.text or "" for e in texts).strip()
+        bare = re.sub(r"^(mailto:|https?://)?(www\.)?", "", target).rstrip("/")
+        if not shown or not bare or bare in shown:
+            continue
+        room -= len(target)
+        if room < 0:
+            return
+        texts[-1].text = f"{texts[-1].text} ({target})"
+
+
+def _docx_mark_struck(body: ET.Element) -> None:
+    """Put ``~~`` around text that is crossed out but still in the document."""
+    for parent in [body, *_docx_live(body)]:
+        struck: list[ET.Element] = []
+        for child in [*parent, None]:
+            if child is not None and _local(child.tag) in ("proofErr", "bookmarkEnd"):
+                continue
+            if (
+                child is not None
+                and _local(child.tag) == "r"
+                and (_docx_flag(child, "strike") or _docx_flag(child, "dstrike"))
+            ):
+                struck += [e for e in child if _local(e.tag) == "t" and e.text]
+                continue
+            if "".join(e.text or "" for e in struck).strip():
+                struck[0].text = f"~~{struck[0].text}"
+                struck[-1].text = f"{struck[-1].text}~~"
+            struck = []
+
+
+@dataclass
+class _DocxLevel:
+    start: int = 1
+    fmt: str = "decimal"
+    text: str = ""
+    style: str | None = None  # the paragraph style that stands for this level
+    legal: bool = False  # all numbers as digits: "1.1" below "Article I"
+    restart: int | None = None  # None: after any higher level
+
+
+def _docx_number_paragraphs(
+    body: ET.Element, numbering: ET.Element, style_root: ET.Element | None
+) -> None:
+    """Count the numbered paragraphs, and write into each the number Word draws.
+
+    A file holds only the rules, so without this "see section 4.2" leads nowhere.
+    """
+    abstracts: dict[str | None, dict[int, _DocxLevel]] = {}
+    by_style_link: dict[str | None, str | None] = {}
+    links: dict[str | None, str | None] = {}
+    nums: dict[str | None, tuple[str | None, dict[int, _DocxLevel], dict[int, int]]]
+    nums = {}
+    for el in numbering:
+        props = {_local(e.tag): _attr(e, "val") for e in el}
+        if _local(el.tag) == "abstractNum":
+            key = _attr(el, "abstractNumId")
+            abstracts[key] = _docx_levels(el)
+            if "styleLink" in props:
+                by_style_link[props["styleLink"]] = key
+            if "numStyleLink" in props:
+                links[key] = props["numStyleLink"]
+        elif _local(el.tag) == "num":
+            levels: dict[int, _DocxLevel] = {}
+            starts: dict[int, int] = {}
+            for override in el:
+                if _local(override.tag) != "lvlOverride":
+                    continue
+                levels |= _docx_levels(override)
+                for e in override:
+                    if _local(e.tag) == "startOverride":
+                        starts[_docx_ilvl(_attr(override, "ilvl"))] = _docx_int(
+                            e, 10**6
+                        )
+            nums[_attr(el, "numId")] = (props.get("abstractNumId"), levels, starts)
+
+    # style id -> (numId, ilvl), each from the style itself or the one it is based on
+    based: dict[str | None, str | None] = {}
+    own: dict[str | None, tuple[str | None, str | None]] = {}
+    default_style = None
+    for style in style_root if style_root is not None else ():
+        style_id = _attr(style, "styleId")
+        based[style_id] = next(
+            (_attr(e, "val") for e in style if _local(e.tag) == "basedOn"), None
+        )
+        own[style_id] = _docx_num_pr(style)
+        if _attr(style, "type") == "paragraph" and _attr(style, "default") == "1":
+            default_style = style_id
+
+    counts: dict[str | None, dict[int, int]] = {}
+    started: set[tuple[str | None, int]] = set()
+    for p in _docx_live(body):
+        if _local(p.tag) != "p":
+            continue
+        num_id, ilvl = _docx_num_pr(p)
+        prop = _docx_prop(p, "pPr", "pStyle")
+        style_id = _attr(prop, "val") if prop is not None else default_style
+        from_style = num_id is None
+        seen: set[str | None] = set()
+        name = style_id
+        while name in own and name not in seen and (num_id is None or ilvl is None):
+            seen.add(name)
+            num_id = num_id if num_id is not None else own[name][0]
+            ilvl = ilvl if ilvl is not None else own[name][1]
+            name = based[name]
+        if num_id not in nums:
+            continue
+        abstract, overrides, starts = nums[num_id]
+        if abstract in links:
+            abstract = by_style_link.get(links[abstract], abstract)
+        levels = abstracts.get(abstract, {}) | overrides
+        level = _docx_ilvl(ilvl)
+        if from_style:
+            # Heading 2 is the second level because the list says so.
+            level = next(
+                (n for n, lvl in levels.items() if lvl.style in seen - {None}), level
+            )
+        rule = levels.get(level)
+        if rule is None:
+            continue
+        # Lists with the same rules count on, unless one says where it starts.
+        count = counts.setdefault(abstract, {})
+        if level in starts and (num_id, level) not in started:
+            started.add((num_id, level))
+            count[level] = starts[level]
+        elif level in count:
+            count[level] += 1
+        else:
+            count[level] = rule.start
+        for n in [n for n in count if n > level]:
+            restart = levels[n].restart if n in levels else None
+            if restart is None or level < restart:
+                del count[n]
+
+        p.set(_DOCX_LEVEL, str(level))
+        if rule.fmt != "bullet":
+            p.set(_DOCX_NUMBER, _docx_label(level, levels, count))
+
+
+def _docx_label(
+    level: int, levels: dict[int, _DocxLevel], count: dict[int, int]
+) -> str:
+    """The level's own text with the counts filled in: "%1.%2" becomes "4.2"."""
+    rule = levels[level]
+
+    def value(match: re.Match[str]) -> str:
+        n = int(match[1]) - 1
+        lvl = levels.get(n, _DocxLevel())
+        fmt = "decimal" if rule.legal and n != level else lvl.fmt
+        return _docx_count(count.get(n, lvl.start), fmt)
+
+    return re.sub(r"%([1-9])", value, rule.text).strip()
+
+
+def _docx_ilvl(value: str | None) -> int:
+    return int(value) if value and re.fullmatch(r"[0-8]", value) else 0
+
+
+def _docx_num_pr(el: ET.Element) -> tuple[str | None, str | None]:
+    """numId and ilvl of a paragraph or a style, as far as it has them itself."""
+    num_pr = _docx_prop(el, "pPr", "numPr")
+    props = {
+        _local(e.tag): _attr(e, "val") for e in (num_pr if num_pr is not None else ())
+    }
+    return props.get("numId"), props.get("ilvl")
+
+
+def _docx_levels(el: ET.Element) -> dict[int, _DocxLevel]:
+    levels = {}
+    for lvl in el:
+        if _local(lvl.tag) != "lvl":
+            continue
+        props = {_local(e.tag): e for e in lvl}
+        level = _DocxLevel()
+        if "start" in props:
+            level.start = _docx_int(props["start"], 10**6)
+        if "numFmt" in props:
+            level.fmt = _attr(props["numFmt"], "val") or "decimal"
+        if "lvlText" in props:
+            level.text = (_attr(props["lvlText"], "val") or "")[:100]
+        if "pStyle" in props:
+            level.style = _attr(props["pStyle"], "val")
+        if "lvlRestart" in props:
+            level.restart = _docx_int(props["lvlRestart"])
+        level.legal = "isLgl" in props and _docx_on(props["isLgl"])
+        levels[_docx_ilvl(_attr(lvl, "ilvl"))] = level
+    return levels
+
+
+def _docx_count(n: int, fmt: str) -> str:
+    """``n`` the way Word writes it; digits for the formats of other scripts."""
+    if fmt == "none":
+        return ""
+    if fmt == "decimalZero":
+        return f"{n:02}"
+    if fmt in ("lowerLetter", "upperLetter") and 0 < n <= 780:
+        # After z comes aa, then bb.
+        text = chr(ord("a") + (n - 1) % 26) * ((n - 1) // 26 + 1)
+        return text.upper() if fmt == "upperLetter" else text
+    if fmt in ("lowerRoman", "upperRoman") and 0 < n < 4000:
+        text = ""
+        for size, digits in _ROMAN:
+            text += digits * (n // size)
+            n %= size
+        return text.upper() if fmt == "upperRoman" else text
+    if fmt == "ordinal":
+        last = 0 if n % 100 in (11, 12, 13) else n % 10
+        return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(last, 'th') }"
+    return str(n)
+
+
+_ROMAN = [
+    *((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc")),
+    *((50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")),
+]
 
 
 def _docx_note_blocks(
@@ -832,7 +1114,7 @@ def _ooxml_text(el: ET.Element) -> str:
             parts.append("\n")
         elif tag == "noBreakHyphen":
             parts.append("-")
-        elif tag in ("footnoteReference", "endnoteReference"):
+        elif tag in ("footnoteReference", "endnoteReference", "commentReference"):
             parts.append(child.get(_DOCX_NOTE_MARK, ""))
         elif tag == "fldChar":
             parts.append(_docx_form_field(child))
@@ -845,6 +1127,8 @@ def _ooxml_text(el: ET.Element) -> str:
             )
         elif tag not in _DOCX_SKIP:
             text = _ooxml_text(child)
+            if text and (number := child.get(_DOCX_NUMBER)):
+                text = f"{number} {text}"
             # A paragraph of a text box starts on its own line.
             parts.append("\n" + text if tag == "p" and text else text)
     return "".join(parts)
@@ -1008,7 +1292,15 @@ def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
         para.heading = min(max(int(m.group(1)), 1), 6)
     elif style == "title":
         para.heading = 1
-    para.is_list = "list" in style or _docx_prop(p, "pPr", "numPr") is not None
+    num_id, _ = _docx_num_pr(p)
+    para.number = p.get(_DOCX_NUMBER, "")
+    para.level = int(p.get(_DOCX_LEVEL, "0"))
+    # numId 0 takes the paragraph out of the list its style puts it in.
+    para.is_list = num_id != "0" and (
+        "list" in style
+        or _DOCX_LEVEL in p.attrib
+        or _docx_prop(p, "pPr", "numPr") is not None
+    )
     return para
 
 
