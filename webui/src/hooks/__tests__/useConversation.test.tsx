@@ -3261,9 +3261,9 @@ describe('useConversation', () => {
         await result.current.sendMessage({ message: 'Draw a chart' });
       });
       act(() => eventHandlers!.onError!(outOfCredits));
-      const log: Message[] = [{ ...prompts().at(-1)!, content: 'Draw a table' }];
-      delete log[0]._status;
-      delete log[0]._error;
+      expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _retry: expect.anything() });
+      const timestamp = prompts().at(-1)!.timestamp;
+      const log: Message[] = [{ role: 'user', content: 'Draw a table', timestamp }];
       act(() =>
         eventHandlers!.onConversationEdited!({
           index: 0,
@@ -3272,8 +3272,7 @@ describe('useConversation', () => {
           branches: { main: log },
         })
       );
-      expect(prompts().at(-1)).toMatchObject({ content: 'Draw a table' });
-      expect(prompts().at(-1)?._error).toBeUndefined();
+      expect(prompts()).toEqual(log); // neither the error nor the Retry of the old text
     });
 
     it('raises a toast when no message shows the refusal', async () => {
