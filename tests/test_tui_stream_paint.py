@@ -6,8 +6,8 @@ pytest.importorskip("textual")
 from textual.widgets import Static
 
 from gptme.llm.dsml import normalize_dsml_tool_calls
+from gptme.logmanager import LogManager
 from gptme.tui.app import GptmeApp, _display_reply
-from tests.test_tui import make_manager
 
 DRAFT = '<｜DSML｜ calls><｜DSML｜ invoke name="shell"><｜DSML｜ parameter name="command">echo draft</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>'
 
@@ -30,7 +30,8 @@ def test_draft_display() -> None:
 
 @pytest.mark.asyncio
 async def test_stable_stream_labels(tmp_path: Path) -> None:
-    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    manager = LogManager([], logdir=tmp_path / "test-conversation", lock=False)
+    app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
         app._begin_stream()
         await app.wait_rendered()
