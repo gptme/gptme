@@ -635,11 +635,14 @@ def test_reply_that_keeps_being_cut_off_ends_in_an_error(conversation, monkeypat
 
     assert len(calls) == 2
     assert events[-1]["type"] == "error"
-    assert replies == []
+    # What the last attempt got to, once.
+    assert replies == ["Day 1: [INTERRUPTED]"]
     assert not conversation[1].generating
 
 
-def test_stop_while_waiting_to_ask_again_sends_nothing(conversation, monkeypatch):
+def test_stop_while_waiting_to_ask_again_keeps_the_half_reply(
+    conversation, monkeypatch
+):
     from gptme.server.streamed_reply import interrupted_event
 
     name, session, _ = conversation
@@ -658,8 +661,9 @@ def test_stop_while_waiting_to_ask_again_sends_nothing(conversation, monkeypatch
 
     assert len(calls) == 1
     assert "error" not in [e["type"] for e in events]
-    # The page dropped the half reply at the retry; the stop doesn't bring it back.
-    assert replies == [] and "message" not in stopped[0]
+    # The stop keeps the half reply, and brings it back to the page that blanked it.
+    assert replies == ["Day 1: [INTERRUPTED]"]
+    assert stopped[0]["message"]["content"] == replies[0]
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])

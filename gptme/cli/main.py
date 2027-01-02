@@ -45,6 +45,7 @@ from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
 from .piped_input import (
     piped_at_a_terminal,
+    piped_text_left,
     read_stdin,
     say_nothing_was_piped,
 )
@@ -1046,7 +1047,14 @@ def main(
         if prompts[0] in UTIL_SUBCOMMANDS and not dispatch_suppressed:
             if util_exec := _same_env_executable("gptme-util"):
                 env = {**os.environ, "GPTME_PARENT_PROG": "gptme"}
-                sys.exit(subprocess.call([util_exec, *prompts], env=env))
+                returncode = subprocess.call([util_exec, *prompts], env=env)
+                if len(prompts) == 1 and piped_text_left():
+                    print(
+                        f"Note: '{prompts[0]}' is a gptme command, and it did not read "
+                        f"the piped text. To send it as a prompt: gptme -- {prompts[0]}",
+                        file=sys.stderr,
+                    )
+                sys.exit(returncode)
             else:
                 print(
                     f"Error: '{prompts[0]}' is a gptme-util subcommand but gptme-util is not installed.\n"
@@ -1125,8 +1133,9 @@ def main(
         else None
     )
 
-    # Apply agent profile if specified
-    selected_profile = None
+    # Apply agent profile if specified. profile_tool_spec: how the tools came
+    # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
+    selected_profile, profile_tool_spec = None, None
     if agent_profile:
         from ..profiles import get_profile
 
@@ -1148,6 +1157,7 @@ def main(
         ):
             # An empty list allows no tools, it does not mean "use the defaults"
             tool_allowlist = tuple(selected_profile.tools) or ("none",)
+            profile_tool_spec = ""
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
@@ -1177,6 +1187,8 @@ def main(
         ):
             tools_from_profile = True
             from ..tools._allowlist import apply_spec_to_profile_tools
+
+            profile_tool_spec = tool_allowlist_str or ""
 
             try:
                 tool_allowlist_str = apply_spec_to_profile_tools(
@@ -1273,6 +1285,7 @@ def main(
         ResumePromptArgs,
         cli_resume_prompt_args,
         context_selection,
+        profile_resume_message,
         stamp_prompt_args,
         undo_unfinished_model_switch,
     )
@@ -1286,7 +1299,7 @@ def main(
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
-    from ..message import RUN_SCOPE, Message
+    from ..message import Message
     from ..profiles import get_profile
     from ..prompts import (
         PromptSectionStat,
@@ -1440,6 +1453,7 @@ def main(
                     logdir=stats_logdir,
                     model=model,
                     tool_allowlist=tool_allowlist_str,
+                    profile_tool_spec=profile_tool_spec,
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
                     no_confirm=no_confirm or None,
@@ -1606,6 +1620,7 @@ def main(
             logdir=logdir,
             model=model,
             tool_allowlist=tool_allowlist_str,
+            profile_tool_spec=profile_tool_spec,
             tool_format=tool_format,
             prune_tool_output=prune_tool_output,
             no_confirm=no_confirm or None,
@@ -1751,31 +1766,16 @@ def main(
         config._cli_resume_prompt = cli_resume_prompt_args(
             ctx, explicit_system, context_include, no_workspace, tools_for_this_run
         )
-        # Re-apply the profile's system prompt on resume: the persisted log has no
-        # profile message when first created without a profile (or with an older
-        # version), so the profile must still take effect for existing conversations.
-        # An explicit --agent-profile wins; otherwise fall back to the profile
-        # persisted with the conversation, so a resume or interface switch keeps
-        # the same identity without passing the flag again. ``resume_key`` makes
-        # the application idempotent across resumes without content sniffing.
-        # A profile that only GPTME_AGENT_PROFILE selected is for this run:
-        # ``run_scope`` keeps the saved message from reaching later runs.
-        if selected_profile and selected_profile.system_prompt:
-            this_run_only = (
-                bool(agent_profile)
-                and persisted_agent_profile is None
-                and agent_profile != config.chat.agent_profile
-            )
+        # Re-apply the profile on resume. The typed flag wins; otherwise the saved
+        # one, so a resume keeps the same identity. A profile selected only by
+        # GPTME_AGENT_PROFILE is for this run.
+        if selected_profile:
             resume_msgs = [
-                Message(
-                    "system",
-                    f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
-                    hide=True,
-                    pinned=True,
-                    metadata={
-                        "resume_key": "agent_profile",
-                        **({"run_scope": RUN_SCOPE} if this_run_only else {}),
-                    },
+                profile_resume_message(
+                    selected_profile,
+                    this_run_only=bool(agent_profile)
+                    and persisted_agent_profile is None
+                    and agent_profile != config.chat.agent_profile,
                 )
             ]
     else:

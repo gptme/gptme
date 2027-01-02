@@ -915,6 +915,8 @@ class ErrorEvent(BaseEvent):
 
     error: str
     code: NotRequired[str]
+    # The text the reply had before it broke off, as saved in the conversation.
+    message: NotRequired[MessageDict]
 
 
 class ConfigChangedEvent(BaseEvent):

@@ -252,6 +252,9 @@ def interruptible() -> Generator[None, None, None]:
 
 
 _raised_in: set[int] = set()  # threads that clear_pending() has something to do for
+# Threads inside hold_thread_interrupt(), with the exception that waits for its end
+_held: dict[int, type[BaseException] | None] = {}
+_held_lock = threading.Lock()
 
 
 def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
@@ -260,13 +263,45 @@ def raise_in_thread(thread_id: int, exc: type[BaseException]) -> bool:
 
     if exc is KeyboardInterrupt:
         exc = UserInterrupt
-    _raised_in.add(thread_id)
-    return (
-        ctypes.pythonapi.PyThreadState_SetAsyncExc(
-            ctypes.c_ulong(thread_id), ctypes.py_object(exc)
+    with _held_lock:
+        if thread_id in _held:
+            _held[thread_id] = exc
+            return True
+        _raised_in.add(thread_id)
+        return (
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_ulong(thread_id), ctypes.py_object(exc)
+            )
+            == 1
         )
-        == 1
-    )
+
+
+@contextmanager
+def hold_thread_interrupt() -> Generator[None, None, None]:
+    """Let a raise_in_thread() into this thread land only after the block.
+
+    For taking something and storing it, where a raise in between would lose it.
+    Keep the block short: a stop waits for it. Doesn't nest, and doesn't hold a
+    Ctrl-C that arrives as a signal.
+    """
+    thread_id = threading.get_ident()
+    try:
+        with _held_lock:
+            _held[thread_id] = None
+        yield
+    finally:
+        exc: type[BaseException] | None = None
+        while True:
+            try:
+                with _held_lock:
+                    exc = _held.pop(thread_id, None) or exc
+                break
+            except KeyboardInterrupt as e:
+                # A Ctrl-C in here must not leave the entry behind: every later
+                # raise into this thread would then wait forever.
+                exc = type(e)
+        if exc is not None:
+            raise exc
 
 
 def clear_pending(thread_id: int) -> None:

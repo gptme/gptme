@@ -2343,15 +2343,30 @@ class _AcpSubagentHandler:
         self.active_session: str | None = None
         self.chunks: list[str] = []
         self.denied = False
+        self._message_ended = False
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         # gptme schedules the banner independently of the session response.
-        if (
-            session_id == self.active_session
-            and not kwargs.get("gptme_session_open")
-            and update.session_update == "agent_message_chunk"
+        if session_id != self.active_session or kwargs.get("gptme_session_open"):
+            return
+        if update.session_update == "tool_call":
+            # What the agent writes after a tool call is its next message.
+            self._message_ended = True
+        elif (
+            update.session_update == "agent_message_chunk"
             and update.content.type == "text"
         ):
+            # gptme streams a reply in pieces ("gptme-stream") and sends any
+            # other message, such as the step-limit notice, whole ("gptme").
+            # Glued to a closing fence, the next message would break the block.
+            whole = kwargs.get("source") == "gptme"
+            if (
+                (whole or self._message_ended)
+                and self.chunks
+                and not self.chunks[-1].endswith("\n")
+            ):
+                self.chunks.append("\n")
+            self._message_ended = whole
             self.chunks.append(update.content.text)
 
     async def request_permission(

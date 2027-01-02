@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { useApi } from '@/contexts/ApiContext';
 import { conversations$, initConversation, setCurrentBranch } from '@/stores/conversations';
 import { useConversation } from '@/hooks/useConversation';
-import type { Message } from '@/types/conversation';
+import type { GenerationRetry, Message } from '@/types/conversation';
 import { ApiClientError } from '@/utils/api';
 
 jest.mock('@/contexts/ApiContext', () => ({ useApi: jest.fn() }));
@@ -29,6 +29,7 @@ interface StreamCallbacks {
   onMessageComplete: (message: Message) => void;
   onStepComplete: () => void;
   onMessageAdded: (message: Message) => void;
+  onGenerationRetry: (info: GenerationRetry) => void;
   onInterrupted: (message?: Message) => void;
   onError: (error: string) => void;
   onConversationDeleted: () => void;
@@ -188,6 +189,21 @@ describe('live events while switching branches (gptme#6800)', () => {
     expect(conv().data.log[2].timestamp.get()).toBe(saved.timestamp);
     act(() => events.onMessageAdded(saved));
     expect(contents()).toHaveLength(3);
+  });
+
+  it('brings back the text of a broken-off attempt when Stop ends the wait', async () => {
+    const { events } = await render();
+    const saved = m('assistant', 'Once upon [INTERRUPTED]', '2026-01-01T00:00:05Z');
+    act(() => {
+      events.onMessageStart();
+      events.onToken('Once upon');
+      events.onGenerationRetry({ attempt: 1, maxAttempts: 11, delay: 5, reason: 'broke off' });
+    });
+    expect(contents()).toEqual([A.content, B.content, '']);
+    act(() => events.onInterrupted(saved));
+    act(() => events.onMessageAdded(saved));
+    expect(contents()).toEqual([A.content, B.content, saved.content]);
+    expect(conv().generationRetry.get()).toBeNull();
   });
 
   it('an interrupt while a backup branch is shown marks main, not the backup row', async () => {

@@ -333,16 +333,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     expandedGroups$.set(next);
   };
 
-  // Structural key: encodes message count, logOffset, and wholesale-log revision.
+  // Structural key: encodes message count, logOffset, and log/grouping revisions.
   // The selector re-runs on every log mutation (including streaming tokens), but its
-  // VALUE (e.g. "12:0:3") changes only when messages are added/removed, the window
-  // shifts, or the log is replaced after an edit/branch switch/reload. Legend State
-  // compares by value, so downstream observers skip per-token content updates.
+  // VALUE (e.g. "12:0:3:0") changes only when messages are added/removed, the window
+  // shifts, the log is replaced, or an in-place update explicitly needs regrouping.
+  // Legend State compares by value, so observers skip per-token content updates.
   const logStructureKey$ = useObservable(() => {
     const count = conversation$?.data.log.get()?.length ?? 0;
     const offset = conversation$?.logOffset?.get() ?? 0;
     const revision = conversation$?.logRevision?.get() ?? 0;
-    return `${count}:${offset}:${revision}`;
+    const groupingRevision = conversation$?.stepGroupingRevision?.get() ?? 0;
+    return `${count}:${offset}:${revision}:${groupingRevision}`;
   });
 
   // Index of the last reply that names its model. Only this value (not the log)

@@ -124,8 +124,23 @@ def _check_anthropic_quota_exhausted() -> bool:
 
     Returns True if quota is exhausted or the API key is invalid/missing,
     False if the API is available or ANTHROPIC_API_KEY is not configured.
-    Runs whenever ANTHROPIC_API_KEY is configured, regardless of MODEL env var.
+    Runs whenever ANTHROPIC_API_KEY is configured, unless MODEL names another
+    provider: a key that MODEL never uses must not skip that model's tests.
     """
+    model = os.environ.get("MODEL", "")
+    if model:
+        provider = model.split("/", 1)[0]
+        if "/" not in model:
+            from gptme.llm.models import get_model
+
+            try:
+                provider = get_model(model).provider
+            except ValueError:
+                # An invalid selection must fail its own tests, not skip them
+                # because of a key it may never use.
+                return False
+        if provider != "anthropic":
+            return False
     api_key = os.environ.get("GPTME_ANTHROPIC_API_KEY") or os.environ.get(
         "ANTHROPIC_API_KEY", ""
     )
@@ -185,6 +200,9 @@ def pytest_configure(config):
     os.environ["GPTME_CHAT_HISTORY"] = "false"
     # Conversations the suite starts (also in subprocesses) are not work
     os.environ["GPTME_RUN_KIND"] = "test"
+    # A developer's own setting: it would report the suite's runs, and adds
+    # 1.5 seconds to each gptme process that a test starts
+    os.environ.pop("GPTME_TELEMETRY_ENABLED", None)
 
 
 def pytest_exception_interact(node, call, report):

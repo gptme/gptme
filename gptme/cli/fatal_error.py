@@ -28,13 +28,19 @@ EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
 
 
 class ReportLogsDirError(click.Command):
-    """Report a logs directory that cannot be created as one error line."""
+    """Report an unusable logs directory or config file as one error line."""
 
     def invoke(self, ctx: click.Context) -> Any:
         try:
             return super().invoke(ctx)
         except LogsDirError as e:
             raise click.ClickException(str(e)) from e
+        except ValueError as e:
+            from ..config.user import InvalidConfigError
+
+            if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            raise
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
