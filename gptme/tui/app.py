@@ -3137,42 +3137,29 @@ class AnswerInput(Input):
     def _value(self) -> Text:
         # Keep real newlines in the value; only their display is one-line. A
         # literal ␤ in an answer must not be decoded as a pasted line break.
-        text = super()._value
-        if not self.password:
-            text.plain = text.plain.replace("\n", "\N{SYMBOL FOR NEWLINE}")
+        # Rich drops bell, backspace, VT, FF and CR from drawn text, which would
+        # move every later index off the value: draw each as its own sign.
+        if self.password:
+            return super()._value
+        shown = self.value.replace("\n", "\N{SYMBOL FOR NEWLINE}")
+        for code in STRIP_CONTROL_CODES:
+            shown = shown.replace(chr(code), chr(0x2400 + code))
+        text = Text(shown, no_wrap=True, overflow="ignore", end="")
+        if self.highlighter is not None:
+            text = self.highlighter(text)
         return text
 
-    def _cell_widths(self) -> list[int]:
-        """Displayed width of each character of the value, by value index.
-
-        Rich drops some control characters from the drawn text, so indexes into
-        `_value.plain` are not indexes into `value`: count from the value.
-        """
-        widths: list[int] = []
-        cell = 0
-        for char in self.value:
-            if self.password:
-                width = 1
-            elif char == "\t":
-                width = 4 - cell % 4
-            elif char == "\n":
-                width = get_character_cell_size("\N{SYMBOL FOR NEWLINE}")
-            elif ord(char) in STRIP_CONTROL_CODES:
-                width = 0
-            else:
-                width = get_character_cell_size(char)
-            widths.append(width)
-            cell += width
-        return widths
-
     def _position_to_cell(self, position: int) -> int:
-        return sum(self._cell_widths()[:position])
+        text = self._value[:position]
+        text.expand_tabs(4)
+        return text.cell_len
 
     def _cell_offset_to_index(self, offset: int) -> int:
         # Mouse selection must count the displayed newline sign, too.
         offset += self.scroll_offset.x
         cell = 0
-        for index, width in enumerate(self._cell_widths()):
+        for index, char in enumerate(self._value.plain):
+            width = 4 - cell % 4 if char == "\t" else get_character_cell_size(char)
             if cell <= offset < cell + width:
                 return index
             cell += width

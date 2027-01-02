@@ -193,11 +193,11 @@ async def test_editing_after_an_invisible_control_character(tmp_path):
         field = screen.query_one("#elicit-input", Input)
         field.post_message(events.Paste("a\x0cbc"))
         await pilot.pause()
-        assert field._value.plain == "abc"
-        assert field._position_to_cell(3) == 2
-        assert field._cell_offset_to_index(2) == 3
-        assert field._cell_offset_to_index(1) == 2
-        field.cursor_position = field._cell_offset_to_index(2)
+        assert len(field._value.plain) == len(field.value)
+        assert field._position_to_cell(3) == 3
+        assert field._cell_offset_to_index(3) == 3
+        assert field._cell_offset_to_index(2) == 2
+        field.cursor_position = field._cell_offset_to_index(3)
         await pilot.press("X", "enter")
         await pilot.pause()
     assert [response.value for response in answers] == ["a\x0cbXc"]
