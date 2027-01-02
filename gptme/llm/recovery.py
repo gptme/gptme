@@ -498,7 +498,10 @@ _OUT_OF_MEMORY_RE = re.compile(
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
     if _openrouter_upstream_reason(getattr(error, "body", None)):
-        return False  # a remote host's memory, so a retry can help
+        request = getattr(error, "request", None)
+        host = getattr(getattr(request, "url", None), "host", None)
+        if host == "openrouter.ai":
+            return False  # a remote host's memory, so a retry can help
     return getattr(error, "status_code", None) == 500 and bool(
         # The text can be just the code, the reason in the body is cut when long.
         _OUT_OF_MEMORY_RE.search(
@@ -694,7 +697,8 @@ def _openrouter_upstream_reason(body: object) -> str | None:
     if isinstance(raw, str):
         try:
             # JSON without a sentence in it is still better than nothing.
-            raw = _reason_in_body(json.loads(raw)) or raw
+            parsed = json.loads(raw)
+            raw = parsed if isinstance(parsed, str) else _reason_in_body(parsed) or raw
         except (ValueError, RecursionError):
             pass
     reason = _reason_in_body(raw)

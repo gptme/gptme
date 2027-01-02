@@ -221,8 +221,8 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     ):
         return None
     reason = _reason_in_body(body)
-    if reason and (upstream := _openrouter_upstream_reason(body)):
-        reason += f" ({upstream})"
+    if upstream := _openrouter_upstream_reason(body):
+        reason = f"{reason} ({upstream})" if reason else upstream
     return f"Error code: {status} - {reason}" if reason else None
 
 

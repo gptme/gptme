@@ -13,12 +13,17 @@ from gptme.llm.recovery import is_transient_provider_error
 BEDROCK = '{"message":"A conversation must end with a user message."}'
 
 
-def _error(metadata: object, status: int = 400, message="Provider returned error"):
+def _error(
+    metadata: object,
+    status: int = 400,
+    message: str = "Provider returned error",
+    base_url: str = "https://openrouter.ai/api/v1",
+) -> openai.APIStatusError:
     body = {"error": {"message": message, "code": status, "metadata": metadata}}
     transport = httpx2.MockTransport(lambda _: httpx2.Response(status, json=body))
     client = openai.OpenAI(
         api_key="sk-test",
-        base_url="https://openrouter.ai/api/v1",
+        base_url=base_url,
         max_retries=0,
         http_client=httpx2.Client(transport=transport),
     )
@@ -113,6 +118,39 @@ def test_deep_body_keeps_the_bare_status_error(container: str) -> None:
     )
     assert _shown(error) == "Error code: 500"
     assert is_transient_provider_error(error)
+
+
+def test_local_metadata_does_not_disable_out_of_memory_advice() -> None:
+    error = _error(
+        {"raw": "llama runner process has terminated: signal: killed"},
+        status=500,
+        base_url="http://127.0.0.1:11434/v1",
+    )
+    assert "not enough memory for this model" in _shown(error)
+    assert not is_transient_provider_error(error)
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+def test_metadata_without_a_top_level_message_is_shown(serialized: bool) -> None:
+    body = {"error": {"metadata": {"raw": "host failed", "provider_name": "Host"}}}
+    error = openai.APIStatusError(
+        f"Error code: 400 - {body}" if serialized else "Error code: 400",
+        response=httpx2.Response(
+            400, request=httpx2.Request("POST", "https://openrouter.ai/api/v1")
+        ),
+        body=body,
+    )
+    assert _shown(error) in {
+        "Error code: 400 - Host: host failed",
+        "Error code: 400 (Host: host failed)",
+    }
+
+
+@pytest.mark.parametrize(
+    "raw", ["<html>502 Bad Gateway</html>", '"<html>502 Bad Gateway</html>"']
+)
+def test_html_is_ignored_even_inside_a_json_string(raw: str) -> None:
+    assert _shown(_error({"raw": raw})) == "Error code: 400 - Provider returned error"
 
 
 def test_a_remote_host_out_of_memory_is_retried() -> None:
