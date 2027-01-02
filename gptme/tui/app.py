@@ -4390,6 +4390,7 @@ class GptmeApp(App):
         self._terminal_outcome: State = "idle"
         self._last_program_status: tuple[State, Kind | None] | None = None
         self._interrupt_event = threading.Event()
+        self._turn_interrupts = 0
         # see _interrupt_step()
         self._generation_thread: int | None = None
         self._step_lock = threading.Lock()
@@ -6369,6 +6370,7 @@ class GptmeApp(App):
             else None
         )
         self.generating = True
+        self._turn_interrupts = 0
         self._interrupt_event.clear()
         self._set_state("generating")
         self.run_worker(
@@ -6734,8 +6736,13 @@ class GptmeApp(App):
                         # would go on with what the user stopped.
                         marker = manager.append(Message("system", INTERRUPT_CONTENT))
                         self.call_from_thread(self._on_step_message, marker)
-                    # Only another Ctrl+C stops these hooks.
-                    self._interrupt_event.clear()
+                    # Consume only the first Ctrl+C. A second may have landed
+                    # while the worker was showing the interrupted messages.
+                    # Share the lock with action_interrupt so that press cannot
+                    # be erased between checking the count and clearing it.
+                    with self._step_lock:
+                        if self._turn_interrupts <= 1:
+                            self._interrupt_event.clear()
                     try:
                         self._run_hooks(
                             manager, functools.partial(turn_post, interrupted=True)
@@ -6806,7 +6813,8 @@ class GptmeApp(App):
             self._restore_terminal()
         if interrupted := self._interrupt_event.is_set():
             self._terminal_outcome = "idle"
-            manager.append(Message("system", INTERRUPT_CONTENT))
+            if not _ended_on_user_interrupt(manager.log):
+                manager.append(Message("system", INTERRUPT_CONTENT))
         # If these hooks compacted, the messages are in another log: the full one
         # has them too. Scrollback can't be redrawn, so inline mode prints them.
         if not self._redraw_compacted() and (
@@ -7359,7 +7367,9 @@ class GptmeApp(App):
         self._dismiss_dialog()
         # An idle parent can still have children or watches in flight. Keep
         # their notifications visible, but suppress autowake until a user turn.
-        self._interrupt_event.set()
+        with self._step_lock:
+            self._turn_interrupts += 1
+            self._interrupt_event.set()
         if self.generating:
             self._set_state("interrupting…")
             self._interrupt_step()
