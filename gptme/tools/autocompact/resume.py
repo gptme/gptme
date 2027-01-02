@@ -1253,10 +1253,9 @@ def _apply_native_compaction(
     budget = None
     context = model_meta.context
     if isinstance(context, int) and context > 0:
-        output_reserve = model_meta.max_output or 8192
         budget = get_context_budget(
             context,
-            max_output=output_reserve,
+            max_output=model_meta.max_output,
             model_id=model_meta.full,
             model_context_budget=model_meta.context_budget,
         )
@@ -1767,7 +1766,7 @@ def _resume_via_llm(
     if model_meta and isinstance(model_meta.context, int) and model_meta.context > 0:
         budget = get_context_budget(
             model_meta.context,
-            max_output=model_meta.max_output or 8192,
+            max_output=model_meta.max_output,
             model_id=model_meta.full,
             model_context_budget=model_meta.context_budget,
         )

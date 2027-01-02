@@ -308,7 +308,7 @@ def autocompact_hook(
     budget = (
         get_context_budget(
             model.context,
-            max_output=model.max_output or 8192,
+            max_output=model.max_output,
             model_id=model.full,
             model_context_budget=model.context_budget,
         )

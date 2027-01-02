@@ -68,9 +68,10 @@ def _chat(tmp_path, monkeypatch, turns: int) -> tuple[list[str | None], LogManag
     return views, manager
 
 
-def test_budget_keeps_a_smaller_declared_output():
-    budget = get_context_budget(8192, max_output=4096, model_id="openai/gpt-4")
-    assert budget == 8192 - 4096 - 1000
+@pytest.mark.parametrize(("window", "declared"), [(8192, 4096), (16384, 8192)])
+def test_budget_keeps_a_declared_output(window, declared):
+    budget = get_context_budget(window, max_output=declared, model_id="openai/gpt-4")
+    assert budget == window - declared - 1000
 
 
 def test_short_chat_on_a_16k_window_is_not_summarized(tmp_path, monkeypatch):
