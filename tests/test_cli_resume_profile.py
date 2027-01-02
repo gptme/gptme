@@ -1569,17 +1569,18 @@ def test_cli_relative_edit_of_a_profile_keeps_a_missing_saved_tool(
 def test_cli_profile_glob_addition_restores_the_tools_chosen_before_it(
     tmp_path: Path,
 ) -> None:
-    """``--tools '+r*'`` on explorer must not stick when the profile is left.
+    """``--tools '+re*'`` on explorer must not stick when the profile is left.
 
     The glob matches ``read``, which the profile already has. The saved list
-    deduplicates that; the exit comparison has to use the same list.
+    deduplicates that; the exit comparison has to use the same list. Not ``r*``:
+    that also matches ``rag``, which needs ``gptme-rag`` in PATH.
     """
     first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read,save")
     assert first.returncode == 0, first.stderr
     logdir = tmp_path / "logs" / "resume-fmt"
     assert _saved(logdir)["tools"] == ["read", "save"]
 
-    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="+r*")
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="+re*")
     assert entered.returncode == 0, entered.stderr
     for args in (["--agent-profile", "default"], []):
         run = _run_cli(tmp_path, *args, "again", tools=None)
@@ -1589,7 +1590,6 @@ def test_cli_profile_glob_addition_restores_the_tools_chosen_before_it(
         assert _saved(logdir)["tools"] == [
             "read",
             "save",
-            "rag",
             "recall",
             "request_tool_change",
             "restart",
@@ -1625,9 +1625,9 @@ def test_cli_adding_a_tool_the_profile_already_has_restores_the_earlier_list(
 def test_cli_a_glob_brings_back_a_tool_excluded_from_the_profile(
     tmp_path: Path,
 ) -> None:
-    """``+r*`` after ``-read`` brings ``read`` back; the exclusion is applied first.
+    """``+re*`` after ``-read`` brings ``read`` back; the exclusion is applied first.
 
-    Replaying ``-read,+r*`` through the profile resolver rejects the pair, and
+    Replaying ``-read,+re*`` through the profile resolver rejects the pair, and
     the exit then keeps the profile's list. ``read`` was already removed from
     the tools chosen before the profile, so the restored list starts at
     ``save`` and the glob adds ``read`` back.
@@ -1638,14 +1638,13 @@ def test_cli_a_glob_brings_back_a_tool_excluded_from_the_profile(
     assert entered.returncode == 0, entered.stderr
     logdir = tmp_path / "logs" / "resume-fmt"
     assert "read" not in _saved(logdir)["tools"]
-    edited = _run_cli(tmp_path, "again", tools="+r*")
+    edited = _run_cli(tmp_path, "again", tools="+re*")
     assert edited.returncode == 0, edited.stderr
     for args in (["--agent-profile", "default"], []):
         run = _run_cli(tmp_path, *args, "again", tools=None)
         assert run.returncode == 0, run.stderr
         assert _saved(logdir)["tools"] == [
             "save",
-            "rag",
             "read",
             "recall",
             "request_tool_change",
