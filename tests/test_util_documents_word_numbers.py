@@ -592,3 +592,31 @@ def test_level_without_a_label_gets_no_bullet(tmp_path: Path, style: str) -> Non
     convert_file(path, tmp_path / "none.md")
     converted = (tmp_path / "none.md").read_text().splitlines()
     assert [line for line in converted if line] == ["plain", "- point", "- unknown"]
+
+
+def test_only_a_bullet_that_draws_something_is_marked(tmp_path: Path) -> None:
+    path = _word(
+        tmp_path / "bullets.docx",
+        _p("empty", 1) + _p("picture", 2) + _p("unnamed", 3),
+        numbering=_abstract(0, _level(0, "bullet", ""))
+        + _abstract(1, _level(0, "bullet", "", '<w:lvlPicBulletId w:val="0"/>'))
+        + _abstract(2, '<w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl>')
+        + _num(1, 0)
+        + _num(2, 1)
+        + _num(3, 2),
+    )
+    assert _lines(path) == ["empty", "- picture", "- unnamed"]
+
+
+def test_label_of_a_paragraph_has_a_limit(tmp_path: Path) -> None:
+    """Or a small file with many paragraphs would fill the disk when converted."""
+    path = _word(
+        tmp_path / "long.docx",
+        _p("x", 1) * 50,
+        numbering=_abstract(0, _level(0, "lowerLetter", "%1" * 50, start=700))
+        + _num(1, 0),
+    )
+    convert_file(path, tmp_path / "long.txt")
+    lines = (tmp_path / "long.txt").read_text().splitlines()
+    assert len(lines) == 50
+    assert all(line.endswith(" x") and len(line) == 202 for line in lines)

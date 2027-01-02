@@ -942,7 +942,7 @@ def _docx_number_paragraphs(
                 del count[n]
 
         p.set(_DOCX_LEVEL, str(level))
-        if rule.fmt != "bullet":
+        if rule.fmt != "bullet" or not rule.text:
             p.set(_DOCX_NUMBER, _docx_label(level, levels, count))
 
 
@@ -958,7 +958,9 @@ def _docx_label(
         fmt = "decimal" if rule.legal else lvl.fmt
         return _docx_count(count.get(n, lvl.start), fmt)
 
-    return re.sub(r"%([1-9])", value, rule.text).strip()
+    # Nine levels of real numbers fit. A label repeats in every paragraph, so an
+    # endless one would make a small file expand without limit.
+    return re.sub(r"%([1-9])", value, rule.text).strip()[:200]
 
 
 def _docx_ilvl(value: str | None) -> int:
@@ -987,6 +989,9 @@ def _docx_levels(el: ET.Element) -> dict[int, _DocxLevel]:
             level.fmt = _attr(props["numFmt"], "val") or "decimal"
         if "lvlText" in props:
             level.text = (_attr(props["lvlText"], "val") or "")[:100]
+        if "lvlPicBulletId" in props or "lvlText" not in props:
+            # A picture, or a bullet that doesn't say which: still a bullet.
+            level.text = level.text or ("\u2022" if level.fmt == "bullet" else "")
         if "pStyle" in props:
             level.style = _attr(props["pStyle"], "val")
         if "lvlRestart" in props:
