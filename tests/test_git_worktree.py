@@ -553,6 +553,64 @@ def test_cleanup_names_the_branch_that_has_the_commits(
         assert {"new.py", "b.py"} & set(names)
 
 
+def _drop_head_reflog(worktree: Path) -> None:
+    git_dir = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    (git_dir / "logs" / "HEAD").unlink()
+
+
+def test_cleanup_keeps_owned_commits_when_head_reflog_is_gone(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """core.logAllRefUpdates off, or an expired HEAD log, must not drop a commit."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    subprocess.run(["bash", "-ec", _COMMIT], cwd=wt, capture_output=True, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _drop_head_reflog(wt)
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"
+    contained = subprocess.run(
+        ["git", "branch", "--contains", commit],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "sub" in contained
+
+
+def test_cleanup_keeps_a_recreated_branch_when_head_reflog_is_gone(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """The branch created at the commit is the work, even with no HEAD reflog."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    script = f"git checkout -q --detach; {_COMMIT}; git branch -D sub; git checkout -q -b sub"
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _drop_head_reflog(wt)
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"
+    contained = subprocess.run(
+        ["git", "branch", "--contains", commit],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "sub" in contained
+
+
 def test_cleanup_keeps_the_folder_when_commits_cannot_be_saved(
     git_repo: Path, tmp_path: Path
 ) -> None:

@@ -674,22 +674,32 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
         args = ("merge-base", "--is-ancestor", ancestor, commit)
         return git(*args, ok=(0, 1)).returncode == 0
 
-    # Deleting the branch and creating it again starts its reflog at the new
-    # tip, so "no commits since creation" is true of a branch that *is* the
-    # work. The worktree's own HEAD reflog still starts at the commit it opened
-    # on; a tip that was not already in that history has to be kept.
-    opened = ""
+    # A recreated branch's reflog starts at the new tip, and deleting HEAD's
+    # log makes `git reflog HEAD` show that same line. Neither is the commit
+    # this worktree was opened on. The main worktree's HEAD is: a commit it
+    # does not contain was made here.
+    main_head = ""
 
     def already_here(commit: str) -> bool:
-        nonlocal opened
-        if not opened:
-            shown = git(
-                "reflog", "show", "--format=%H", "HEAD", ok=(0, 1)
-            ).stdout.split()
-            opened = shown[-1] if shown else "-"
-        if opened == "-" or commit == opened:
-            return True
-        return contains(opened, commit)
+        nonlocal main_head
+        if not main_head:
+            common = git(
+                "rev-parse", "--path-format=absolute", "--git-common-dir"
+            ).stdout.strip()
+            main_head = (
+                git(
+                    "--git-dir",
+                    common,
+                    "rev-parse",
+                    "--verify",
+                    "HEAD^{commit}",
+                    ok=(0, 1),
+                ).stdout.strip()
+                or "-"
+            )
+        if main_head == "-":
+            return False
+        return contains(main_head, commit)
 
     owned_ref = f"refs/heads/{owned}"
     head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
