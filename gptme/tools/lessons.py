@@ -36,6 +36,8 @@ from ..lessons.commands import lesson
 from ..lessons.index import active_matches
 from ..lessons.selector import (
     _selector_env,
+    budget_order,
+    cap_always_apply,
     configured_guards,
     is_protected_lesson,
     refine_matches,
@@ -649,6 +651,17 @@ def _auto_include_lessons(
     ]
     # Drop inactive manifest stubs before the budgets, so they take no slot.
     new_matches = active_matches(index, new_matches)
+    new_matches = budget_order(new_matches, _is_holdout_lesson)
+    guards = configured_guards()
+    included_rules = sum(
+        lesson.metadata.always_apply
+        and str(lesson.path) in stats.unique_lessons
+        and not _is_holdout_lesson(lesson, guards)
+        for lesson in candidates
+    )
+    new_matches = cap_always_apply(
+        new_matches, included_rules, max_lessons, _is_holdout_lesson
+    )
 
     # Limit to remaining session budget
     remaining_budget = max_lessons - len(stats.unique_lessons)
@@ -675,9 +688,12 @@ def _auto_include_lessons(
     rendered_items: list[dict[str, Any]] = []
     for match in new_matches:
         lesson = match.lesson
-        n_keywords = sum(not m.startswith("bm25:") for m in match.matched_by)
-        reasons = [f"{n_keywords} keyword(s)"] if n_keywords else []
-        if n_keywords < len(match.matched_by):
+        matched_by = [m for m in match.matched_by if m != "always_apply"]
+        n_keywords = sum(not m.startswith("bm25:") for m in matched_by)
+        reasons = ["always applies"] if len(matched_by) < len(match.matched_by) else []
+        if n_keywords:
+            reasons.append(f"{n_keywords} keyword(s)")
+        if n_keywords < len(matched_by):
             reasons.append("title/description text")
         text = (
             f"\n## {lesson.title}\n"
