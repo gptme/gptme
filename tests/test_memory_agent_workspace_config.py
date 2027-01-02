@@ -52,6 +52,20 @@ def test_another_agents_workspace_is_skipped(agent, workspace, subfolder):
     assert agent_roots(workspace / subfolder) == []
 
 
+def test_own_workspace_keeps_it_in_subfolders(agent):
+    (agent / "gptme.toml").write_text('[agent]\nname = "Mine"\n')
+    (agent / "src").mkdir()
+    assert agent_roots(agent / "src") == [agent / "memory"]
+
+
+def test_another_agent_inside_the_own_workspace_is_skipped(agent):
+    (agent / "gptme.toml").write_text('[agent]\nname = "Mine"\n')
+    other = agent / "projects" / "other"
+    other.mkdir(parents=True)
+    (other / "gptme.toml").write_text('[agent]\nname = "Other"\n')
+    assert agent_roots(other) == []
+
+
 def test_unreadable_project_config_is_skipped(agent, workspace):
     (workspace / "gptme.toml").write_text("[agent\n")
     assert agent_roots(workspace) == []

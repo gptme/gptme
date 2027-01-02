@@ -83,7 +83,8 @@ def _configured_agent_workspace(workspace: Path) -> str:
 
     A project's config doesn't count: a cloned repository must not pull a folder
     from elsewhere into the prompt. Another agent's workspace is skipped, so the
-    memories of one agent stay out of the other's.
+    memories of one agent stay out of the other's. The nearest agent workspace
+    decides whose a folder is.
     """
     from ..config import get_config, get_project_config
     from ..config.env_table import env_table_get
@@ -92,7 +93,10 @@ def _configured_agent_workspace(workspace: Path) -> str:
     value = env_table_get(get_config().user.env, ENV_AGENT_WORKSPACE)
     if not isinstance(value, str) or not value.strip():
         return ""
+    configured = (workspace / Path(value.strip()).expanduser()).resolve()
     for folder in (workspace, *workspace.parents):
+        if folder == configured:
+            break
         try:
             project = get_project_config(folder, quiet=True)
         except InvalidConfigError:
