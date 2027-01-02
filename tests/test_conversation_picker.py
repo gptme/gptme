@@ -160,6 +160,8 @@ PASTE = [ESC, *b"[200~"]
         ([DOWN, *PASTE], b"Hi,\rline 2\r\x1b[201~", -1, "Hi,\nline 2\n"),
         ([DOWN, *PASTE], b"\r\rHi\x1b[201~", -1, "\n\nHi"),
         ([*PASTE, DOWN, ENTER], b"\r\x1b[201~", 1, ""),
+        # its control characters are text, not keys
+        (PASTE, b"ab\bcd \x1b[31mred\x1b[201~", -1, "ab\bcd \x1b[31mred"),
         # Enter opens the marked chat, also when somebody types on at once
         ([DOWN, ENTER], b"continue\r", 1, ""),
         ([DOWN, ENTER], b"\r", 1, ""),
@@ -176,6 +178,24 @@ def test_paste_and_enter_with_more_input_waiting(
     os.write(terminal, waiting)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
     assert run_menu(keys) == (index, text)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
+def test_a_paste_that_pauses_arrives_whole(monkeypatch):
+    """Over a slow connection, the rest of a paste came after the menu had closed."""
+    import threading
+    import tty
+
+    terminal, stdin = os.openpty()
+    tty.setcbreak(stdin)
+    os.write(terminal, b"Hello")
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
+    rest = threading.Timer(0.3, os.write, (terminal, b"\rworld\x1b[201~"))
+    rest.start()
+    try:
+        assert run_menu(PASTE) == (-1, "Hello\nworld")
+    finally:
+        rest.join()
 
 
 def test_on_windows_the_menu_only_chooses(logs, monkeypatch):
@@ -204,6 +224,7 @@ def test_on_windows_the_menu_only_chooses(logs, monkeypatch):
         ("one\r\rtwo\n", "one\n\ntwo\n"),
         ("a\x1b[D\x1b[1;5Cb\x1bOPc\x01", "abc"),
         ("\tx = 1", "\tx = 1"),
+        ("a\x1b[200~b\bc\x1b[201~d\x7f\x7f!", "ab\b!"),
     ],
 )
 def test_keys_typed_before_the_prompt_opens(typed, text):

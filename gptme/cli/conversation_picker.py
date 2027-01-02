@@ -26,22 +26,29 @@ def _ask_number(count: int) -> int:
         print(f"Enter a number from 0 to {count - 1}.")
 
 
+# Asks the terminal to mark pasted text, and the marks it then puts around the text
+PASTE_ON, PASTE_OFF = "\x1b[?2004h", "\x1b[?2004l"
+PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
+_PASTED = re.compile(
+    f"{re.escape(PASTE_START)}(.*?)(?:{re.escape(PASTE_END)}|$)", re.DOTALL
+)
+
+
 def _apply_keys(typed: str) -> str:
     """The text that typing or pasting this leaves in a prompt."""
-    typed = typed.replace("\r\n", "\n").replace("\r", "\n")
-    typed = re.sub(r"\x1b(\[[0-?]*[ -/]*[@-~]|O.)?", "", typed)  # arrows and the like
     text: list[str] = []
-    for char in typed:
-        if char in "\x7f\b":  # Backspace
-            del text[-1:]
-        elif char >= " " or char in "\n\t":
-            text.append(char)
+    for i, part in enumerate(_PASTED.split(typed)):
+        part = part.replace("\r\n", "\n").replace("\r", "\n")
+        if i % 2:  # between the marks of a paste: text, whatever it contains
+            text.extend(part)
+            continue
+        part = re.sub(r"\x1b(\[[0-?]*[ -/]*[@-~]|O.)?", "", part)  # arrows and the like
+        for char in part:
+            if char in "\x7f\b":  # Backspace
+                del text[-1:]
+            elif char >= " " or char in "\n\t":
+                text.append(char)
     return "".join(text)
-
-
-# Asks the terminal to mark pasted text, and what it then sends before the text
-PASTE_ON, PASTE_OFF = "\x1b[?2004h", "\x1b[?2004l"
-PASTE_START = "\x1b[200~"
 
 
 class _TypedQuestion(Container[int]):
@@ -56,6 +63,7 @@ class _TypedQuestion(Container[int]):
 
     def __init__(self) -> None:
         self.text = ""
+        self._input = ""  # what ``text`` comes from, with the marks of a paste
         self._decoder = codecs.getincrementaldecoder("utf-8")("ignore")
         self._escape = ""  # a key the menu doesn't know, such as ESC [ 1 ; 5 A,
         # as far as it has arrived
@@ -87,9 +95,10 @@ class _TypedQuestion(Container[int]):
         return True
 
     def _has_pasted_text(self) -> bool:
+        self._input = PASTE_START
         self.add_waiting_input()
         if not self.text.strip():
-            self.text = ""
+            self.text = self._input = ""
         return bool(self.text)
 
     def add_waiting_input(self) -> None:
@@ -98,15 +107,23 @@ class _TypedQuestion(Container[int]):
         import termios
         import tty
 
+        self._input = self._input or self.text
         fd = sys.stdin.fileno()
         before = termios.tcgetattr(fd)
         try:
             tty.setcbreak(fd, termios.TCSANOW)  # the default would discard it
-            while select.select([fd], [], [], 0.05)[0] and (data := os.read(fd, 4096)):
-                self.text += self._decoder.decode(data)
+            while select.select([fd], [], [], self._patience())[0] and (
+                data := os.read(fd, 4096)
+            ):
+                self._input += self._decoder.decode(data)
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, before)
-        self.text = _apply_keys(self.text)
+        self.text = _apply_keys(self._input)
+
+    def _patience(self) -> float:
+        """Seconds without input that end it. A paste can pause, as over SSH."""
+        in_paste = self._input.rfind(PASTE_START) > self._input.rfind(PASTE_END)
+        return 2 if in_paste else 0.05
 
 
 def pick_log(limit: int = 20) -> Path:
