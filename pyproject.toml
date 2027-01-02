@@ -58,7 +58,7 @@ dependencies = [
     # evals
 
     # datascience essentials
-    "pillow",  # non-optional, needed for image scaling in vision
+    "pillow>=10.1",  # non-optional, needed for image scaling in vision
 
     # server (also imported at module scope by the Anthropic provider)
     "pydantic>=2.13.4,<3",
