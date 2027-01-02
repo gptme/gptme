@@ -90,7 +90,9 @@ def ask(messages, *responses, model="gpt-6.1-sol", account="acc"):
     replies = iter(responses)
 
     def post(*args, **kwargs):
-        sent.append(json.loads(json.dumps(kwargs["json"]))["input"])
+        system_prompt, *conversation = json.loads(json.dumps(kwargs["json"]))["input"]
+        assert system_prompt["role"] == "developer"
+        sent.append(conversation)
         return next(replies)
 
     auth = SubscriptionAuth(

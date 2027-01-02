@@ -1156,8 +1156,11 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     responses_create.assert_called_once()
     kwargs = responses_create.call_args.kwargs
     assert kwargs["model"] == "gpt-5"
-    assert kwargs["instructions"] == "You are concise."
-    assert kwargs["input"] == [{"role": "user", "content": "Say hello."}]
+    assert "instructions" not in kwargs  # see with_instructions
+    assert kwargs["input"] == [
+        {"role": "developer", "content": "You are concise."},
+        {"role": "user", "content": "Say hello."},
+    ]
     assert kwargs["store"] is False
     assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()

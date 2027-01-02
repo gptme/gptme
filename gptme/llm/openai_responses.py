@@ -394,10 +394,10 @@ def _route_system_text(
 ) -> None:
     """Place a system message so the cacheable request prefix stays stable.
 
-    Leading system messages (before any conversation item) form the static
-    ``instructions``. Later ones (time updates, token warnings, hook-injected
-    notices) are kept in place as ``developer`` input items. Folding them into
-    ``instructions`` rewrites the very top of the prompt whenever one appears,
+    Leading system messages (before any conversation item) form the static system
+    prompt, sent first (``with_instructions``). Later ones (time updates, token
+    warnings, hook-injected notices) are kept in place as ``developer`` input
+    items. Folding them into the system prompt rewrites the very top of the prompt whenever one appears,
     which invalidates the provider's prefix cache for the whole conversation
     (cache read collapses to the static system prompt on that turn).
     """
@@ -405,6 +405,20 @@ def _route_system_text(
         items.append({"role": "developer", "content": text})
     else:
         instructions_parts.append(text)
+
+
+def with_instructions(
+    input_items: list[dict[str, Any]], instructions: str | None
+) -> list[dict[str, Any]]:
+    """Put the system prompt in front of ``input_items`` as a ``developer`` item.
+
+    In the top-level ``instructions`` field, GPT-6.2 and newer never read it from
+    the prompt cache, so every call paid for the whole system prompt again. As the
+    first input item it is cached on every model, and Codex sends it that way too.
+    """
+    if instructions is None:
+        return input_items
+    return [{"role": "developer", "content": instructions}, *input_items]
 
 
 def _messages_dicts_to_responses_input(
