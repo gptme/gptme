@@ -21,7 +21,7 @@ def cmd_summarize(ctx: CommandContext) -> None:
 
     msgs = prepare_messages(ctx.manager.log.messages)
     msgs = [m for m in msgs if not m.hide]
-    print_msg(llm.summarize(msgs))
+    print_msg(llm.summarize(msgs), requested=True)
 
 
 def _complete_replay(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]:
@@ -102,7 +102,7 @@ def cmd_replay(ctx: CommandContext) -> None:
 
     for msg in messages_to_replay:
         for reply_msg in execute_msg(msg):
-            print_msg(reply_msg, oneline=False)
+            print_msg(reply_msg, oneline=False, requested=True)
 
 
 def _replay_tool(log, tool_name: str) -> None:

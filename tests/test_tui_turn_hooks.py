@@ -1,0 +1,210 @@
+"""The TUI compacts, runs end-of-turn hooks and shows command output as `gptme` does."""
+
+import asyncio
+import os
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("textual")
+
+from click.testing import CliRunner
+
+from gptme.config import setup_config_from_cli
+from gptme.hooks import HookType, register_hook, unregister_hook
+from gptme.init import init
+from gptme.llm.models import set_default_model
+from gptme.logmanager import LogManager
+from gptme.message import Message, get_output_format, set_output_format
+from gptme.tools import init_tools
+from gptme.tui.app import AssistantMessage, ChatInput, GptmeApp
+
+
+@pytest.fixture
+def make_app(tmp_path):
+    init(
+        "mock/echo", interactive=True, tool_allowlist=["shell"], tool_format="markdown"
+    )
+    set_default_model("mock/echo")
+    init_tools(["shell"])
+    before = get_output_format()
+    set_output_format("quiet")
+    yield lambda msgs=(): GptmeApp(
+        LogManager(list(msgs), logdir=tmp_path / "conv", lock=False),
+        tool_format="markdown",
+        workspace=tmp_path,
+    )
+    set_output_format(before)
+
+
+@pytest.fixture
+def hook():
+    added = []
+
+    def add(kind: HookType, func):
+        register_hook(f"test.{kind.name}", kind, func)
+        added.append((f"test.{kind.name}", kind))
+
+    yield add
+    for name, kind in added:
+        unregister_hook(name, kind)
+
+
+async def _until(pilot, condition):
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.02)
+        await pilot.pause()
+
+
+async def _send(app, pilot, text: str) -> None:
+    app.query_one("#input", ChatInput).text = text
+    await pilot.press("enter")
+
+
+def _screen(app: GptmeApp) -> str:
+    return "\n".join(
+        "".join(segment.text for segment in strip)
+        for strip in app.screen._compositor.render_strips()
+    )
+
+
+def _replies(app: GptmeApp) -> list[str]:
+    return [m.content for m in app.manager.log if m.role == "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_hooks_run_and_their_messages_show(make_app, hook):
+    calls = []
+
+    def say(kind):
+        def run(manager, **kwargs):
+            calls.append(kind)
+            # like a hook that only informs: nothing for the model to answer
+            yield Message("system", f"from {kind}", metadata={"context_only": True})
+
+        return run
+
+    for kind in (HookType.TURN_PRE, HookType.STEP_POST, HookType.TURN_POST):
+        hook(kind, say(kind.name))
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and _replies(app))
+        await pilot.pause()
+        screen = _screen(app)
+    assert calls == ["TURN_PRE", "STEP_POST", "TURN_POST"]
+    for kind in calls:
+        assert f"from {kind}" in screen
+    assert len(_replies(app)) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_gets_to_fix_failed_checks(make_app, hook):
+    failures = iter(["2 checks failed"])
+
+    def check(manager, **kwargs):
+        for failure in failures:
+            yield Message("system", failure)
+
+    hook(HookType.TURN_POST, check)
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and _replies(app))
+    roles = [m.role for m in app.manager.log]
+    assert roles == ["user", "assistant", "system", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_stops_a_slow_hook(make_app, hook):
+    started = []
+
+    def slow(manager, **kwargs):
+        started.append(1)
+        for _ in range(500):
+            time.sleep(0.01)
+        yield Message("system", "never")
+
+    hook(HookType.TURN_POST, slow)
+    app = make_app()
+    async with app.run_test() as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: started)
+        await pilot.press("ctrl+c")
+        await _until(pilot, lambda: not app.generating)
+        assert app.state == "idle"
+    assert started == [1]
+    assert app.manager.log[-1].content == "Interrupted by user"
+
+
+@pytest.mark.asyncio
+async def test_long_conversation_is_compacted(make_app, monkeypatch):
+    """With the real compaction: the model writes a summary, then a view replaces the log."""
+    monkeypatch.setattr(
+        "gptme.tools.autocompact.hook.get_context_budget", lambda *a, **k: 3000
+    )
+    history = [
+        Message(role, f"{i} " + "some words " * 500)
+        for i in range(20)
+        for role in ("user", "assistant")
+    ]
+    app = make_app([Message("system", "You are a bot"), *history])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and app.manager.current_view)
+        await pilot.pause()
+        shown = [w.content for w in app.query(AssistantMessage)]
+    assert len(app.manager.log) < len(history)
+    assert len(shown) < 20  # the screen follows the log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/summarize", "/replay last"])
+async def test_command_output_is_shown(make_app, monkeypatch, command):
+    monkeypatch.setattr(
+        "gptme.llm.summarize", lambda msgs: Message("system", "THE OUTPUT")
+    )
+    monkeypatch.setattr(
+        "gptme.tools.execute_msg", lambda msg: [Message("system", "THE OUTPUT")]
+    )
+    app = make_app([Message("user", "x"), Message("assistant", "```shell\nls\n```")])
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, command)
+        await _until(pilot, lambda: not app.generating)
+        await pilot.pause(0.1)
+        assert "THE OUTPUT" in _screen(app)
+
+
+@pytest.mark.parametrize("fork", [True, False])
+def test_exit_names_the_conversation_you_are_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fork: bool
+) -> None:
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    monkeypatch.chdir(tmp_path)
+    setup_config_from_cli(
+        workspace=tmp_path, logdir=logs / "conv", model="openai/gpt-4o"
+    )
+    (logs / "conv/conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    for name in ("init", "init_logging", "set_output_format"):
+        monkeypatch.setattr(tui_main, name, lambda *args, **kwargs: None)
+    finished = []
+    monkeypatch.setattr(
+        tui_main, "_finish_session", lambda app, name: finished.append(name)
+    )
+    monkeypatch.setattr(tui_main, "_quiet_sigint_during_shutdown", nullcontext)
+    monkeypatch.setattr(
+        GptmeApp, "run", lambda self, **kw: fork and self.manager.fork("forked")
+    )
+    result = CliRunner().invoke(tui_main.main, ["--resume", "conv"])
+    assert result.exit_code == 0, result.output
+    name = "forked" if fork else "conv"
+    assert finished == [name]  # /restart reopens this one
+    assert f"gptme-tui -n {name} " in result.output
+    assert os.path.isdir(logs / name)

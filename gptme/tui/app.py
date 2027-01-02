@@ -73,6 +73,8 @@ from textual.worker import Worker, WorkerState
 from ..chat import (
     StepPersister,
     _close_interrupted_tool_calls,
+    _should_prompt_for_input,
+    _trigger_turn_post,
     maybe_start_auto_naming,
     step,
 )
@@ -115,6 +117,7 @@ from ..llm.recovery import (
 from ..logmanager import LogManager
 from ..message import Message, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
+from ..step_follow_up import StepFollowUp
 from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
 from ..tools.base import find_json_end, get_tool_format
@@ -150,6 +153,7 @@ from ..util.terminal import (
     title_sequence,
 )
 from ..util.tokens import len_tokens
+from ..util.turn_state import mid_turn_hook_msg
 from ..util.unrun_results import correction_after_step
 from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
@@ -6241,6 +6245,7 @@ class GptmeApp(App):
             with contextlib.suppress(ValueError):
                 max_steps = int(max_steps_str)
         step_count = 0
+        follow_up = StepFollowUp()
         invocation_id = self._active_skill_invocation_id
         outcome: SkillPhase = "abandoned"
         error_type: str | None = None
@@ -6250,6 +6255,7 @@ class GptmeApp(App):
             if turn_msgs := trigger_hook(HookType.TURN_PRE, manager=manager):
                 for msg in turn_msgs:
                     manager.append(msg)
+                    self.call_from_thread(self._on_step_message, msg)
             while True:
                 # step() itself does not run this lifecycle boundary. Keep
                 # cancel/steer and completion hooks consistent with the CLI.
@@ -6265,6 +6271,7 @@ class GptmeApp(App):
                     self.call_from_thread(self._on_step_message, msg)
                 if self._interrupt_event.is_set() or self._quitting:
                     break
+                follow_up.before_step(manager)
                 self.call_from_thread(self._begin_stream)
                 interrupted = False
                 interrupt_recorded = False
@@ -6360,6 +6367,15 @@ class GptmeApp(App):
                     logger.warning("Failed to start auto-naming", exc_info=True)
                 if turn_ended:  # on an empty reply, before the step limit counts it
                     outcome = "completed"
+                    self._run_hooks(manager, _trigger_turn_post)
+                    break
+
+                def finish_step(manager: LogManager) -> None:
+                    for msg in trigger_hook(HookType.STEP_POST, manager=manager):
+                        manager.append(mid_turn_hook_msg(msg))
+                    follow_up.after_step(manager)
+
+                if not self._run_hooks(manager, finish_step):
                     break
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
@@ -6385,10 +6401,14 @@ class GptmeApp(App):
                         # must not say done either. The user is back at the
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
+                    self._run_hooks(manager, _trigger_turn_post)
                     break
+                goes_on = follow_up.goes_on(manager)
                 # A reply that reports what no tool did gets one more step.
-                if correction := correction_after_step(
-                    manager.log.messages, self.workspace
+                if not follow_up.compacting and (
+                    correction := correction_after_step(
+                        manager.log.messages, self.workspace
+                    )
                 ):
                     manager.append(correction)
                     self.call_from_thread(self._on_step_message, correction)
@@ -6396,12 +6416,17 @@ class GptmeApp(App):
                 # continue stepping while the last assistant msg has runnable tools
                 if response is None:
                     break
-                if not any(
-                    t.is_runnable or t.call_id
-                    for t in ToolUse.iter_from_content(response.content)
-                ):
+                if not goes_on:
                     if response.content.strip():
                         outcome = "completed"
+                    before = len(manager.log)
+                    if (
+                        self._run_hooks(manager, _trigger_turn_post)
+                        and len(manager.log) > before
+                        and not _should_prompt_for_input(manager.log, manager)
+                    ):
+                        outcome = "abandoned"  # unless the next step ends well
+                        continue  # e.g. failed checks, for the model to fix
                     break
                 # Steering: prompts queued meanwhile join the turn now, so the
                 # next step sees them instead of waiting for the turn to end.
@@ -6411,6 +6436,8 @@ class GptmeApp(App):
             # complete tool is filtered out in interactive TUI mode, but a
             # resumed autonomous conversation may still have it loaded
             outcome = "completed"
+            with contextlib.suppress(SessionCompleteException):
+                self._run_hooks(manager, _trigger_turn_post)
             self.call_from_thread(self._show_info, "Session marked complete.")
         except Exception as e:
             outcome = "failed"
@@ -6433,6 +6460,37 @@ class GptmeApp(App):
         # on_worker_state_changed, which fires only after this thread has
         # fully exited self._chat_ctx — dispatching from here would make the
         # next worker re-enter a still-entered Context and crash.
+
+    def _run_hooks(
+        self, manager: LogManager, run: Callable[[LogManager], None]
+    ) -> bool:
+        """Run hooks between steps or after a turn, and show what they add.
+
+        In the worker. Ctrl+C stops them like a step, since they can take long
+        (compaction asks the model, checks run commands). False if it did.
+        """
+        view, before = manager.current_view, len(manager.log)
+        self._step_processes = start_tracking()
+        try:
+            with self._step_lock:
+                if self._interrupt_event.is_set() or self._quitting:
+                    return False
+                self._in_step = True
+            run(manager)
+        except KeyboardInterrupt:
+            self._interrupt_event.set()
+        finally:
+            self._leave_step()
+            self._restore_terminal()
+        if interrupted := self._interrupt_event.is_set():
+            self._terminal_outcome = "idle"
+            manager.append(Message("system", INTERRUPT_CONTENT))
+        if manager.current_view != view:  # compacted: the log is another one
+            self.call_from_thread(self._rebuild_chat)
+        else:
+            for msg in manager.log.messages[before:]:
+                self.call_from_thread(self._on_step_message, msg)
+        return not interrupted
 
     def _on_retry(self, notice: RetryNotice) -> None:
         """Discard only the failed attempt's preview before streaming restarts.
