@@ -818,19 +818,11 @@ class KernelBackend:
         if extra_env:
             start_kwargs["env"] = extra_env
         try:
-            self._km.start_kernel(**start_kwargs)
-            self._kc = self._km.client()
-            self._kc.start_channels()
-            self._kc.wait_for_ready(timeout=30)
+            # No second try for uv: without a network it takes 8 s to give up, and
+            # the fallback below comes next. So a port taken from a uv kernel, which
+            # is rare, still ends in gptme's Python.
+            self._start_kernel(start_kwargs, retry=not using_uv)
         except Exception as exc:
-            if self._kc is not None:
-                # Stop the failed client's channels before replacing it, so
-                # repeated failures don't leak sockets and heartbeat threads.
-                with contextlib.suppress(Exception):
-                    self._kc.stop_channels()
-                self._kc = None
-            with contextlib.suppress(Exception):
-                self._km.shutdown_kernel(now=True)
             if using_uv and default_kernel_argv is not None:
                 # The uv path can fail (e.g. an offline environment with no warm
                 # uv cache). Retry with the default spec so a working kernel is
@@ -844,17 +836,8 @@ class KernelBackend:
                 if self._km.kernel_spec is not None:
                     self._km.kernel_spec.argv = default_kernel_argv
                 try:
-                    self._km.start_kernel(**start_kwargs)
-                    self._kc = self._km.client()
-                    self._kc.start_channels()
-                    self._kc.wait_for_ready(timeout=30)
+                    self._start_kernel(start_kwargs, retry=True)
                 except Exception as exc2:
-                    if self._kc is not None:
-                        with contextlib.suppress(Exception):
-                            self._kc.stop_channels()
-                        self._kc = None
-                    with contextlib.suppress(Exception):
-                        self._km.shutdown_kernel(now=True)
                     raise RuntimeError(f"Kernel failed to start: {exc2}") from exc2
             else:
                 raise RuntimeError(f"Kernel failed to start: {exc}") from exc
@@ -895,6 +878,42 @@ class KernelBackend:
         # Register the guard only once the kernel is up and bootstrapped, so a
         # failed start never leaves _started set with a half-initialized kernel.
         self._watch_memory()
+
+    def _start_kernel(self, start_kwargs: dict, *, retry: bool) -> None:
+        """Start ``self._km`` and wait until it answers; clean up if it doesn't.
+
+        With *retry*, a kernel that ends before it answers is started once more.
+        jupyter_client picks free ports, and the kernel opens them about a second
+        later. If another program took one in between, the kernel ends with
+        "Address already in use". The second start picks new ports.
+        """
+        from jupyter_client import KernelManager
+
+        assert self._km is not None
+        try:
+            self._km.start_kernel(**start_kwargs)
+            self._kc = self._km.client()
+            self._kc.start_channels()
+            self._kc.wait_for_ready(timeout=30)
+        except Exception as exc:
+            ended = isinstance(exc, RuntimeError) and not self._km.is_alive()
+            if self._kc is not None:
+                # Stop the failed client's channels before replacing it, so
+                # repeated failures don't leak sockets and heartbeat threads.
+                with contextlib.suppress(Exception):
+                    self._kc.stop_channels()
+                self._kc = None
+            with contextlib.suppress(Exception):
+                self._km.shutdown_kernel(now=True)
+            if not (retry and ended):
+                raise
+            logger.warning("Kernel ended while starting (%s); trying once more", exc)
+            # A manager keeps its ports for life, so this needs a new one.
+            spec = self._km.kernel_spec
+            self._km = KernelManager()
+            if spec is not None:
+                self._set_kernel_cmd(spec.argv)
+            self._start_kernel(start_kwargs, retry=False)
 
     def _watch_memory(self) -> None:
         """Have the shell memory guard watch the kernel's process group.

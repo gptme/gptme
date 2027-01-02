@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextvars
 import shlex
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -19,6 +21,17 @@ from gptme.tools import ToolUse
 from gptme.tools.save import execute_save_impl
 from gptme.tools.shell import get_shell
 from gptme.util.workspace import current_workspace, get_sandbox_root
+
+
+def wait_for_threads_since(before: set[threading.Thread]) -> None:
+    """Wait until every thread started since ``before`` has ended.
+
+    Not with join(): the list also holds threads that are only just starting.
+    """
+    deadline = time.monotonic() + 5
+    while left := set(threading.enumerate()) - before:
+        assert time.monotonic() < deadline, left
+        time.sleep(0.01)
 
 
 @pytest.mark.slow
@@ -355,9 +368,7 @@ def test_plain_background_job_survives_worker_exit(
         while shell.process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert shell.process.poll() is not None
-        for thread in set(threading.enumerate()) - before:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        wait_for_threads_since(before)
 
     try:
         contextvars.Context().run(run)
@@ -388,9 +399,7 @@ def test_transferred_background_failure_is_reported(
             assert get_shell().run("(sleep 0.6; exit 7) &")[0] == 0
         job = list_background_jobs()[-1]
         assert job.process.wait(timeout=5) == 7
-        for thread in set(threading.enumerate()) - before:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        wait_for_threads_since(before)
 
     try:
         contextvars.Context().run(run)
@@ -454,9 +463,7 @@ def test_background_output_cannot_become_job_pids(
             assert "diagnostic" in "".join(jobs[0].stderr_buffer)
         else:
             assert not jobs
-        for thread in set(threading.enumerate()) - before:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        wait_for_threads_since(before)
 
     try:
         contextvars.Context().run(run)
@@ -510,9 +517,7 @@ def test_job_handoff_needs_no_writable_workspace(
         assert (tmp_path / "result").read_text().strip() == "survived"
         if enumeration_fails:
             assert "enumeration" in "".join(jobs[0].stderr_buffer)
-        for thread in set(threading.enumerate()) - before:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        wait_for_threads_since(before)
 
     try:
         contextvars.Context().run(run)
@@ -582,9 +587,7 @@ def test_disowned_binary_output_survives_worker_exit(
         deadline = time.monotonic() + 5
         while not (tmp_path / "result").exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        for thread in set(threading.enumerate()) - before:
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        wait_for_threads_since(before)
         assert not failures
         assert (tmp_path / "result").read_text() == "finished"
 

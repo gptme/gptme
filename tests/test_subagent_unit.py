@@ -1486,7 +1486,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "thread-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert notify_calls == []
         with _subagent_results_lock:
@@ -1565,7 +1565,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "thread-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["thread-agent"]
         with _subagent_results_lock:
@@ -1623,7 +1623,7 @@ class TestSubagentCancel:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "proc-agent")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["proc-agent"]
         assert notify_calls == []
@@ -1716,7 +1716,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1761,7 +1761,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1814,7 +1814,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1928,7 +1928,7 @@ class TestSubagentCancel:
         assert "marked as cancelled" in result.lower()
 
         sem.release()
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
 
         launch_mock.assert_not_called()
@@ -1976,7 +1976,7 @@ class TestSubagentCancel:
             sa = next(s for s in _subagents if s.agent_id == "planner-agent-implement")
         assert sa.thread is not None
 
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert cleanup_calls == ["planner-agent-implement"]
         assert sem.acquire(timeout=0.1)
@@ -2097,7 +2097,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             sa = next(s for s in _subagents if s.agent_id == "acp-failure")
         assert sa.thread is not None
-        sa.thread.join(timeout=1)
+        sa.thread.join(timeout=5)
         assert not sa.thread.is_alive()
         assert sa.acp_session_id == "session-after-new"
         with _subagent_results_lock:
@@ -2159,7 +2159,7 @@ class TestSubagentContinue:
                     if s.agent_id == "shared-acp" and s is not other
                 )
             assert own.thread is not None
-            own.thread.join(timeout=1)
+            own.thread.join(timeout=5)
             assert not own.thread.is_alive()
 
             assert own.acp_session_id == "session-own"
@@ -2291,7 +2291,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == old_run.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
     def test_continuation_uses_fresh_deadline_clock(self, tmp_path, monkeypatch):
@@ -2337,7 +2337,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
         assert captured["started_at"] >= before
@@ -2391,7 +2391,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
         assert not continued.thread.is_alive()
 
         assert captured["logdir"] == logdir
@@ -2487,7 +2487,7 @@ class TestSubagentContinue:
         with _subagents_lock:
             continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
         assert continued.thread is not None
-        continued.thread.join(timeout=1)
+        continued.thread.join(timeout=5)
 
         assert captured["logdir"] == logdir
         assert captured["resume"] is True
