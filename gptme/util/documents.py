@@ -670,7 +670,8 @@ def _docx_blocks(
         if marks:
             for el in elements:
                 _docx_mark_struck(el)
-            # After the strikes: the address is ours, not part of the crossed-out text.
+            # After the strikes, which stop at a link that gets an address: the
+            # address is ours, not part of the crossed-out text.
             _docx_mark_links(elements, _docx_link_targets(r, part))
 
     notes = [
@@ -1981,7 +1982,8 @@ def _odf(r: _ZipReader) -> DocumentText:
         # may have others with the same names.
         for part, styles in ((root, (shared, root)), (shared, (shared,))):
             odt_mark_struck(part, *styles)
-            # After the strikes: the address is ours, not part of the crossed-out text.
+            # After the strikes, which stop at a link that gets an address: the
+            # address is ours, not part of the crossed-out text.
             odt_mark_links(part, _address_behind, MAX_CHARS // 2)
         odt_numberer(shared, root)(root)
         comments = odt_take_comments(root, _odf_text)
