@@ -512,7 +512,12 @@ def setup_config_from_cli(
     if allowlist_spec is not None:
         # Resolve registry plugins before expanding relative defaults or
         # validating plugin names; TUI init() otherwise discovers them too late.
-        if not discover_plugins and allowlist_spec.startswith(("+", "-")):
+        # A flag composed with an exact setting is no longer relative here, but
+        # its names still come from the registry.
+        if not discover_plugins and (
+            allowlist_spec.startswith(("+", "-"))
+            or (tool_allowlist or "").startswith(("+", "-"))
+        ):
             from ..init import _init_plugins
             from ..util.env_file import load_user_dotenv
 

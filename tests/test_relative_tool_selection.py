@@ -1642,3 +1642,39 @@ def test_relative_flag_sees_the_setting_of_a_saved_chat_without_plugin_discovery
     )
     assert resumed.chat
     assert resumed.chat.tools == ["read"]
+
+
+def test_relative_flag_over_an_exact_setting_still_discovers_plugins_late(
+    tmp_path, monkeypatch
+):
+    """Without discovery up front, a plugin tool must load before names are checked."""
+    from gptme.plugins import registry
+    from gptme.plugins.plugin import GptmePlugin
+
+    plugin = GptmePlugin(
+        name="late-test", tools=[ToolSpec(name="late_plugin_tool", desc="plugin")]
+    )
+    monkeypatch.setattr(registry, "_all_plugins", [])
+
+    def discover(**kwargs):
+        registry._all_plugins[:] = [plugin]
+        return [plugin]
+
+    monkeypatch.setattr("gptme.plugins.discover_all_plugins", discover)
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    resumed = setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist="+late_plugin_tool",
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        discover_plugins=False,
+    )
+    registry._all_plugins.clear()
+    assert resumed.chat
+    assert resumed.chat.tools == ["read", "late_plugin_tool"]
