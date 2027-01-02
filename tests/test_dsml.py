@@ -340,3 +340,12 @@ def test_normalize_dsml_ignores_native_syntax_inside_reasoning():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert [t.kwargs for t in tooluses] == [{"command": "echo hi"}]
+
+
+def test_normalize_dsml_no_reasoning_prose_between_dsml_not_executed():
+    first = _block("shell", _param("command", "ls", "true"))
+    second = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"{first}\nThat is the format; to delete use:\n{second}\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out

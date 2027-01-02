@@ -54,13 +54,13 @@ def _execution_allowed(content: str, pos: int) -> bool:
     close_start = _leading_think_close(content)
     if close_start is None:
         # No reasoning block: allow only a reply that is just the DSML call.
-        stripped = content.strip()
-        return stripped.startswith(_MARKER)
+        return _only_dsml_or_space(content[:pos])
     if close_start == -1 or pos < close_start:
         return True  # inside the leading reasoning block
-    close_end = _THINK_CLOSE_RE.search(content, close_start).end()
+    close_match = _THINK_CLOSE_RE.search(content, close_start)
+    assert close_match is not None
     # After reasoning: only a pure tool-call turn, no visible prose before it.
-    return _only_dsml_or_space(content[close_end:pos])
+    return _only_dsml_or_space(content[close_match.end() : pos])
 
 
 def _only_dsml_or_space(text: str) -> bool:
