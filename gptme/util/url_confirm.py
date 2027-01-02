@@ -22,7 +22,8 @@ _BLANK = re.compile(r"[\s\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufef
 
 # Nothing but the name or number of the site, and maybe a port, before the path.
 _PLAIN_SITE = re.compile(
-    r"https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::\d*)?(?:[/?#]|$)", re.IGNORECASE
+    r"https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::\d*)?(?:[/?#]|$)",
+    re.IGNORECASE | re.ASCII,  # without ASCII, [a-z] also matches a dotless i
 )
 
 # The latest texts pasted into this process that have links among other words.

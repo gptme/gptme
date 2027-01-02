@@ -118,6 +118,8 @@ def test_an_ordinary_address_is_shown_as_it_is(url):
         ("https://sam@example.com/a", "example.com"),
         ("https://sam:pw@example.com:8080/a", "example.com:8080"),
         ("https://straße.example/a", "xn--strae-oqa.example"),
+        ("https://g\u0131thub.com/a", "xn--gthub-n4a.com"),  # a dotless i
+        ("https://\u212aernel.org/a", "kernel.org"),  # the Kelvin sign
         ("https://example.com\\@example.org/a", "example.com"),
     ],
 )
