@@ -1,5 +1,6 @@
 """Charts, comments and hidden parts of PowerPoint and Excel files."""
 
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -175,6 +176,25 @@ def test_damaged_authors_are_not_retried(
     assert text.count("Check this") == num_parts
 
 
+def test_damaged_author_part_leaves_the_names_of_the_others(tmp_path: Path) -> None:
+    path = _deck(
+        tmp_path / "d.pptx",
+        "",
+        _rels((f"{_OFFICE}/comments", "../comments/comment1.xml")),
+        commentAuthors='<l><a id="0" name="Ann"/></l>',
+        commentAuthors2="<broken",
+        **{
+            "comments/comment1": f'<p:cmLst {_NS}><p:cm authorId="0">'
+            "<p:text>Too long</p:text></p:cm></p:cmLst>",
+        },
+    )
+    assert document_to_text(path).text.splitlines()[2:] == [
+        "[Comments]",
+        "[Some comment authors could not be read]",
+        "Ann: Too long",
+    ]
+
+
 def test_chart_categories_are_text_and_can_have_levels(tmp_path):
     levels = (
         "<c:cat><c:multiLvlStrRef><c:multiLvlStrCache>"
@@ -217,6 +237,31 @@ def test_sparse_chart_categories_keep_outer_changes(tmp_path: Path) -> None:
         "|  | 2 |",
         "| 2026 Q3 | 3 |",
     ]
+
+
+def test_long_outer_category_is_not_copied_to_every_row(tmp_path: Path) -> None:
+    rows = 1000
+    levels = (
+        "<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:lvl>"
+        + "".join(f'<c:pt idx="{i}"><c:v>Q</c:v></c:pt>' for i in range(rows))
+        + f'</c:lvl><c:lvl><c:pt idx="0"><c:v>{"x" * 500_000}</c:v></c:pt></c:lvl>'
+        "</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"
+    )
+    path = _deck(
+        tmp_path / "d.pptx",
+        '<c:chart r:id="r1"/>',
+        _rels((f"{_OFFICE}/chart", "../charts/chart1.xml")),
+        **{"charts/chart1": _chart(levels)},
+    )
+    tracemalloc.start()
+    try:
+        doc = document_to_text(path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert doc.truncated
+    assert len(doc.text) <= documents.MAX_CHARS + 100
+    assert peak < 50_000_000  # all copies together are 500 MB
 
 
 def test_scatter_series_keep_their_own_x(tmp_path):

@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import time
 import zipfile
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -1094,10 +1095,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
             parts = dict(_docx_rels(r, target).values())
             if people is None and "threadedComment" in parts:
                 people = {}  # A damaged author part must not be retried per sheet.
-                try:
-                    people.update(_office_people(r, "xl/persons/", "displayName"))
-                except Exception:
-                    out.add("[The comment authors could not be read]\n")
+                if not _office_people(r, people, "xl/persons/", "displayName"):
+                    out.add("[Some comment authors could not be read]\n")
             comments, damaged = _xlsx_comments(r, parts, people or {})
         except Exception:  # as for SmartArt: the cells are still worth reading
             damaged = True
@@ -1184,15 +1183,17 @@ def _xlsx_comments(
 
 
 def _office_people(
-    r: _ZipReader, start: str, name: str
-) -> dict[str | None, str | None]:
-    """Id -> name of the people who commented, from the parts that list them."""
-    return {
-        e.get("id"): e.get(name)
-        for part in r.names()
-        if part.startswith(start) and part.endswith(".xml")
-        for e in r.xml(part)
-    }
+    r: _ZipReader, people: dict[str | None, str | None], start: str, name: str
+) -> bool:
+    """Add id -> name of the people who commented. False if a part is damaged."""
+    complete = True
+    for part in r.names():
+        if part.startswith(start) and part.endswith(".xml"):
+            try:
+                people.update((e.get("id"), e.get(name)) for e in r.xml(part))
+            except Exception:  # the other parts still have names
+                complete = False
+    return complete
 
 
 def _said(author: str | None, text: str, resolved: bool = False) -> str:
@@ -1372,28 +1373,30 @@ def _add_chart(root: ET.Element, out: _Out) -> None:
         )
     out.add(f"[Chart: {title_text}]" if title_text else "[Chart]")
     date1904 = any(_local(e.tag) == "date1904" and _docx_on(e) for e in root)
-    tables: list[tuple[dict[int, str], list[tuple[str, dict[int, str]]]]] = []
+    tables: list[tuple[list[dict[int, str]], list[tuple[str, dict[int, str]]]]] = []
     for ser in _chart_series(root):
         data = {
             _local(e.tag): _chart_points(e, date1904)
             for e in ser
-            if _local(e.tag) in ("tx", "cat", "xVal", "val", "yVal")
+            if _local(e.tag) in ("tx", "val", "yVal")
         }
-        categories = data.get("cat", data.get("xVal", {}))
+        by_kind = {_local(e.tag): e for e in ser}
+        named = by_kind.get("cat", by_kind.get("xVal"))
+        categories = [] if named is None else _chart_levels(named, date1904)
         name = " ".join(data.get("tx", {}).values())
-        if not tables or (categories and tables[-1][0] != categories):
+        if not tables or (any(categories) and tables[-1][0] != categories):
             tables.append((categories, []))
         tables[-1][1].append((name, data.get("val", data.get("yVal", {}))))
     for categories, series in tables:
-        rows = sorted({*categories, *(i for _, values in series for i in values)})
-        if len(rows) * len(series) > MAX_CELLS:
+        inner = categories[0] if categories else {}
+        rows = sorted({*inner, *(i for _, values in series for i in values)})
+        if len(rows) * (len(series) + len(categories[1:])) > MAX_CELLS:
             out.add("[... the data of this chart is too large to show]")
             out.omitted = True
             continue
         out.add_row(["", *(name for name, _ in series)])
-        for i in rows:
-            cells = [categories.get(i, ""), *(v.get(i, "") for _, v in series)]
-            if not out.add_row(cells):
+        for i, label in zip(rows, _chart_labels(categories, rows)):
+            if not out.add_row([label, *(v.get(i, "") for _, v in series)]):
                 return
 
 
@@ -1406,21 +1409,30 @@ def _chart_series(el: ET.Element) -> Iterator[ET.Element]:
             yield from _chart_series(child)
 
 
+def _chart_levels(el: ET.Element, date1904: bool) -> list[dict[int, str]]:
+    """The categories, as position -> text. Of several levels, the inner one first."""
+    levels = [_chart_points_of(e) for e in el.iter() if _local(e.tag) == "lvl"]
+    return levels or [_chart_points(el, date1904)]
+
+
+def _chart_labels(levels: list[dict[int, str]], rows: list[int]) -> Iterator[str]:
+    """The category of each row, such as "2025 Q1" for "Q1" below "2025".
+
+    An outer level is given only where it changes. Made one at a time, because a
+    small file can put one long text above very many rows.
+    """
+    inner, *outer = levels or [{}]
+    changes = [deque(sorted(level.items())) for level in outer]
+    above = [""] * len(outer)
+    for i in rows:
+        for n, ahead in enumerate(changes):
+            while ahead and ahead[0][0] <= i:
+                above[n] = ahead.popleft()[1]
+        yield " ".join(filter(None, [*above[::-1], inner[i]])) if i in inner else ""
+
+
 def _chart_points(el: ET.Element, date1904: bool) -> dict[int, str]:
     """Position -> text or number, from the copy of the data kept in the chart."""
-    levels = [e for e in el.iter() if _local(e.tag) == "lvl"]
-    if levels:
-        # "Q1" below "2025": the inner level comes first, and an outer one is
-        # given only where it changes.
-        points = _chart_points_of(levels[0])
-        for level in levels[1:]:
-            outer = _chart_points_of(level)
-            above = ""
-            for i in sorted(points.keys() | outer.keys()):
-                above = outer.get(i, above)
-                if i in points:
-                    points[i] = f"{above} {points[i]}".strip()
-        return points
     points = _chart_points_of(el)
     if any(_local(e.tag) in ("numCache", "numLit") for e in el.iter()):
         codes = (e.text or "" for e in el.iter() if _local(e.tag) == "formatCode")
@@ -1530,10 +1542,8 @@ def _pptx(r: _ZipReader) -> DocumentText:
                 if people is None:
                     people = {}  # Cache failure too, rather than retry per slide.
                     for prefix in ("ppt/commentAuthors", "ppt/authors"):
-                        try:
-                            people.update(_office_people(r, prefix, "name"))
-                        except Exception:
-                            out.add("[The comment authors could not be read]")
+                        if not _office_people(r, people, prefix, "name"):
+                            out.add("[Some comment authors could not be read]")
                 for comment in _pptx_comments(r, part, people):
                     out.add(comment)
             except Exception:  # as for SmartArt: the slides are still worth reading
