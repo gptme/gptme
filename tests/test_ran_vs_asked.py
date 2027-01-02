@@ -19,6 +19,7 @@ from gptme.util.ran_vs_asked import (
     _NOTICE_OPEN,
     count_notices,
     ran_vs_asked_notice,
+    steps_taken,
 )
 
 RUN = Message("assistant", "```shell\npython check_viewer.py\n```")
@@ -40,6 +41,10 @@ def _setup(monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     _set_interactive(monkeypatch, False)
+    # Another test's chat loop may have left its count in this context.
+    token = steps_taken.set(None)
+    yield
+    steps_taken.reset(token)
 
 
 def _set_interactive(monkeypatch, interactive: bool) -> None:
@@ -259,6 +264,80 @@ def test_no_notice_when_it_would_hit_the_step_limit(
     else:
         with pytest.raises(SessionCompleteException):
             _complete(manager)
+
+
+@pytest.mark.parametrize("limit", ["4", "10"])
+def test_a_resumed_request_has_its_own_step_budget(
+    monkeypatch, tmp_path, limit: str
+) -> None:
+    """Replies saved by an earlier run don't count towards GPTME_MAX_STEPS."""
+    import importlib
+
+    chat = importlib.import_module("gptme.chat")  # gptme.chat is also a function
+    monkeypatch.setenv("GPTME_MAX_STEPS", limit)
+    manager = _log(tmp_path, *[RUN, Message("system", "ok")] * 10)
+    replies = ["Done.\n```complete\n```", "Checked.\n```complete\n```"]
+    seen = []
+
+    def step(log, *args, **kwargs):
+        # The same hook call and order as the real step(): hook, then the reply.
+        seen.extend(_complete(manager))
+        yield Message("assistant", replies.pop(0))
+        yield Message("system", _TASK_COMPLETE_MSG)
+
+    monkeypatch.setattr(chat, "step", step)
+    with pytest.raises(SessionCompleteException):
+        chat._process_message_conversation(manager, False, "markdown", None)
+    assert len(seen) == 1
+    assert count_notices(list(manager.log.messages)) == 1
+
+
+@pytest.mark.parametrize(
+    ("tool_format", "content"),
+    [
+        ("tool", '@ipython(call_1): {"code": "import viewer; viewer.main()"}'),
+        ("xml", "<tool-use>\n<ipython>\nimport viewer\n</ipython>\n</tool-use>"),
+    ],
+)
+def test_a_call_to_an_unavailable_tool_is_not_reported_as_run(
+    monkeypatch, tool_format: ToolFormat, content: str
+) -> None:
+    from gptme.tools import execute_msg, get_tool
+
+    monkeypatch.setattr(
+        "gptme.tools.get_tool",
+        lambda name: None if name == "ipython" else get_tool(name),
+    )
+    set_tool_format(tool_format)
+    try:
+        call = Message("assistant", content, metadata={"tool_format": tool_format})
+        assert ran_vs_asked_notice([call, *execute_msg(call)]) is None
+    finally:
+        set_tool_format("markdown")
+
+
+def test_a_call_after_ctrl_c_is_not_reported_as_run(monkeypatch) -> None:
+    from gptme.tools import execute_msg
+    from gptme.tools.base import ToolUse
+
+    def interrupted(self, **kwargs):
+        raise KeyboardInterrupt
+        yield
+
+    monkeypatch.setattr(ToolUse, "execute", interrupted)
+    set_tool_format("tool")
+    try:
+        call = Message(
+            "assistant",
+            '@shell(call_1): {"command": "sleep 60"}\n'
+            '@shell(call_2): {"command": "python viewer.py"}',
+        )
+        notice = ran_vs_asked_notice([call, *execute_msg(call)])
+    finally:
+        set_tool_format("markdown")
+    assert notice is not None
+    assert "sleep 60" in notice.content
+    assert "python viewer.py" not in notice.content
 
 
 @pytest.mark.parametrize("native", [False, True])

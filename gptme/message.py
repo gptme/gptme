@@ -433,7 +433,8 @@ class MessageMetadata(TypedDict, total=False):
     approval_source: str
     risk_class: str
     approval_reason: str
-    # "denied": the call did not run (policy block, user skip, aborted edit);
+    # "denied": the call did not run (policy block, user skip, aborted edit,
+    # unavailable tool, or a Ctrl-C before its turn came);
     # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]

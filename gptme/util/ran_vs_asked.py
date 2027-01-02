@@ -13,6 +13,7 @@ it is given once per request and survives compaction and resume.
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -22,6 +23,10 @@ _NOTICE_OPEN = "<system>Before you finish, compare what ran with what was asked.
 _RUN_TOOLS = frozenset({"shell", "ipython", "tmux"})
 _LISTED_FIRST, _LISTED_LAST = 5, 10
 _MAX_COMMAND_CHARS = 160
+
+# Steps the running chat loop has counted towards GPTME_MAX_STEPS. A resumed
+# request starts again at 0, so its saved replies don't tell. None: no such loop.
+steps_taken: ContextVar[int | None] = ContextVar("steps_taken", default=None)
 
 
 def _shorten(line: str) -> str:
@@ -43,10 +48,12 @@ def _commands(episode: list[Message]) -> list[str]:
         # Indices (and sometimes call IDs) are reused in later assistant messages.
         denied_ids = set()
         denied_indices = set()
+        result_indices = set()
         for result in episode[i + 1 :]:
             if result.role in {"assistant", "user"}:
                 break
             metadata = result.metadata or {}
+            result_indices.add(metadata.get("tool_call"))
             if metadata.get("tool_status") == "denied":
                 if result.call_id is not None:
                     denied_ids.add(result.call_id)
@@ -60,6 +67,13 @@ def _commands(episode: list[Message]) -> list[str]:
             if tu.call_id in denied_ids or index in denied_indices:
                 continue
             if tu.tool not in _RUN_TOOLS:
+                continue
+            # An XML call to an unavailable tool gets no result at all.
+            if (
+                tu.call_id is None
+                and index not in result_indices
+                and not tu.is_runnable
+            ):
                 continue
             # Native tool calls carry the command in kwargs, not in content.
             kwargs = tu.kwargs or {}
@@ -117,7 +131,10 @@ def _reaches_step_limit(episode: list[Message]) -> bool:
         limit = int(os.environ["GPTME_MAX_STEPS"])
     except (KeyError, ValueError):
         return False
-    return sum(m.role == "assistant" for m in episode) + 1 >= limit
+    taken = steps_taken.get()
+    if taken is None:
+        taken = sum(m.role == "assistant" for m in episode)
+    return taken + 1 >= limit
 
 
 def ran_vs_asked_notice(episode: list[Message]) -> Message | None:

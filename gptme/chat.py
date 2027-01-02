@@ -980,6 +980,9 @@ def _process_message_conversation(
             )
     step_count = 0
     from .step_follow_up import StepFollowUp
+    from .util.ran_vs_asked import steps_taken
+
+    steps_taken.set(step_count)
 
     follow_up = StepFollowUp()
     persister = StepPersister(manager)
@@ -1097,6 +1100,7 @@ def _process_message_conversation(
 
         # Check step limit (GPTME_MAX_STEPS)
         step_count += 1
+        steps_taken.set(step_count)
         if max_steps is not None and step_count >= max_steps:
             if not is_output_json() and not is_output_quiet():
                 console.log(f"Reached max steps limit ({max_steps}), stopping.")
