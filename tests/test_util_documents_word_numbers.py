@@ -620,3 +620,22 @@ def test_label_of_a_paragraph_has_a_limit(tmp_path: Path) -> None:
     lines = (tmp_path / "long.txt").read_text().splitlines()
     assert len(lines) == 50
     assert all(line.endswith(" x") and len(line) == 202 for line in lines)
+
+
+@pytest.mark.parametrize("damaged", ["num", "style"])
+def test_rules_without_an_id_do_not_number_plain_text(
+    tmp_path: Path, damaged: str
+) -> None:
+    num = _num(1, 0)
+    path = _word(
+        tmp_path / "damaged.docx",
+        _p("plain") + _p("numbered", 1) + _p("plain"),
+        numbering=_abstract(0, _level(0, "decimal", "%1."))
+        + num
+        + (num.replace(' w:numId="1"', "") if damaged == "num" else ""),
+        styles='<w:style w:type="paragraph"><w:pPr><w:numPr><w:numId w:val="1"/>'
+        "</w:numPr></w:pPr></w:style>"
+        if damaged == "style"
+        else "",
+    )
+    assert _lines(path) == ["plain", "1. numbered", "plain"]

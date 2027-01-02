@@ -869,6 +869,8 @@ def _docx_number_paragraphs(
     default_style = None
     for style in style_root if style_root is not None else ():
         style_id = _attr(style, "styleId")
+        if style_id is None:
+            continue
         based[style_id] = next(
             (_attr(e, "val") for e in style if _local(e.tag) == "basedOn"), None
         )
@@ -892,7 +894,7 @@ def _docx_number_paragraphs(
             num_id = num_id if num_id is not None else own[name][0]
             ilvl = ilvl if ilvl is not None else own[name][1]
             name = based[name]
-        if num_id not in nums:
+        if num_id is None or num_id not in nums:  # a damaged num has no id either
             continue
         abstract, overrides, starts = nums[num_id]
         linked: set[str | None] = set()
