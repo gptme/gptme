@@ -37,7 +37,7 @@ name = {name}
 files = [
   {readme},
   "AGENTS.md",
-  "gptme.toml"
+  {config}
 ]
 
 [lessons]
@@ -184,6 +184,20 @@ def _confirm(message: str, default: bool = True) -> bool:
 def _toml_string(value: str) -> str:
     """Render ``value`` as a quoted, correctly escaped TOML string."""
     return tomlkit.string(value).as_string()
+
+
+def _render_gptme_toml(name: str, readme: str, config_path: str) -> str:
+    """The scaffold's config, listing ``config_path`` as its own prompt file.
+
+    Prompt files are looked up from the project root, so a config kept in
+    ``.github/`` names itself there. Each value is quoted on its own, which keeps
+    a project name that looks like a path from being rewritten.
+    """
+    return GPTME_TOML_TEMPLATE.format(
+        name=_toml_string(name),
+        readme=_toml_string(readme),
+        config=_toml_string(config_path),
+    )
 
 
 def _find_obstacle(path: Path, *, target: Path) -> tuple[str, Path] | None:
@@ -369,17 +383,13 @@ def _scaffold_project(
 
     # Project files. A project with a README.rst keeps it as its only README.
     readme = _existing_readme(target) or "README.md"
-    gptme_toml = GPTME_TOML_TEMPLATE.format(
-        name=_toml_string(name), readme=_toml_string(readme)
-    )
     github_toml = target / ".github" / "gptme.toml"
     if github_toml.is_file() and not (target / "gptme.toml").exists():
         # gptme reads this one only while there is none in the root, so a root
         # file would shadow the project's config instead of replacing it.
         _create_file(
             github_toml,
-            # Prompt files are looked up from the project root.
-            gptme_toml.replace('"gptme.toml"', '".github/gptme.toml"'),
+            _render_gptme_toml(name, readme, ".github/gptme.toml"),
             target=target,
             # A linked .github is shared with other projects: keep its config.
             overwrite=overwrite
@@ -387,7 +397,10 @@ def _scaffold_project(
         )
     else:
         _create_file(
-            target / "gptme.toml", gptme_toml, target=target, overwrite=overwrite
+            target / "gptme.toml",
+            _render_gptme_toml(name, readme, "gptme.toml"),
+            target=target,
+            overwrite=overwrite,
         )
     _create_file(
         target / "AGENTS.md",

@@ -96,6 +96,25 @@ def test_init_force_keeps_the_config_in_a_linked_dot_github(tmp_path: Path):
     assert (repo / "AGENTS.md").is_file()
 
 
+def test_init_force_keeps_a_project_named_like_the_config_file(tmp_path: Path):
+    """A name that reads like a path must not make the config list itself twice."""
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    project_config = repo / ".github/gptme.toml"
+    project_config.write_text('prompt = "MARKER"\n')
+    result = _run(tmp_path, "gptme-init", "--force", "--name", "gptme.toml", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    text = project_config.read_text()
+    assert "MARKER" not in text
+    parsed = tomlkit.parse(text)
+    assert parsed["agent"]["name"] == "gptme.toml"
+    files = list(parsed["prompt"]["files"])
+    assert ".github/gptme.toml" in files
+    assert "gptme.toml" not in files
+    for name in files:
+        assert (repo / name).is_file(), name
+
+
 def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
     pytest.importorskip("flask")
     result = _run(tmp_path, "gptme-server", "serve", "--port", "23877", config="[env\n")
