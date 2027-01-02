@@ -1563,3 +1563,39 @@ def test_cli_relative_edit_of_a_profile_keeps_a_missing_saved_tool(
     assert "## read" in context
     assert "## todo" in context
     assert "## shell" not in context
+
+
+@pytest.mark.slow
+def test_cli_profile_glob_addition_restores_the_tools_chosen_before_it(
+    tmp_path: Path,
+) -> None:
+    """``--tools '+r*'`` on explorer must not stick when the profile is left.
+
+    The glob matches ``read``, which the profile already has. The saved list
+    deduplicates that; the exit comparison has to use the same list.
+    """
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read,save")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == ["read", "save"]
+
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="+r*")
+    assert entered.returncode == 0, entered.stderr
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        # The glob stays, applied to the list from before the profile.
+        # ``chats`` was the profile's, so it does not.
+        assert _saved(logdir)["tools"] == [
+            "read",
+            "save",
+            "rag",
+            "recall",
+            "request_tool_change",
+            "restart",
+        ]
+        context = _provider_context(tmp_path)
+        assert "## save" in context
+        assert "## chats" not in context
+        assert "## shell" not in context
+        assert "EXPLORER mode" not in context

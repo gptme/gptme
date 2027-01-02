@@ -237,9 +237,15 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
         # Only additions are new input. Existing saved files may have vanished.
         selection = apply_spec_to_profile_tools(spec, tools)
         normalized_added = _normalize_tool_allowlist(list(added)) or []
-        return [
-            t for t in selection.split(",") if t and t not in added
-        ] + normalized_added
+        # A glob such as ``r*`` expands to names the profile already has.
+        # Drop the pattern, keep each name once, or the exit comparison
+        # disagrees with the deduplicated list that was saved.
+        return list(
+            dict.fromkeys(
+                [t for t in selection.split(",") if t and t not in added]
+                + normalized_added
+            )
+        )
     return _saved_form_strict(tools, spec)
 
 
