@@ -53,7 +53,9 @@ def _execution_allowed(content: str, pos: int) -> bool:
     """Whether a DSML call at *pos* belongs to reasoning/pure tool-call content."""
     close_start = _leading_think_close(content)
     if close_start is None:
-        return False
+        # No reasoning block: allow only a reply that is just the DSML call.
+        stripped = content.strip()
+        return stripped.startswith(_MARKER)
     if close_start == -1 or pos < close_start:
         return True  # inside the leading reasoning block
     close_end = _THINK_CLOSE_RE.search(content, close_start).end()
@@ -91,11 +93,20 @@ def _existing_native_calls(
 ) -> list[tuple[str, Any]]:
     from ..tools.base import find_json_end, toolcall_re
 
+    reasoning_end = 0
+    leading = _LEADING_THINK_RE.match(content)
+    if leading:
+        close = _THINK_CLOSE_RE.search(content, leading.end())
+        reasoning_end = close.end() if close else len(content)
     calls: list[tuple[str, Any]] = []
     for match in toolcall_re.finditer(content):
         start = match.start(3)
         end = find_json_end(content, start)
-        if end is None or _starts_inside(match.start(), fence_ranges):
+        if (
+            end is None
+            or match.start() < reasoning_end
+            or _starts_inside(match.start(), fence_ranges)
+        ):
             continue
         try:
             kwargs = json.loads(content[start:end])

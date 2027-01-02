@@ -451,14 +451,6 @@ def apply_cache_control(
 
 
 _THINK_TAG_RE = re.compile(r"</?think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
-_THINK_TAG_CANDIDATES = (
-    "<think>",
-    "</think>",
-    "<thinking>",
-    "</thinking>",
-    "<think redacted>",
-    "</think redacted>",
-)
 
 
 def sanitize_think_delimiters(content: str) -> str:
@@ -485,8 +477,18 @@ class ThinkDelimiterSanitizer:
 
     @staticmethod
     def _could_be_think_tag(tail: str) -> bool:
-        low = tail.lower()
-        return any(tag.startswith(low) for tag in _THINK_TAG_CANDIDATES)
+        if not tail.startswith("<"):
+            return False
+        rest = tail[1:].removeprefix("/")
+        parts = rest.lower().split(None, 1)
+        word = parts[0] if parts else ""
+        if not ("think".startswith(word) or "thinking".startswith(word)):
+            return False
+        if word not in ("think", "thinking"):
+            return len(parts) <= 1
+        if len(parts) == 1:
+            return True
+        return "redacted".startswith(parts[1].lstrip())
 
     def feed(self, chunk: str) -> str:
         data = self._buf + chunk

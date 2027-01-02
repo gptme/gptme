@@ -313,3 +313,30 @@ def test_normalize_dsml_handles_function_calls_wrapper():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(call_dsml_" in out
+
+
+def test_normalize_dsml_pure_content_call_without_reasoning():
+    block = _block("shell", _param("command", "echo hi", "true"))
+    out = normalize_dsml_tool_calls(block, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
+
+
+def test_think_sanitizer_handles_flagship_redacted_forms_split():
+    from gptme.llm.utils import ThinkDelimiterSanitizer
+
+    sanitizer = ThinkDelimiterSanitizer()
+    out = "".join(
+        sanitizer.feed(c) for c in ["a</thinking red", "acted>b<think\nred", "acted>c"]
+    )
+    assert out == "abc"
+
+
+def test_normalize_dsml_ignores_native_syntax_inside_reasoning():
+    block = _block("shell", _param("command", "echo hi", "true"))
+    content = (
+        f'<think>\nEarlier: @shell(call_1): {{"command": "ls"}}\n{block}\n</think>\n'
+    )
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [{"command": "echo hi"}]
