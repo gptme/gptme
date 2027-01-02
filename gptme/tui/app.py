@@ -18,7 +18,14 @@ import os.path
 import re
 import signal
 import sys
-from collections.abc import Awaitable, Callable, Generator, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 
 try:
@@ -28,6 +35,7 @@ except ImportError:
 import threading
 import time
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
@@ -46,6 +54,7 @@ from rich.text import Text
 from textual import events
 from textual._arrange import DockArrangeResult
 from textual.app import App, ComposeResult
+from textual.await_complete import AwaitComplete
 from textual.binding import Binding
 from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -1166,6 +1175,29 @@ def _user_rich_markdown(content: str) -> RichMarkdown:
     return markdown
 
 
+def _mark_ends(blocks: Iterable[MarkdownBlock]) -> Iterator[MarkdownBlock]:
+    """Give the first and the last of the blocks, at each level, a class.
+
+    For the stylesheet, instead of ``:first-child`` and ``:last-child``: with
+    those, Textual styles all blocks of a message again whenever one is added.
+    """
+    previous: MarkdownBlock | None = None
+    for block in blocks:
+        block._blocks[:] = _mark_ends(block._blocks)
+        if previous is None:
+            block.add_class("first-block", update=False)
+        else:
+            yield previous
+        previous = block
+    if previous is not None:
+        previous.add_class("last-block", update=False)
+        yield previous
+
+
+# blocks that a new ChatMarkdown mounts before it lets keys and frames through
+MARKDOWN_PIECE = 10
+
+
 class ChatMarkdown(Markdown):
     """Markdown that tells when its first render is done.
 
@@ -1177,6 +1209,43 @@ class ChatMarkdown(Markdown):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.rendered = asyncio.Event()
+
+    def update(self, markdown: str) -> AwaitComplete:
+        """Render the text. The first time, a few blocks at a time.
+
+        Textual mounts up to 200 blocks in one go and draws no frame until all
+        are styled. At the end of a long answer, when the finished message
+        replaces the streamed one, typed keys waited about a second for it.
+        Nobody sees the unfinished pieces (see the class docstring).
+        """
+        if self.children:
+            return super().update(markdown)
+        self._theme = self.app.theme
+        self._markdown = markdown
+        self._table_of_contents = None
+        parser = (self._parser_factory or partial(MarkdownIt, "gfm-like"))()
+
+        async def render() -> None:
+            async with self.lock:
+                tokens = await asyncio.to_thread(parser.parse, markdown)
+                if self.children:  # from an update just before this one
+                    await self.remove_children()
+                blocks = self._parse_markdown(tokens)
+                while piece := list(islice(blocks, MARKDOWN_PIECE)):
+                    await self.mount_all(piece)
+                    await asyncio.sleep(0)
+            lines = markdown.splitlines()
+            self._last_parsed_line = len(lines) - (1 if lines and lines[-1] else 0)
+            self.post_message(
+                Markdown.TableOfContentsUpdated(
+                    self, self.table_of_contents
+                ).set_sender(self)
+            )
+
+        return AwaitComplete(render())
+
+    def _parse_markdown(self, tokens: Iterable[Token]) -> Iterable[MarkdownBlock]:
+        return _mark_ends(super()._parse_markdown(tokens))
 
     def on_markdown_table_of_contents_updated(
         self, event: Markdown.TableOfContentsUpdated
@@ -3922,11 +3991,11 @@ class GptmeApp(App):
         text-style: bold;
         content-align: left middle;
     }
-    .message MarkdownHeader:first-child {
+    .message MarkdownHeader.first-block {
         margin-top: 0;
     }
     /* the rest of a streamed text (StreamProse): not the first block there */
-    .message .continues > MarkdownHeader:first-child {
+    .message .continues > MarkdownHeader.first-block {
         margin-top: 1;
     }
     .message Static {
@@ -3978,7 +4047,7 @@ class GptmeApp(App):
     .message MarkdownFence > Label {
         padding: 0 1;
     }
-    .message MarkdownBlock:last-child {
+    .message MarkdownBlock.last-block {
         margin-bottom: 0;
     }
     .info {
