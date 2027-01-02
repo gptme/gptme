@@ -90,6 +90,7 @@ Create `.md` files in any of these directories (lessons are indexed from all tha
 - `./skills/` - Project-specific skills
 - `./.gptme/lessons/` - Hidden project-local lessons
 - `./.gptme/skills/` - Hidden project-local skills
+- `./.claude/skills/`, `./.agents/skills/` - Project skills written for other agents
 
 **Requirements:**
 1. Add YAML frontmatter with keywords and/or tools (lessons) OR name/description (skills)

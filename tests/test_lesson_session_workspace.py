@@ -8,7 +8,7 @@ import pytest
 from gptme.config import Config, get_project_config, set_config
 from gptme.config.user import UserConfig
 from gptme.lessons.index import LessonIndex
-from gptme.memory.match import _lesson_search_dirs
+from gptme.memory.match import lesson_candidates
 from gptme.tools.shell import set_workspace_cwd
 
 
@@ -27,7 +27,12 @@ def workspaces(tmp_path, monkeypatch):
     ]
     for root in roots:
         for relative in relative_dirs:
-            (root / relative).mkdir(parents=True, exist_ok=True)
+            directory = root / relative
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"probe-{relative.replace('/', '-')}.md").write_text(
+                f"---\nmatch:\n  keywords: [workspace probe]\n---\n# {relative}\n"
+                "Keep this lesson.\n"
+            )
         (root / "plugins/demo/tools").mkdir()
         (root / "plugins/demo/__init__.py").write_text("")
         (root / "gptme.toml").write_text(
@@ -52,11 +57,14 @@ def test_lesson_roots_stay_in_the_session(workspaces, memory_fallback):
         context.run(set_config, config)
         context.run(set_workspace_cwd, str(workspace))
         if memory_fallback:
-            discovered = context.run(_lesson_search_dirs, (), True)
+            # The public matcher owns project config through discovery/indexing;
+            # its private directory helper now requires that config already loaded.
+            lessons = context.run(lesson_candidates, include_default=True)
+            resolved_dirs = {lesson.path.parent.resolve() for lesson in lessons}
             assert config.project is None
         else:
             discovered = context.run(LessonIndex._default_dirs)
-        resolved_dirs = {path.resolve() for path in discovered}
+            resolved_dirs = {path.resolve() for path in discovered}
 
         assert {workspace / name for name in relative_dirs} <= resolved_dirs
         for other in roots:

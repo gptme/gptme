@@ -763,6 +763,129 @@ def test_match_lessons_flag_reads_project_config_lesson_dirs(lesson_env, monkeyp
     assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
 
 
+@pytest.mark.parametrize("source", ["env", "user-config", "project-config", "cli"])
+def test_match_lessons_keeps_explicit_extra_dir_with_project_alias(
+    lesson_env, monkeypatch, source
+):
+    """A project alias must not hide a library the user explicitly enabled."""
+    workspace = lesson_env.parent / "workspace"
+    workspace.mkdir()
+    (workspace / "skills").symlink_to(lesson_env, target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    args = ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"]
+    if source == "env":
+        monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", str(lesson_env))
+    elif source == "user-config":
+        from gptme.config import get_config
+        from gptme.config.models import LessonsConfig
+
+        monkeypatch.setattr(
+            get_config().user, "lessons", LessonsConfig(dirs=[str(lesson_env)])
+        )
+    elif source == "project-config":
+        (workspace / "gptme.toml").write_text(
+            f'[lessons]\ndirs = ["{lesson_env.as_posix()}"]\n'
+        )
+    else:
+        args.extend(["--lesson-dir", str(lesson_env)])
+    result = CliRunner().invoke(util_main, args, input=INCIDENT_PEER_MESSAGE)
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.stdout)["hits"]
+    assert hit["path"] == str(lesson_env / "infrastructure/trajectory-persistence.md")
+
+
+@pytest.mark.parametrize("cached_stream", [False, True])
+def test_match_lessons_warnings_leave_json_stdout_clean(
+    lesson_env, monkeypatch, cached_stream
+):
+    """Discovery diagnostics must not mix with machine-readable hook output."""
+    monkeypatch.chdir(lesson_env.parent)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", str(lesson_env.parent / "missing"))
+
+    class StdoutHandler(logging.Handler):
+        def emit(self, record):
+            sys.stdout.write(self.format(record) + "\n")
+
+    def invoke_with_handler():
+        root = logging.getLogger()
+        handler = (
+            logging.StreamHandler(sys.stdout) if cached_stream else StdoutHandler()
+        )
+        level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.INFO)
+        try:
+            return CliRunner().invoke(
+                util_main,
+                ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"],
+                input=INCIDENT_PEER_MESSAGE,
+            )
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(level)
+
+    # Cache the handler's stdout under the CLI capture, not pytest's outer stream.
+    import click
+
+    @click.command()
+    def outer():
+        result = invoke_with_handler()
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        assert result.exit_code == 0, result.output
+
+    result = CliRunner().invoke(outer)
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.stdout)["hits"]
+    assert hit["name"] == "trajectory-persistence"
+    assert "directory not found" in result.stderr
+
+
+@pytest.mark.parametrize("already_loaded", [False, True])
+def test_match_lessons_keeps_project_dirs_classified_while_indexing(
+    lesson_env, monkeypatch, already_loaded
+):
+    """The real CLI keeps project-dir policy available to the lesson index."""
+    from gptme.config import get_config, get_project_config
+    from gptme.lessons import index
+
+    workspace = lesson_env.parent / "workspace"
+    write_lesson(workspace / "rules", "infrastructure/trajectory-persistence.md")
+    (workspace / "gptme.toml").write_text('[lessons]\ndirs = ["rules"]\n')
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    config = get_config()
+    original_project = (
+        get_project_config(workspace, quiet=True) if already_loaded else None
+    )
+    monkeypatch.setattr(config, "project", original_project)
+    repository_dirs = index._repository_dirs
+    configured_at_indexing = []
+
+    def record_repository_dirs():
+        result = repository_dirs()
+        configured_at_indexing.append(result[2])
+        return result
+
+    monkeypatch.setattr(index, "_repository_dirs", record_repository_dirs)
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"],
+        input=INCIDENT_PEER_MESSAGE,
+    )
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.output)["hits"]
+    assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
+    assert configured_at_indexing
+    assert all(workspace / "rules" in dirs for dirs in configured_at_indexing)
+    assert config.project is original_project
+
+
 def test_match_manifest_skill_keeps_skill_md_triggers(tmp_path):
     """An index.json stub is read in full: SKILL.md patterns and keywords count."""
     from gptme.lessons.index import clear_cache
