@@ -439,7 +439,14 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     ):
         # Nor because of a setting: nobody asked for another prompt.
         other_tools = False
-        if not (stale or incomplete or other_system or other_context or other_profile):
+        if not (
+            stale
+            or incomplete
+            or other_system
+            or other_context
+            or other_profile
+            or elsewhere
+        ):
             logger.warning(
                 "This conversation is from an older gptme, so its system prompt is "
                 "kept: it may describe other tools than TOOL_ALLOWLIST now allows. "

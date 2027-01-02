@@ -1682,20 +1682,10 @@ def main(
         selected_profile = _resolve_resume_profile(config.chat.agent_profile)
         if selected_profile:
             logger.info(f"Using persisted agent profile: {selected_profile.name}")
-    # GPTME_AGENT_PROFILE changes this run, not the conversation's own limits.
-    own_profile = (
-        get_profile(config.chat.agent_profile)
-        if is_existing_conversation and config.chat.agent_profile
-        else None
-    )
     try:
         tools = init_tools(
             config.chat.tools,
-            read_only=any(
-                profile.behavior.read_only
-                for profile in (selected_profile, own_profile)
-                if profile
-            ),
+            read_only=bool(selected_profile and selected_profile.behavior.read_only),
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e

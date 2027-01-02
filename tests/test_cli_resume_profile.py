@@ -1655,3 +1655,78 @@ def test_cli_a_glob_brings_back_a_tool_excluded_from_the_profile(
         assert "## save" in context
         assert "## chats" not in context
         assert "## shell" not in context
+
+
+def test_env_profile_keeps_a_read_only_profile_when_nothing_was_logged_yet(tmp_path):
+    """A first start that failed saved the profile, but no message."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\n[behavior]\nread_only = true\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    (logdir / "conversation.jsonl").unlink()
+
+    run = _run_cli(
+        tmp_path,
+        "again",
+        tools="read,shell",
+        extra_env={"GPTME_AGENT_PROFILE": "default"},
+    )
+    assert run.returncode == 0, run.stderr
+    assert _saved(logdir)["agent_profile"] == "custom"
+    context = _provider_context(tmp_path)
+    assert "## read" in context
+    assert "## shell" not in context
+
+
+@pytest.mark.parametrize("profile_now", ["deleted", "names no tools"])
+def test_relative_tools_never_widen_the_list_of_a_changed_profile(
+    tmp_path, profile_now
+):
+    """``+todo`` adds to the saved tools, not to the defaults."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    header = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(header + 'tools = ["read"]\n')
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    if profile_now == "deleted":
+        profile.unlink()
+    else:
+        profile.write_text(header)
+
+    for args in (["--tools", "+todo"], [], ["--agent-profile", "default"]):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read", "todo"]
+        assert "## shell" not in _provider_context(tmp_path)
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_configured_tools_say_the_prompt_is_kept_only_when_it_is(tmp_path, moved):
+    """A new workspace replaces a prompt that didn't record its tools."""
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        (row.get("metadata") or {}).pop("prompt_tools", None)
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    other = tmp_path / "other"
+    other.mkdir()
+
+    args = ["-w", str(other)] if moved else []
+    run = _run_cli(
+        tmp_path, *args, "again", tools=None, extra_env={"TOOL_ALLOWLIST": "read"}
+    )
+    assert run.returncode == 0, run.stderr
+    assert len(_generations(_log_rows(tmp_path))) == (1 if moved else 0)
+    assert ("its system prompt is kept" in " ".join(run.stderr.split())) != moved

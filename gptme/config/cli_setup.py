@@ -492,16 +492,19 @@ def setup_config_from_cli(
             and tool_allowlist.startswith(("+", "-"))
         ):
             own = get_profile(existing_chat_config.agent_profile)
-            if own and own.tools is not None:
+            own_tools = own.tools if own else None
+            # The saved list still counts when the profile was deleted or names no
+            # tools any more: changing the defaults instead would widen it.
+            current = (
+                existing_chat_config.tools
+                if existing_chat_config.tools is not None
+                else own_tools
+            )
+            if current is not None:
                 profile_tool_spec = _merge_profile_adjustments(
                     existing_chat_config.profile_tool_spec, tool_allowlist
                 )
                 try:
-                    current = (
-                        existing_chat_config.tools
-                        if existing_chat_config.tools is not None
-                        else own.tools
-                    )
                     if existing_chat_config.implicit_watch:
                         current = [t for t in current if t != "watch"]
                     tool_allowlist = apply_spec_to_profile_tools(
@@ -517,7 +520,9 @@ def setup_config_from_cli(
                             if name in kept_names
                         ]
                 except ValueError as e:
-                    raise ValueError(f"Profile {own.name!r}: {e}") from e
+                    raise ValueError(
+                        f"Profile {existing_chat_config.agent_profile!r}: {e}"
+                    ) from e
         # A typed list takes ownership even when it equals the profile's list.
         saved_profile_tool_spec = (
             canonicalize_relative_spec(profile_tool_spec)
