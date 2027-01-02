@@ -131,7 +131,7 @@ def test_lists_count_on_or_start_again(tmp_path):
         tmp_path / "lists.docx",
         _p("a", 1)
         + _p("b", 1)
-        + _p("same rules, counts on", 2)
+        + _p("same rules, separate list", 2)
         + _p("starts again", 3)
         + _p("and goes on", 3)
         + _p("point", 4)
@@ -146,7 +146,7 @@ def test_lists_count_on_or_start_again(tmp_path):
     assert _lines(path) == [
         "1. a",
         "2. b",
-        "3. same rules, counts on",
+        "1. same rules, separate list",
         "1. starts again",
         "2. and goes on",
         "- point",
@@ -428,3 +428,88 @@ def test_saved_metadata_is_not_used_in_page_parts_or_notes(tmp_path: Path) -> No
         footnotes='<w:footnote w:id="7">' + paragraph.format("Terms") + "</w:footnote>",
     )
     assert _lines(path) == ["[Page header]", "Letterhead", "Main[^1]", "[^1]: Terms"]
+
+
+def test_interleaved_list_instances_keep_independent_counters(tmp_path: Path) -> None:
+    path = _word(
+        tmp_path / "interleaved.docx",
+        _p("first", 1) + _p("second", 1) + _p("other", 2) + _p("third", 1),
+        numbering=_abstract(0, _level(0, "decimal", "%1."))
+        + _num(1, 0)
+        + _num(
+            2,
+            0,
+            '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride>',
+        ),
+    )
+    assert _lines(path) == ["1. first", "2. second", "10. other", "3. third"]
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_numbering_style_link_uses_the_styles_numbering_instance(
+    tmp_path: Path, inherited: bool
+) -> None:
+    path = _word(
+        tmp_path / "style-link.docx",
+        _p("first", 1) + _p("second", 1),
+        numbering='<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="S"/>'
+        "</w:abstractNum>"
+        + _abstract(1, _level(0, "decimal", "%1."))
+        + _num(1, 0)
+        + _num(2, 1),
+        styles=(
+            '<w:style w:type="numbering" w:styleId="S"><w:basedOn w:val="Base"/>'
+            '</w:style><w:style w:type="numbering" w:styleId="Base">'
+            if inherited
+            else '<w:style w:type="numbering" w:styleId="S">'
+        )
+        + '<w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>',
+    )
+    assert _lines(path) == ["1. first", "2. second"]
+
+
+def test_legal_numbering_makes_the_current_level_decimal(tmp_path: Path) -> None:
+    path = _word(
+        tmp_path / "legal.docx",
+        _p("first", 1) + _p("second", 1),
+        numbering=_abstract(0, _level(0, "lowerLetter", "%1.", "<w:isLgl/>"))
+        + _num(1, 0),
+    )
+    assert _lines(path) == ["1. first", "2. second"]
+    out = tmp_path / "legal.txt"
+    assert convert_file(path, out).success
+    assert out.read_text() == "1. first\n2. second"
+
+
+def test_numbering_style_link_preserves_overrides(tmp_path: Path) -> None:
+    def start(value: int) -> str:
+        return (
+            '<w:lvlOverride w:ilvl="0">'
+            f'<w:startOverride w:val="{value}"/></w:lvlOverride>'
+        )
+
+    path = _word(
+        tmp_path / "linked-overrides.docx",
+        _p("linked start", 1) + _p("own start", 3) + _p("counts on", 1),
+        numbering='<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="S"/>'
+        "</w:abstractNum>"
+        + _abstract(1, _level(0, "decimal", "%1."))
+        + _num(1, 0)
+        + _num(2, 1, start(5))
+        + _num(3, 0, start(10)),
+        styles='<w:style w:type="numbering" w:styleId="S"><w:pPr><w:numPr>'
+        '<w:numId w:val="2"/></w:numPr></w:pPr></w:style>',
+    )
+    assert _lines(path) == ["5. linked start", "10. own start", "6. counts on"]
+
+
+def test_cyclic_numbering_style_link_still_reads_text(tmp_path: Path) -> None:
+    path = _word(
+        tmp_path / "linked-cycle.docx",
+        _p("read me", 1),
+        numbering='<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="S"/>'
+        "</w:abstractNum>" + _num(1, 0),
+        styles='<w:style w:type="numbering" w:styleId="S"><w:pPr><w:numPr>'
+        '<w:numId w:val="1"/></w:numPr></w:pPr></w:style>',
+    )
+    assert _lines(path) == ["- read me"]

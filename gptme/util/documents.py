@@ -857,7 +857,7 @@ def _docx_number_paragraphs(
             default_style = style_id
 
     counts: dict[str | None, dict[int, int]] = {}
-    started: set[tuple[str | None, int]] = set()
+
     for p in _docx_live(body):
         if _local(p.tag) != "p":
             continue
@@ -875,8 +875,21 @@ def _docx_number_paragraphs(
         if num_id not in nums:
             continue
         abstract, overrides, starts = nums[num_id]
-        if abstract in links:
-            abstract = by_style_link.get(links[abstract], abstract)
+        linked: set[str | None] = set()
+        while abstract in links and abstract not in linked:
+            linked.add(abstract)
+            name = links[abstract]
+            ancestors: set[str | None] = set()
+            while name in own and own[name][0] is None and name not in ancestors:
+                ancestors.add(name)
+                name = based[name]
+            linked_num = own.get(name, (None, None))[0]
+            if linked_num in nums:
+                abstract, linked_overrides, linked_starts = nums[linked_num]
+                overrides = linked_overrides | overrides
+                starts = linked_starts | starts
+            else:
+                abstract = by_style_link.get(links[abstract], abstract)
         levels = abstracts.get(abstract, {}) | overrides
         level = _docx_ilvl(ilvl)
         if from_style:
@@ -894,13 +907,11 @@ def _docx_number_paragraphs(
         rule = levels.get(level)
         if rule is None:
             continue
-        # Lists with the same rules count on, unless one says where it starts.
-        count = counts.setdefault(abstract, {})
-        first = level in starts and (num_id, level) not in started
-        if level in count and not first:
+        # A numId is a list instance, even when it shares another list's rules.
+        count = counts.setdefault(num_id, {})
+        if level in count:
             count[level] += 1
         else:
-            started.add((num_id, level))
             count[level] = starts.get(level, rule.start)
         for n in [n for n in count if n > level]:
             restart = levels[n].restart if n in levels else None
@@ -921,7 +932,7 @@ def _docx_label(
     def value(match: re.Match[str]) -> str:
         n = int(match[1]) - 1
         lvl = levels.get(n, _DocxLevel())
-        fmt = "decimal" if rule.legal and n != level else lvl.fmt
+        fmt = "decimal" if rule.legal else lvl.fmt
         return _docx_count(count.get(n, lvl.start), fmt)
 
     return re.sub(r"%([1-9])", value, rule.text).strip()
