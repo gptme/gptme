@@ -3162,6 +3162,11 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last; this conversation's own profile decides, below.
+    # Reset before any tool resolution, which filters by it.
+    set_read_only_session(False)
+
     # Rejected here rather than after the conversation's directory is created,
     # so a request that can never succeed doesn't allocate its lock. This lets
     # the 403/400 precede the 409 for an existing id, as the checks above do.
@@ -3194,9 +3199,6 @@ def _parse_conversation_create(
                 return checked
 
     default_tools = None
-    # A reused request thread still holds the read-only state of the conversation
-    # it served last; this conversation's own profile decides, below.
-    set_read_only_session(False)
     if _tools_unset(request_config.tools):
         try:
             default_tools = _default_conversation_tools()

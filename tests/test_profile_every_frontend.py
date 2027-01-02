@@ -212,7 +212,8 @@ def test_acp_load_fails_closed_when_profile_cannot_be_read(tmp_path):
     asyncio.run(run())
     assert "unreadable" in agent._read_only_sessions
     assert {t.name for t in agent._session_tools["unreadable"]} == {"read"}
-    assert agent._registry.get("unreadable").cwd == str(tmp_path.resolve())
+    session = agent._registry.get("unreadable")
+    assert session is not None and session.cwd == str(tmp_path.resolve())
     agent._cleanup_session("unreadable")
 
 
@@ -226,3 +227,11 @@ def test_server_create_ignores_read_only_left_on_the_thread(client, tmp_path):
     assert response.status_code == 200, response.get_json()
     saved = ChatConfig.from_logdir(get_logs_dir() / "ordinary-created")
     assert WRITERS & set(saved.tools or [])
+    # A wildcard selection is resolved before anything else reads the state.
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = ["read", "shell"]
+    set_read_only_session(True)
+    response = client.put(
+        "/api/v2/conversations/ordinary-wildcard",
+        json={"config": {"chat": {"workspace": str(tmp_path), "tools": ["sh*"]}}},
+    )
+    assert response.status_code == 200, response.get_json()
