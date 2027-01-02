@@ -3126,7 +3126,7 @@ def _stream_with_client(
                                 parts = native_arguments.get(tool_call.index)
                                 if func.name:
                                     yield from _emit(
-                                        f"\n@{canonical_tool_name(func.name)}({tool_call.id}): "
+                                        f"\n@{canonical_tool_name(func.name)}({call_id}): "
                                     )
                                     # Reserve a slot after the header. Parallel calls
                                     # can finish in a different order than they start.
