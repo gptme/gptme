@@ -51,6 +51,7 @@ from .logdir import (
     get_logdir_resume,
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
+from .options import NonBlankPath
 from .persist_option import persist_option
 from .piped_input import (
     piped_at_a_terminal,
@@ -489,6 +490,8 @@ class WorkspacePath(click.ParamType):
     def convert(self, value, param, ctx):
         if value == "@log":
             return value
+        if not value.strip():
+            self.fail("value cannot be empty.", param, ctx)
         path = Path(value).expanduser()
         # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
         if not os.path.exists(path):
@@ -810,7 +813,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--agent-path",
     "agent_path",
     default=None,
-    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    type=NonBlankPath(exists=True, file_okay=False, resolve_path=True),
     help="Path to agent workspace directory.",
 )
 @click.option(
@@ -1155,7 +1158,8 @@ def main(
     # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
     selected_profile, profile_tool_spec = None, None
     tools_from_profile = False
-    if agent_profile:
+    # "" is an unknown profile, not "no profile": that would drop its tool limits.
+    if agent_profile is not None:
         from ..profiles import get_profile
 
         selected_profile = get_profile(agent_profile)

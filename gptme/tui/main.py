@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
+from ..cli.options import NonBlankPath
 from ..cli.piped_input import piped_at_a_terminal, read_stdin, say_nothing_was_piped
 from ..commands.resume_prompt import (
     ResumePromptArgs,
@@ -509,6 +510,7 @@ def _run_acp(
     "-w",
     "--workspace",
     default=None,
+    type=NonBlankPath(),
     help="Workspace directory (default: current directory, or the saved "
     "workspace when resuming).",
 )
