@@ -276,3 +276,39 @@ def test_a_remote_host_out_of_memory_is_retried() -> None:
     error = _error({"raw": raw, "provider_name": "Host"}, status=500)
     assert raw in _shown(error)
     assert is_transient_provider_error(error)
+
+
+def test_the_host_name_is_cleaned_and_cut_like_its_reason() -> None:
+    name = "H\x1b]0;title\x07" + "x" * 1000
+    shown = _shown(_error({"raw": "oops", "provider_name": name}))
+    assert "\x1b" not in shown
+    assert "\x07" not in shown
+    assert len(shown) < 1000
+
+
+def test_the_hosts_words_do_not_decide_a_retry() -> None:
+    """A stream error without a code: only OpenRouter's own words count."""
+    request = httpx2.Request("POST", "https://openrouter.ai/api/v1")
+
+    def stream_error(raw: str) -> openai.APIError:
+        return openai.APIError(
+            "Provider returned error",
+            request=request,
+            body={
+                "message": "Provider returned error",
+                "metadata": {"raw": raw, "provider_name": "Host"},
+            },
+        )
+
+    refused = stream_error("Internal validation failed: tool schema rejected")
+    assert "Internal validation" in _shown(refused)
+    assert not is_transient_provider_error(refused)
+
+    # Words in the error's own message still count, as before.
+    overloaded = openai.APIError(
+        "Provider returned error: overloaded",
+        request=request,
+        body={"message": "Provider returned error: overloaded"},
+    )
+    _shown(overloaded)
+    assert is_transient_provider_error(overloaded)

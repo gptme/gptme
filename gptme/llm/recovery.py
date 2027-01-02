@@ -455,7 +455,9 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
             )
             for code in codes
         )
-    texts = [getattr(error, "message", "")]
+    # The host's own sentence is appended to ``message`` (restore_provider_reason):
+    # its words must not decide whether a request is sent again.
+    texts = [] if _openrouter_upstream_reason(body) else [getattr(error, "message", "")]
     if isinstance(body, str):
         texts.append(body)
     for payload in payloads:
@@ -720,8 +722,9 @@ def _openrouter_upstream_reason(body: object) -> str | None:
     reason = _reason_in_body(raw)
     if not reason:
         return None
-    name = metadata.get("provider_name")
-    return f"{name}: {reason}" if isinstance(name, str) and name else reason
+    # Same cleanup and cut as the reason: the host chooses this text too.
+    name = _reason_in_body(metadata.get("provider_name"))
+    return f"{name}: {reason}" if name else reason
 
 
 def restore_provider_reason(error: BaseException) -> None:
