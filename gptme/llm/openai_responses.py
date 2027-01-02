@@ -935,8 +935,8 @@ def _stream_responses_event_chunks(
 
         elif event_type == "response.output_text.delta":
             if in_reasoning_block:
-                if pending := reasoning_sanitizer.flush():
-                    yield pending
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
                 reasoning_sanitizer = ThinkDelimiterSanitizer()
@@ -969,8 +969,8 @@ def _stream_responses_event_chunks(
             # A refusal replaces the message text; render it like chat() does
             # instead of ending the turn with an empty reply.
             if in_reasoning_block:
-                if pending := reasoning_sanitizer.flush():
-                    yield pending
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
                 reasoning_sanitizer = ThinkDelimiterSanitizer()
@@ -988,8 +988,8 @@ def _stream_responses_event_chunks(
 
         elif event_type in ("response.output_item.added", "response.output_item.done"):
             if in_reasoning_block:
-                if pending := reasoning_sanitizer.flush():
-                    yield pending
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
                 reasoning_sanitizer = ThinkDelimiterSanitizer()
@@ -1071,8 +1071,8 @@ def _stream_responses_event_chunks(
         )
 
     if in_reasoning_block:
-        if pending := reasoning_sanitizer.flush():
-            yield pending
+        if held := reasoning_sanitizer.flush():
+            yield held
         yield "\n</think>\n"
     if pending and not in_duplicate_thinking_block:
         yield pending.replace("<thinking>", "<think>").replace(
