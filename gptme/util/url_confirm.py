@@ -11,14 +11,16 @@ PASTED_LINKS_NOTE = (
 
 
 def has_pasted_urls(content: str) -> bool:
-    """Whether a URL stands only below the first paragraph, as in a pasted email.
+    """Whether a URL stands only in a pasted text, such as an email.
+
+    That is everything below the first paragraph, and lines quoted with ``>``.
 
     Such a link came with the text, and opening it can act on it ("cancel your
     booking with one click"), so a bare Enter must not open it.
     """
     from .context import extract_urls  # fmt: skip
 
-    request = re.split(r"\n[^\S\n]*\n", content.strip(), maxsplit=1)[0]
+    request = re.split(r"(?:^|\n)[^\S\n]*(?:\n|>)", content.strip(), maxsplit=1)[0]
     return not set(extract_urls(content)) <= set(extract_urls(request))
 
 
