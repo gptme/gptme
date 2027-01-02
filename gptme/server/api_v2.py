@@ -5073,6 +5073,11 @@ def api_conversation_config_patch(conversation_id: str):
         ) is not None:
             return flask.jsonify({"error": workspace_error}), 400
 
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last. Reset before resolving patterns: get_toolchain drops
+    # writers while that flag is set, so ``sh*`` would 403 on an ordinary chat.
+    set_read_only_session(False)
+
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
         return (

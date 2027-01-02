@@ -296,3 +296,26 @@ def test_server_create_ignores_read_only_left_on_the_thread(client, tmp_path):
         json={"config": {"chat": {"workspace": str(tmp_path), "tools": ["sh*"]}}},
     )
     assert response.status_code == 200, response.get_json()
+
+
+def test_server_config_patch_ignores_read_only_left_by_tools(client, tmp_path):
+    """PATCH resolves ``sh*`` on an ordinary conversation after ``/tools`` left the thread read-only."""
+    _conversation("reviewed", tmp_path, "reviewer")
+    _conversation("ordinary", tmp_path, None)
+    response = client.post(
+        "/api/v2/conversations/reviewed",
+        json={"role": "user", "content": "/tools"},
+    )
+    assert response.status_code == 200, response.get_json()
+    previous = client.application.config.get("SERVER_TOOL_ALLOWLIST")
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = ["read", "shell"]
+    try:
+        response = client.patch(
+            "/api/v2/conversations/ordinary/config",
+            json={"chat": {"tools": ["sh*"]}},
+        )
+        assert response.status_code == 200, response.get_json()
+        saved = ChatConfig.from_logdir(get_logs_dir() / "ordinary")
+        assert "shell" in (saved.tools or [])
+    finally:
+        client.application.config["SERVER_TOOL_ALLOWLIST"] = previous
