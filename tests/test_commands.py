@@ -625,6 +625,34 @@ class TestExecuteCmd:
         rename.assert_called_once_with(mock_manager, "my long day")
 
 
+@pytest.mark.parametrize("context", [128_000, 2_000])
+def test_summarize_reads_the_whole_conversation(tmp_path, capsys, context):
+    """It read the first and last 400 words, and said nothing about the rest."""
+    from gptme.llm.models import ModelMeta
+    from gptme.util.tokens import len_tokens
+
+    turns = [
+        Message(role, f"{role}{i} " + "a few more words " * 10)
+        for i in range(60)
+        for role in ("user", "assistant")
+    ]
+    command = Message("user", "/summarize")
+    manager = LogManager([*turns, command], logdir=tmp_path, lock=False)
+    model = ModelMeta("openai", "gpt-4o-mini", context=context)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._chat_complete", return_value=("- done", None)) as complete,
+    ):
+        execute_cmd(command, manager)
+    asked = complete.call_args.args[0][-1].content
+    assert "user0 " in asked
+    assert "assistant59 " in asked
+    whole = context == 128_000
+    assert all(f"user{i} " in asked for i in range(60)) == whole
+    assert len_tokens(asked, model.model) < context
+    assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
+
+
 # ── Built-in Commands Smoke Tests ──
 
 

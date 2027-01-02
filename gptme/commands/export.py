@@ -22,7 +22,7 @@ def cmd_summarize(ctx: CommandContext) -> None:
 
     msgs = prepare_messages(ctx.manager.log.messages)
     msgs = [m for m in msgs if not m.hide]
-    print_msg(llm.summarize(msgs))
+    print_msg(llm.summarize(msgs, whole=True))
 
 
 def _complete_replay(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]:
@@ -164,6 +164,9 @@ def _replay_tool(log, tool_name: str) -> None:
         print(
             f"No '{tool_name}' operations found to replay. Use /replay all to see all operations."
         )
+    elif replay_lines is None:
+        # Not "replayed": a call may have been declined, or failed, as shown above.
+        print(f"Went through {count} '{tool_name}' operations.")
     else:
         print(f"✅ Replayed {count} '{tool_name}' operations")
 

@@ -1032,7 +1032,7 @@ def test_replay_tool_runs_the_calls_of_other_tools(tmp_path, monkeypatch, capsys
     _replay_tool(log, "append")
     assert (tmp_path / "x.txt").read_text() == "zero\none\ntwo\n"
     assert not (tmp_path / "y.txt").exists()
-    assert "Replayed 2 'append' operations" in capsys.readouterr().out
+    assert "Went through 2 'append' operations" in capsys.readouterr().out
 
 
 def test_replay_tool_ignores_system_prompt_examples(capsys):

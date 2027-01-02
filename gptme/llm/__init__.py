@@ -1543,8 +1543,12 @@ def _summarize_str(content: str) -> str:
     return summary
 
 
-def summarize(msg: str | Message | list[Message]) -> Message:
-    """Uses a cheap LLM to summarize long outputs."""
+def summarize(msg: str | Message | list[Message], *, whole: bool = False) -> Message:
+    """Uses a cheap LLM to summarize long outputs.
+
+    Reads only the first and last 400 words of a long one, or with ``whole`` as
+    much as fits the model.
+    """
     # construct plaintext from message(s)
     if isinstance(msg, str):
         content = msg
@@ -1556,11 +1560,31 @@ def summarize(msg: str | Message | list[Message]) -> Message:
         # (which deliberately omits content already streamed live).
         content = "\n".join(format_msgs(msg, terminal_projection=False))
 
-    summary = _summarize_helper(content)
+    summary = _summarize_whole(content) if whole else _summarize_helper(content)
 
     # construct message from summary
     content = f"Here's a summary of the conversation:\n{summary}"
     return Message(role="system", content=content)
+
+
+def _summarize_whole(s: str) -> str:
+    """Summarize all of ``s``; if it is too long for the model, say what was left out."""
+    model = get_default_model_summary()
+    left_out = False
+    if model:
+        # The rest is for the answer, and for models that count more tokens than we do.
+        limit = model.context * 3 // 4
+        while (tokens := len_tokens(s, model.model)) > limit:
+            left_out = True
+            keep = int(len(s) * limit / tokens * 0.48)
+            s = f"{s[:keep]}\n\n[...]\n\n{s[len(s) - keep :]}"
+    summary = _summarize_str(s)
+    if left_out:
+        summary += (
+            "\n\n(Only the start and the end were read: the whole is too long "
+            "for the model.)"
+        )
+    return summary
 
 
 @lru_cache(maxsize=128)
