@@ -13,6 +13,7 @@ from gptme.tools.complete import (
     complete_hook,
 )
 from gptme.util.final_answer import count_answer_pushbacks
+from gptme.util.ran_vs_asked import count_notices, ran_vs_asked_notice
 
 SHELL = '@shell(call_1): {"command": "echo 1540.37"}'
 COMPLETE = "@complete(call_2): {}"
@@ -33,10 +34,20 @@ def run(monkeypatch, tmp_path, delivered):
     before = get_tool_format()
     init_tools(allowlist=["complete", "shell"])
     set_tool_format("tool")
-    for var in ("GPTME_PERSIST", "GPTME_SUBAGENT_AGENT_ID", "GPTME_VERIFY_COMPLETION"):
+    for var in (
+        "GPTME_PERSIST",
+        "GPTME_SUBAGENT_AGENT_ID",
+        "GPTME_VERIFY_COMPLETION",
+        "GPTME_MAX_STEPS",
+    ):
         monkeypatch.delenv(var, raising=False)
     chat = SimpleNamespace(interactive=False)
     monkeypatch.setattr("gptme.tools.complete._effective_chat", lambda manager: chat)
+    # These tests are about the missing answer; the ran-vs-asked notice has its
+    # own tests (test_ran_vs_asked.py) and one interaction test below.
+    monkeypatch.setattr(
+        "gptme.util.ran_vs_asked.ran_vs_asked_notice", lambda episode: None
+    )
 
     def _run(turns, manager=None, interactive=False):
         chat.interactive = interactive
@@ -75,6 +86,24 @@ def test_silent_complete_is_asked_for_the_answer_once(run):
     assert count_answer_pushbacks(manager.log.messages) == 1
 
     # A model that stays silent still gets to end.
+    _, ended = run(END, manager)
+    assert ended
+
+
+def test_the_answer_is_asked_for_before_the_ran_notice(run, monkeypatch):
+    monkeypatch.setattr(
+        "gptme.util.ran_vs_asked.ran_vs_asked_notice", ran_vs_asked_notice
+    )
+    manager, ended = run([ASK, *WORKED, *END])
+    assert not ended
+    assert count_answer_pushbacks(manager.log.messages) == 1
+    assert not count_notices(manager.log.messages)
+
+    # Still silent: the list of what ran comes next, once.
+    _, ended = run(END, manager)
+    assert not ended
+    assert count_notices(manager.log.messages) == 1
+
     _, ended = run(END, manager)
     assert ended
 

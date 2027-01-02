@@ -1403,6 +1403,7 @@ def execute_msg(
                                     "system",
                                     f"Tool '{rem_tu.tool}' was not executed (interrupted).",
                                     call_id=rem_tu.call_id,
+                                    metadata={"tool_status": "denied"},
                                 ),
                                 rem_index,
                             )
@@ -1436,7 +1437,13 @@ def execute_msg(
                 + _enable_hint_for_disabled_tool(tooluse.tool)
             )
             yield _stamp_call(
-                Message("system", error_msg, call_id=tooluse.call_id), index
+                Message(
+                    "system",
+                    error_msg,
+                    call_id=tooluse.call_id,
+                    metadata={"tool_status": "denied"},
+                ),
+                index,
             )
 
 

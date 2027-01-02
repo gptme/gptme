@@ -271,7 +271,9 @@ def test_noninteractive_cli_receives_background_completion(
             assert job is not None and job.is_running()
             _write_fifo(release_gate, "continue\n")
             return Message("assistant", "The command is running.")
-        assert call_count == 3, "Unexpected extra model turn"
+        # Turn 3 ends the run; the ran-vs-asked notice (gptme#6491) asks once
+        # more before a headless run may stop, so turn 4 completes again.
+        assert call_count <= 4, "Unexpected extra model turn"
         completions = [
             message
             for message in messages
@@ -305,7 +307,7 @@ def test_noninteractive_cli_receives_background_completion(
         ],
     )
     assert result.exit_code == 0, f"{result.output}\n{result.exception!r}"
-    assert call_count == 3
+    assert call_count == 4
     transcripts = list((tmp_path / "logs").glob("*/conversation.jsonl"))
     assert len(transcripts) == 1
     saved = [json.loads(line) for line in transcripts[0].read_text().splitlines()]
