@@ -1087,12 +1087,15 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
         if not target or not r.has(target):
             out.add("(sheet data missing)\n")
             continue
-        parts = dict(_docx_rels(r, target).values())
         comments: dict[str, list[str]] = {}
         try:
+            parts = dict(_docx_rels(r, target).values())
             if people is None and "threadedComment" in parts:
                 people = {}  # A damaged author part must not be retried per sheet.
-                people.update(_office_people(r, "xl/persons/", "displayName"))
+                try:
+                    people.update(_office_people(r, "xl/persons/", "displayName"))
+                except Exception:
+                    out.add("[The comment authors could not be read]\n")
             comments = _xlsx_comments(r, parts, people or {})
         except Exception:  # as for SmartArt: the cells are still worth reading
             out.add("[The comments of this sheet could not be read]\n")
@@ -1399,9 +1402,10 @@ def _chart_points(el: ET.Element, date1904: bool) -> dict[int, str]:
         for level in levels[1:]:
             outer = _chart_points_of(level)
             above = ""
-            for i in sorted(points):
+            for i in sorted(points.keys() | outer.keys()):
                 above = outer.get(i, above)
-                points[i] = f"{above} {points[i]}".strip()
+                if i in points:
+                    points[i] = f"{above} {points[i]}".strip()
         return points
     points = _chart_points_of(el)
     if any(_local(e.tag) in ("numCache", "numLit") for e in el.iter()):
@@ -1511,8 +1515,11 @@ def _pptx(r: _ZipReader) -> DocumentText:
             try:
                 if people is None:
                     people = {}  # Cache failure too, rather than retry per slide.
-                    people.update(_office_people(r, "ppt/commentAuthors", "name"))
-                    people.update(_office_people(r, "ppt/authors", "name"))
+                    for prefix in ("ppt/commentAuthors", "ppt/authors"):
+                        try:
+                            people.update(_office_people(r, prefix, "name"))
+                        except Exception:
+                            out.add("[The comment authors could not be read]")
                 for comment in _pptx_comments(r, part, people):
                     out.add(comment)
             except Exception:  # as for SmartArt: the slides are still worth reading

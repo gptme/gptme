@@ -111,19 +111,20 @@ def test_chart_title_linked_to_a_cell(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("num_parts", [1, 6])
 @pytest.mark.parametrize(
     "author_part",
     ["ppt/commentAuthors.xml", "ppt/authors.xml", "xl/persons/person.xml"],
 )
 def test_damaged_authors_are_not_retried(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, author_part: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, author_part: str, num_parts: int
 ) -> None:
     # Scale the byte budget down: retrying this damaged part would exhaust it
     # before the last slide/sheet is read. No parser or reader is mocked.
     monkeypatch.setattr(documents, "MAX_TOTAL_BYTES", 14_000)
     parts = {author_part: "<broken" + " " * 6000}
     if author_part.startswith("ppt/"):
-        for i in range(1, 7):
+        for i in range(1, num_parts + 1):
             parts[f"ppt/slides/slide{i}.xml"] = (
                 f"<p:sld {_NS}><a:p><a:r><a:t>Slide {i}</a:t></a:r></a:p></p:sld>"
             )
@@ -135,17 +136,23 @@ def test_damaged_authors_are_not_retried(
             "</p:cm></p:cmLst>"
         )
         path = _zip(tmp_path / "d.pptx", parts)
-        last_text = "Slide 6"
+        last_text = f"Slide {num_parts}"
     else:
         parts["xl/workbook.xml"] = (
             f'<workbook {_S} xmlns:r="{_OFFICE}"><sheets>'
-            + "".join(f'<sheet name="Sheet {i}" r:id="r{i}"/>' for i in range(1, 7))
+            + "".join(
+                f'<sheet name="Sheet {i}" r:id="r{i}"/>'
+                for i in range(1, num_parts + 1)
+            )
             + "</sheets></workbook>"
         )
         parts["xl/_rels/workbook.xml.rels"] = _rels(
-            *(("x/worksheet", f"worksheets/sheet{i}.xml") for i in range(1, 7))
+            *(
+                ("x/worksheet", f"worksheets/sheet{i}.xml")
+                for i in range(1, num_parts + 1)
+            )
         )
-        for i in range(1, 7):
+        for i in range(1, num_parts + 1):
             parts[f"xl/worksheets/sheet{i}.xml"] = (
                 f'<worksheet {_S}><sheetData><row><c r="A1"><v>{i}</v></c>'
                 "</row></sheetData></worksheet>"
@@ -161,11 +168,11 @@ def test_damaged_authors_are_not_retried(
             "<text>Check this</text></threadedComment></ThreadedComments>"
         )
         path = _zip(tmp_path / "b.xlsx", parts)
-        last_text = "| 6 |"
+        last_text = f"| {num_parts} |"
     text = document_to_text(path).text
     assert last_text in text
     assert "could not be read" in text
-    assert "Check this" in text
+    assert text.count("Check this") == num_parts
 
 
 def test_chart_categories_are_text_and_can_have_levels(tmp_path):
@@ -189,6 +196,26 @@ def test_chart_categories_are_text_and_can_have_levels(tmp_path):
         "| 2025 Q1 | 1 |",
         "| 2025 Q2 | 2 |",
         "| 2026 12345678901234567890 | 3 |",
+    ]
+
+
+def test_sparse_chart_categories_keep_outer_changes(tmp_path: Path) -> None:
+    levels = (
+        "<c:cat><c:multiLvlStrRef><c:multiLvlStrCache>"
+        '<c:lvl><c:pt idx="0"><c:v>Q1</c:v></c:pt>'
+        '<c:pt idx="2"><c:v>Q3</c:v></c:pt></c:lvl>'
+        '<c:lvl><c:pt idx="0"><c:v>2025</c:v></c:pt>'
+        '<c:pt idx="1"><c:v>2026</c:v></c:pt></c:lvl>'
+        "</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"
+    )
+    assert _chart_lines(
+        tmp_path, _chart(levels + _points("val", "1", "2", "3", code="0"))
+    ) == [
+        "[Chart]",
+        "|  |  |",
+        "| 2025 Q1 | 1 |",
+        "|  | 2 |",
+        "| 2026 Q3 | 3 |",
     ]
 
 
@@ -255,6 +282,23 @@ def test_damaged_comments_do_not_lose_the_file(tmp_path):
         "[The comments of this sheet could not be read]",
         "| 7 |",
     ]
+
+
+def test_damaged_worksheet_relationships_do_not_lose_cells(tmp_path: Path) -> None:
+    path = _zip(
+        tmp_path / "b.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {_S} xmlns:r="{_OFFICE}"><sheets>'
+            '<sheet name="Budget" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": _rels(("x/worksheet", "worksheets/s.xml")),
+            "xl/worksheets/s.xml": f"<worksheet {_S}><sheetData><row>"
+            '<c r="A1"><v>7</v></c></row></sheetData></worksheet>',
+            "xl/worksheets/_rels/s.xml.rels": "<broken",
+        },
+    )
+    text = document_to_text(path).text
+    assert "| 7 |" in text
+    assert "comments of this sheet could not be read" in text
 
 
 def test_damaged_and_newer_charts_say_so(tmp_path):
