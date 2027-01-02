@@ -1422,6 +1422,7 @@ def test_idle_stop_holds_shell_wakes(client):
         SessionManager.remove_session(other.id)
 
 
+@pytest.mark.usefixtures("no_step_startup_wait")
 @pytest.mark.parametrize("dispatched", [True, False])
 def test_step_releases_shell_hold_only_when_dispatched(client, dispatched):
     """A failed /step leaves the user's stop in place (#5617)."""

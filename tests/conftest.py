@@ -349,6 +349,19 @@ def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_step_startup_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer step requests at once instead of waiting 5 s for a first token.
+
+    For tests whose step never sends one, usually because they replace the step
+    thread with a mock. Don't use it where the test expects an early error in
+    the response. One look at the events remains, so an error that was already
+    sent is still returned.
+    """
+    pytest.importorskip("flask")
+    monkeypatch.setattr("gptme.server.api_v2_sessions._STEP_STARTUP_TIMEOUT", 0.05)
+
+
+@pytest.fixture
 def git_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every git commit and tag in the test unsigned.
 
