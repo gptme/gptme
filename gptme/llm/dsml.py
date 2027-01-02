@@ -20,9 +20,7 @@ if TYPE_CHECKING:
 
 # The vertical bar is U+FF5C FULLWIDTH VERTICAL LINE.
 _MARKER = "<\uff5cDSML\uff5c"
-_CALLS_RE = re.compile(
-    r"<\uff5cDSML\uff5c\s*calls>(.*?)</\uff5cDSML\uff5c\s*calls>", re.DOTALL
-)
+_DSML_TAG_RE = re.compile(r"</?\uff5cDSML\uff5c\s*[^>]*>")
 _INVOKE_RE = re.compile(
     r'<\uff5cDSML\uff5c\s*invoke\s+name="([^"]+)"\s*>'
     r"((?:(?!<\uff5cDSML\uff5c\s*invoke\b).)*?)"
@@ -39,25 +37,32 @@ _TRAILING_THINK_CLOSE_RE = re.compile(
 )
 _THINK_OPEN_RE = re.compile(r"<think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(r"</think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+_LEADING_THINK_RE = re.compile(r"^\s*<think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
 
 
-def _has_think_block(content: str) -> bool:
-    return bool(_THINK_OPEN_RE.search(content))
+def _leading_think_close(content: str) -> int | None:
+    """End offset of the leading synthetic reasoning block, or None if absent."""
+    match = _LEADING_THINK_RE.match(content)
+    if not match:
+        return None
+    close = _THINK_CLOSE_RE.search(content, match.end())
+    return close.start() if close else -1
 
 
 def _execution_allowed(content: str, pos: int) -> bool:
-    last_open = max(
-        (m.end() for m in _THINK_OPEN_RE.finditer(content) if m.end() <= pos),
-        default=-1,
-    )
-    last_close = max(
-        (m.end() for m in _THINK_CLOSE_RE.finditer(content) if m.end() <= pos),
-        default=-1,
-    )
-    if last_open > last_close:
-        return True  # inside the reasoning block
+    """Whether a DSML call at *pos* belongs to reasoning/pure tool-call content."""
+    close_start = _leading_think_close(content)
+    if close_start is None:
+        return False
+    if close_start == -1 or pos < close_start:
+        return True  # inside the leading reasoning block
+    close_end = _THINK_CLOSE_RE.search(content, close_start).end()
     # After reasoning: only a pure tool-call turn, no visible prose before it.
-    return last_close != -1 and content[last_close:pos].strip() == ""
+    return _only_dsml_or_space(content[close_end:pos])
+
+
+def _only_dsml_or_space(text: str) -> bool:
+    return _DSML_TAG_RE.sub("", text).strip() == ""
 
 
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -100,6 +105,16 @@ def _existing_native_calls(
     return calls
 
 
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def normalize_dsml_tool_calls(
     content: str,
     tool_format: ToolFormat | None = None,
@@ -111,10 +126,10 @@ def normalize_dsml_tool_calls(
     No-op unless DSML is present and the active tool format is ``tool``.
     DSML markup outside fenced code blocks is removed. Only a call at the very
     end of the reply is executed (the shape DeepSeek emits when it finishes
-    reasoning with a DSML call, or right after it in the content section);
-    quoted examples, abandoned drafts and copies beside a structured tool call
-    are stripped without running. When the model is known, only DeepSeek
-    models are eligible, and execution requires a reasoning block in the reply.
+    reasoning with a DSML call, or right after it in a pure tool-call content
+    section); quoted examples, abandoned drafts and copies beside a structured
+    tool call are stripped without running. When the model is known, only
+    DeepSeek models are eligible.
     """
     if _MARKER not in content:
         return content
@@ -131,46 +146,37 @@ def normalize_dsml_tool_calls(
 
     fence_ranges = _codeblock_char_ranges(content)
     entries: list[tuple[tuple[int, int], list[tuple[str, dict[str, Any]]]]] = []
-    wrapper_spans: list[tuple[int, int]] = []
-    for call_block in _CALLS_RE.finditer(content):
-        span = call_block.span()
-        if _starts_inside(span[0], fence_ranges):
-            continue
-        parsed = _parse_invokes(call_block.group(1))
-        if parsed:
-            entries.append((span, parsed))
-            wrapper_spans.append(span)
     for invoke in _INVOKE_RE.finditer(content):
         span = invoke.span()
         if _starts_inside(span[0], fence_ranges):
             continue
-        if any(ws <= span[0] and span[1] <= we for ws, we in wrapper_spans):
-            continue
         parsed = _parse_invokes(invoke.group(0))
         if parsed:
             entries.append((span, parsed))
-    if not entries:
-        return content
     entries.sort(key=lambda entry: entry[0][0])
 
+    if not entries and _DSML_TAG_RE.search(content) is None:
+        return content
+
+    remove_spans = [span for span, _ in entries]
+    remove_spans.extend(
+        m.span()
+        for m in _DSML_TAG_RE.finditer(content)
+        if not _starts_inside(m.start(), fence_ranges)
+    )
+
     existing = _existing_native_calls(content, fence_ranges)
-    has_think = _has_think_block(content)
     trailing: list[tuple[tuple[int, int], list[tuple[str, dict[str, Any]]]]] = []
-    if not existing:
-        tail = content[entries[-1][0][1] :]
+    if entries and not existing:
         last_span = entries[-1][0]
-        # Require a reasoning block and either trailing reasoning or a pure
-        # content-section call (no visible prose before it). A reply with no
-        # reasoning at all is more likely to be quoting the format.
-        if (
-            has_think
-            and _execution_allowed(content, last_span[0])
-            and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip())
+        tail = _DSML_TAG_RE.sub("", content[last_span[1] :])
+        if _execution_allowed(content, last_span[0]) and (
+            _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip())
         ):
             trailing.append(entries[-1])
             prev_start = last_span[0]
             for entry in reversed(entries[:-1]):
-                if content[entry[0][1] : prev_start].strip():
+                if not _only_dsml_or_space(content[entry[0][1] : prev_start]):
                     break
                 trailing.append(entry)
                 prev_start = entry[0][0]
@@ -178,7 +184,7 @@ def normalize_dsml_tool_calls(
 
     pieces: list[str] = []
     last = 0
-    for (start, end), _ in entries:
+    for start, end in _merge_spans(remove_spans):
         pieces.append(content[last:start])
         last = end
     pieces.append(content[last:])

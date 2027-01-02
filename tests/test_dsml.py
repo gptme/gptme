@@ -293,3 +293,23 @@ def test_normalize_dsml_visible_example_after_reasoning_not_executed():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(" not in out
+
+
+def test_normalize_dsml_ignores_literal_think_tag_in_visible_prose():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"<think>\nr\n</think>\n\nTags look like <think>. Example:\n{block}\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out
+
+
+def test_normalize_dsml_handles_function_calls_wrapper():
+    inner = _block("shell", _param("command", "echo hi", "true"))
+    wrapped = inner.replace("calls>", "function_calls>", 1).replace(
+        "</" + MARK + "DSML" + MARK + " calls>",
+        "</" + MARK + "DSML" + MARK + " function_calls>",
+    )
+    content = f"<think>\n{wrapped}\n</think>\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(call_dsml_" in out
