@@ -357,6 +357,55 @@ def _literal_region_end(content: str, match: re.Match[str]) -> int:
     return end.end() if end else match.end()
 
 
+_DSML_DISPLAY_RE = re.compile(
+    _LITERAL_OR_THINK_RE.pattern + r"|(?P<dsml></?｜DSML｜\s*(?P<tag>\w*))",
+    re.MULTILINE,
+)
+
+
+def _display_reply(content: str) -> str:
+    """Fold leaked calls in the view only, never in the execution buffer."""
+    if "｜" not in content:
+        return content
+    pieces: list[str] = []
+    start = pos = 0
+    while match := _DSML_DISPLAY_RE.search(content, pos):
+        if match.group("thinking"):
+            pos = match.end()
+            continue
+        if not match.group("dsml"):
+            pos = _literal_region_end(content, match)
+            continue
+        pieces.append(content[start : match.start()])
+        tag = match.group("tag")
+        if tag in ("calls", "invoke", "parameter") and not match[0].startswith("</"):
+            pieces.append("[tool draft]")
+            close = re.compile(r"</｜DSML｜\s*" + tag + r"\s*>").search(
+                content, match.end()
+            )
+            if not close:
+                # An interrupted draft must not swallow the answer after reasoning.
+                end = re.compile(r"</think(?:ing)?>").search(content, match.end())
+                pos = end.start() if end else len(content)
+            else:
+                pos = close.end()
+        else:
+            end_tag = content.find(">", match.end())
+            pos = end_tag + 1 if end_tag >= 0 else len(content)
+        start = pos
+    tail = content[start:]
+    partial = tail.rfind("<")
+    if (
+        partial >= pos - start
+        and tail[partial:].startswith(("<｜", "</｜"))
+        and any(
+            marker.startswith(tail[partial:]) for marker in ("<｜DSML｜", "</｜DSML｜")
+        )
+    ):
+        tail = tail[:partial]
+    return "".join(pieces) + tail
+
+
 def _thinking_spans(content: str) -> Generator[tuple[int, int, str], None, None]:
     """Find reasoning outside literal regions, in source order.
 
@@ -1410,7 +1459,8 @@ class AssistantMessage(Vertical):
         return None
 
     def _build_body(self) -> list[Widget]:
-        think_segs = _split_thinking(self.content)
+        content = _display_reply(self.content)
+        think_segs = _split_thinking(content)
         has_thinking = any(is_think for is_think, _ in think_segs)
         has_tool_calls = any(
             not is_think and _has_tool_calls(text) for is_think, text in think_segs
@@ -1418,7 +1468,7 @@ class AssistantMessage(Vertical):
 
         if not has_thinking and not has_tool_calls:
             self.add_class("has-text")
-            return [ChatMarkdown(self.content)]
+            return [ChatMarkdown(content)]
 
         parts: list[tuple[str, Widget]] = []
         for is_think, text in think_segs:
@@ -1725,12 +1775,14 @@ class StreamingMessage(Vertical):
     def _update_hidden_segments(self) -> None:
         if not self.is_mounted:
             return
-        segments = _streaming_all_segments(self._buffer)
+        display = _display_reply(self._buffer)
+        segments = _streaming_all_segments(display)
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             # Body mode is safe only without tool payloads. Showing reasoning
             # must not also expand a large native JSON or file-writing call.
-            content = self._buffer.strip()
-            self._body.update(Text(content or "Generating…"))
+            content = display.strip()
+            if self._body.content != Text(content or "Generating…"):
+                self._body.update(Text(content or "Generating…"))
             self._body.display = True
             # as in segment mode (_space_prose), so the finished message's
             # spacing matches
@@ -1787,10 +1839,14 @@ class StreamingMessage(Vertical):
                         if self.show_thinking
                         else f"▸ Thinking ({n} line{'s' if n != 1 else ''})"
                     )
-                    row.update(Text(label, style="dim"))
+                    if row.content != (value := Text(label, style="dim")):
+                        row.update(value)
                 elif kind == "tool_call":
                     assert isinstance(row, Static)
-                    row.update(Text(_streaming_tool_stub(text), style="dim"))
+                    if row.content != (
+                        value := Text(_streaming_tool_stub(text), style="dim")
+                    ):
+                        row.update(value)
                 else:
                     # Prose: Markdown renders the same as in AssistantMessage
                     if isinstance(row, StreamProse):
@@ -1824,7 +1880,7 @@ class StreamingMessage(Vertical):
 
     def _sync_body(self, shown: bool = False) -> None:
         """Show the body ("Generating…") until a segment row is on screen."""
-        segments = _streaming_all_segments(self._buffer)
+        segments = _streaming_all_segments(_display_reply(self._buffer))
         if self.show_thinking and not any(kind == "tool_call" for kind, _ in segments):
             return  # body mode: the body shows the stream itself
         rows = self._segments[: len(segments)]
@@ -2071,6 +2127,7 @@ def renderables_for_message(
         ]
     if msg.role == "assistant":
         color = configured_role_color("assistant") or "blue"
+        content = _display_reply(content)
         items: list = [Text(_role_label("assistant"), style=f"bold {color}")]
         think_segs = _split_thinking(content)
         has_tool_calls = any(
@@ -6895,7 +6952,8 @@ class GptmeApp(App):
             placeholder.remove()
 
     def _stream_preview(self) -> str:
-        segments = _streaming_all_segments(self._stream_text)
+        display = _display_reply(self._stream_text)
+        segments = _streaming_all_segments(display)
         if any(kind == "tool_call" for kind, _ in segments):
             return "\n".join(
                 _streaming_tool_stub(text) if kind == "tool_call" else text
@@ -6903,8 +6961,8 @@ class GptmeApp(App):
                 if kind != "thinking" or self.show_thinking
             )
         if self.show_thinking:
-            return self._stream_text
-        return _strip_thinking(self._stream_text)
+            return display
+        return _strip_thinking(display)
 
     def _on_stream_token(self, token: str) -> None:
         if self.inline:

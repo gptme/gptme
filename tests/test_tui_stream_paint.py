@@ -1,0 +1,58 @@
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("textual")
+from textual.widgets import Static
+
+from gptme.llm.dsml import normalize_dsml_tool_calls
+from gptme.tui.app import GptmeApp, _display_reply
+from tests.test_tui import make_manager
+
+DRAFT = '<｜DSML｜ calls><｜DSML｜ invoke name="shell"><｜DSML｜ parameter name="command">echo draft</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>'
+
+
+def test_draft_display() -> None:
+    for i in range(len(DRAFT) + 1):
+        view = _display_reply("<think>plan " + DRAFT[:i])
+        assert "｜" not in view and "echo" not in view
+    raw = "<think>plan " + DRAFT + "</think>answer"
+    assert _display_reply(raw) == "<think>plan [tool draft]</think>answer"
+    assert "@shell" not in normalize_dsml_tool_calls(raw, "tool")
+    assert _display_reply("answer " + DRAFT) == "answer [tool draft]"
+    for literal in (
+        "```\n" + DRAFT + "\n```",
+        '@save(id): {"content":"<｜DSML｜ calls>"}',
+        '@save(id): {"content":"<｜DS',
+    ):
+        assert _display_reply(literal) == literal
+
+
+@pytest.mark.asyncio
+async def test_stable_stream_labels(tmp_path: Path) -> None:
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        app._begin_stream()
+        await app.wait_rendered()
+        await pilot.pause()
+        stream = app._stream_widget
+        assert stream is not None
+        stream.append_token("<think>plan")
+        await pilot.pause()
+        row = stream.query_one(".thinking-stub", Static)
+        original = row.content
+        stream.append_token(" more")
+        assert row.content is original
+        stream.append_token("\nnext")
+        assert row.content is not original
+        stream.show_thinking = True
+        stream.append_token(DRAFT)
+        assert "DSML" not in str(stream._body.content)
+        assert stream._buffer.endswith(DRAFT)
+        stream.append_token('</think>\n@save(id): {"content":"text')
+        await pilot.pause()
+        tool = stream.query_one(".tool-stub", Static)
+        original = tool.content
+        stream.append_token(" more")
+        assert tool.content is original
+        assert "DSML" not in str(row.content)
