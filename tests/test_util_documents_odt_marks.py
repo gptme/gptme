@@ -161,11 +161,33 @@ def test_list_in_a_cell_and_a_note(tmp_path: Path) -> None:
 
 def test_numbers_in_page_headers_are_their_own(tmp_path: Path) -> None:
     shared = (
+        f"<office:automatic-styles>{_CLAUSES}</office:automatic-styles>"
         '<style:master-page style:name="Standard"><style:header>'
         f"{_list('Tea AB', 'Lund')}</style:header></style:master-page>"
     )
     lines = _lines(tmp_path, _list("Offer"), _CLAUSES, shared)
     assert lines == ["[Page header]", "1. Tea AB", "2. Lund", "1. Offer"]
+
+
+def test_page_headers_have_their_own_styles(tmp_path: Path) -> None:
+    """Both files may use a name for an automatic style of their own."""
+
+    def styles(line: str, fmt: str) -> str:
+        return (
+            '<style:style style:name="T1" style:family="text"><style:text-properties '
+            f'style:text-line-through-style="{line}"/></style:style>'
+            + _style(_level(1, fmt, 'style:num-suffix="."'))
+        )
+
+    text = '<text:p><text:span text:style-name="T1">{}</text:span></text:p>'
+    shared = (
+        f"<office:automatic-styles>{styles('none', 'A')}</office:automatic-styles>"
+        '<style:master-page style:name="Standard"><style:header>'
+        f"{_list(text.format('Tea AB'))}</style:header></style:master-page>"
+    )
+    body = _list(text.format("30 days"))
+    lines = _lines(tmp_path, body, styles("solid", "1"), shared)
+    assert lines == ["[Page header]", "A. Tea AB", "1. ~~30 days~~"]
 
 
 def test_number_that_is_saved_as_text_is_not_doubled(tmp_path: Path) -> None:

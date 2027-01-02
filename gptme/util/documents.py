@@ -883,6 +883,8 @@ def _docx_note_blocks(
             first.runs[0] = (text.lstrip(), bold, italic)
             if first.number:
                 first.runs.insert(0, (first.number + " ", False, False))
+            elif first.is_list and not first.heading:
+                first.runs.insert(0, ("- ", False, False))
         label.runs += first.runs
         yield label
     else:
@@ -1970,15 +1972,16 @@ def _odf(r: _ZipReader) -> DocumentText:
     if any(_local(el.tag) == "text" for body in root for el in body):
         none = ET.Element("styles")
         shared = r.xml("styles.xml") if r.has("styles.xml") else none
-        number = odt_numberer(shared, root)
-        for part in (root, shared):
-            odt_mark_struck(part, shared, root)
+        # The styles of content.xml are not for the page parts in styles.xml, which
+        # may have others with the same names.
+        for part, styles in ((root, (shared, root)), (shared, (shared,))):
+            odt_mark_struck(part, *styles)
             # After the strikes: the address is ours, not part of the crossed-out text.
             odt_mark_links(part, _address_behind, MAX_CHARS // 2)
-        number(root)
+        odt_numberer(shared, root)(root)
         comments = odt_take_comments(root, _odf_text)
         notes = odt_take_notes(root, _odf_text) + comments
-        headers, footers = _odf_headers_footers(shared, root, number)
+        headers, footers = _odf_headers_footers(shared, root, odt_numberer(shared))
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:

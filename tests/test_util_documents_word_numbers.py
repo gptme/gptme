@@ -824,6 +824,23 @@ def test_numbers_outside_the_body_have_a_count_of_their_own(
     assert shown == ["1. First", "2. Second", "2.1 Part of it"]
 
 
+@pytest.mark.parametrize("part", ["footnotes", "endnotes", "comments"])
+def test_first_bullet_of_a_note_is_marked_like_the_rest(
+    tmp_path: Path, part: str
+) -> None:
+    kind = part.removesuffix("s")
+    note = _p("one", 1) + _p("two", 1)
+    path = _word(
+        tmp_path / "b.docx",
+        f'<w:p><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>',
+        numbering=_abstract(0, _level(0, "bullet", "•")) + _num(1, 0),
+        **{part: f'<w:{kind} w:id="1" w:author="Eva">{note}</w:{kind}>'},
+    )
+    first, second = _lines(path)[-2:]
+    assert first.endswith(": - one")
+    assert second == "- two"
+
+
 @_ALL_PARTS
 def test_crossed_out_text_and_links_outside_the_body(tmp_path: Path, part: str) -> None:
     path = _word_with_part(
