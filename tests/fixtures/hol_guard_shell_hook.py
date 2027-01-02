@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 HOOK_NAME = "hol_guard.shell_classify"
 # Out-rank every built-in TOOL_CONFIRM hook. Current built-ins:
 #   guardrails                 200
+#   guardrails_advice          190
 #   anomaly_watchdog.confirm   150
 #   watch.sleep_poll_guard     150
 #   server_confirm             100

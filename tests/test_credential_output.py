@@ -493,7 +493,7 @@ def test_credential_output_is_blocked(command, monkeypatch):
         'find . -name "${#API_KEY}" -print',
         'find . -name "{a,b}" -exec test -n "$API_KEY" \\;',
         'find . -name \\{a,b} -exec test -n "$API_KEY" \\;',
-        'find "$HOME/src" -exec test -n "$API_KEY" \\; -print',
+        'find "$HOME" -exec test -n "$API_KEY" \\; -print',
         "find . -name {a,b} -exec echo {} \\;",
         'find . -print -exec test -z "$API_KEY" \\;',
         'env A=1 find . -exec test -n "$API_KEY" \\; -print',

@@ -92,10 +92,10 @@ _plugins_loaded = False
 # Reentrant: a plugin that calls check() while loading must not deadlock.
 _plugins_lock = threading.RLock()
 _plugins_loading = False  # only touched while holding _plugins_lock
-# The session workspace of the running ``check()``, for rules that need it apart
-# from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
 # What rules get as ``cwd`` when the process has none. Compare with ``is``.
 _NO_CWD = Path(os.sep)
+# The session workspace of the running ``check()``, for rules that need it apart
+# from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
 _workspace: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
     "gptme_guards_workspace", default=None
 )
@@ -168,7 +168,12 @@ def _wide_search_rule(
     from . import wide_search
 
     where = None if cwd is _NO_CWD else str(cwd)
-    reason = wide_search.detect(command, where, env.get("HOME"))
+    try:
+        reason = wide_search.detect(command, where, env.get("HOME"))
+    except Exception:
+        # This is about slow commands, not safety: a bug here must not stop work.
+        _warn("Guard rule %r failed, command allowed", wide_search.RULE)
+        return None
     return Decision("deny", reason, wide_search.RULE) if reason else None
 
 

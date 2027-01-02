@@ -268,6 +268,7 @@ execution is auto-confirmed (autonomous mode).
    pre-empted before it ever runs. The built-ins register at:
 
    - ``guardrails`` — priority **200**
+   - ``guardrails_advice`` — priority **190**
    - ``watch.sleep_poll_guard`` — priority **150** (watch tool)
    - ``server_confirm`` — priority **100**
    - ``shell.allowlist`` — priority **10** (auto-confirms allowlisted commands)
@@ -394,6 +395,7 @@ Built-in Credential-Output Policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quoting) on shell text.
+The ``guardrails_advice`` hook (priority 190) runs the ``wide-search`` rule, which refuses by default.
 
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and

@@ -37,6 +37,10 @@ BELOW the model and ABOVE the OS that:
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
+**Advice** (``_ADVICE_RULES``) is refused in ``shadow`` mode too, by a hook of its
+own (``advice_hook``): a search of the whole disk is slow, not dangerous, and the
+model only has to name a narrower one.
+
 **Priority** is 200 — higher than ``server_confirm`` (100) and ``cli_confirm``
 (0), so the guardrail fires before any interactive prompt in server/CLI mode
 and before ``auto_confirm`` in autonomous mode. In shadow mode the hook falls
@@ -59,7 +63,7 @@ import ast
 import logging
 import os
 import re
-from collections.abc import Generator
+from collections.abc import Container, Generator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -140,6 +144,9 @@ if TYPE_CHECKING:
     from ..tools.base import ToolUse
 
 logger = logging.getLogger(__name__)
+
+# Rules of ``gptme.guards`` about slow commands, not about safety: see ``advice_hook``.
+_ADVICE_RULES = frozenset({"wide-search"})
 
 
 def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:
@@ -1107,12 +1114,13 @@ def _shell_text_block_reason(
     subject: str,
     workspace: Path | None = None,
     cwd: Path | None = None,
+    skip: Container[str] = _ADVICE_RULES,
 ) -> str | None:
     """Return the block reason for shell text, or None if it is allowed.
 
     The one rule set for anything that ends up in a shell: ``shell`` commands,
     and the text ``tmux`` hands to one (``new-session`` commands, ``send-keys``).
-    ``subject`` names the source in the message.
+    ``subject`` names the source in the message, ``skip`` the rules to leave out.
     """
     from ..guards import check
 
@@ -1137,7 +1145,7 @@ def _shell_text_block_reason(
             run_cwd = None
     # The secret-path rule exempts the fixed workspace, never the live shell cwd,
     # from broad system prefixes (``/root``, ``/home``): ``workspace=`` carries it.
-    decision = check(cmd, cwd=run_cwd or workspace, workspace=workspace)
+    decision = check(cmd, cwd=run_cwd or workspace, workspace=workspace, skip=skip)
     if decision.action == "allow":
         return None
     reason = decision.reason
@@ -1157,7 +1165,9 @@ def _shell_text_block_reason(
     return f"{reason} [rule: {decision.rule}]"
 
 
-def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
+def _watch_block_reason(
+    tool_use: "ToolUse", preview: str | None, skip: Container[str] = _ADVICE_RULES
+) -> str | None:
     """Return the block reason if a ``watch`` call runs a disallowed shell text.
 
     ``watch run/until/stream`` hands its command to a shell, so it gets the same
@@ -1178,12 +1188,16 @@ def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
     for text in (preview, tool_use.content, content):
         command = _command_from_watch_content((text or "").strip())
         if command is not None:
-            if reason := _shell_text_block_reason(command, "watch command", directory):
+            if reason := _shell_text_block_reason(
+                command, "watch command", directory, skip=skip
+            ):
                 return reason
     return None
 
 
-def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
+def _tmux_block_reason(
+    tool_use: "ToolUse", skip: Container[str] = _ADVICE_RULES
+) -> str | None:
     """Return the block reason if a ``tmux`` call runs a disallowed shell text.
 
     ``tmux`` starts shells (``new-session``) and types into them
@@ -1216,7 +1230,9 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
             continue
         # This is a snapshot, not shell emulation: a preceding cd or dynamic
         # shell code can still change how later input resolves paths.
-        reason = _shell_text_block_reason(text.strip(), f"tmux {verb}", directory)
+        reason = _shell_text_block_reason(
+            text.strip(), f"tmux {verb}", directory, skip=skip
+        )
         if reason:
             return reason
     return None
@@ -1349,34 +1365,90 @@ def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
     return (tool_use.content or preview or "").strip()
 
 
+def _shell_block_reason(
+    tool_use: "ToolUse",
+    preview: str | None,
+    workspace: Path | None,
+    skip: Container[str] = _ADVICE_RULES,
+) -> str | None:
+    """Return the block reason if a ``shell`` call runs a disallowed command."""
+    # Check every text that may run, not one preferred source: a Markdown
+    # call keeps its command in ``content`` while ``preview`` is a rendered
+    # (fenced) copy, so judging only the preview lets command-position rules
+    # (the secret-name glob check) miss the executed command.
+    content = getattr(tool_use, "content", None)
+    kwargs_command = (getattr(tool_use, "kwargs", None) or {}).get("command")
+    texts: list[str] = []
+    for text in (
+        content,
+        kwargs_command,
+        preview,
+        getattr(tool_use, "preview_content", None),
+    ):
+        cmd = (text or "").strip()
+        if cmd and cmd not in texts:
+            texts.append(cmd)
+    for cmd in texts:
+        block_reason = _shell_text_block_reason(
+            cmd, "shell command", workspace, _shell_cwd(workspace), skip
+        )
+        if block_reason:
+            return block_reason
+    return None
+
+
+def _advice_reason(
+    tool_use: "ToolUse", preview: str | None, workspace: Path | None
+) -> str | None:
+    """What the advice rules say about the shell text of this call, or None."""
+    from ..guards import rule_names
+
+    skip = frozenset(rule_names()) - _ADVICE_RULES
+    if tool_use.tool == "shell":
+        return _shell_block_reason(tool_use, preview, workspace, skip)
+    if tool_use.tool == "watch":
+        return _watch_block_reason(tool_use, preview, skip)
+    if tool_use.tool == "tmux":
+        return _tmux_block_reason(tool_use, skip)
+    return None
+
+
+def advice_hook(
+    tool_use: "ToolUse",
+    preview: str | None = None,
+    workspace: Path | None = None,
+) -> ConfirmationResult | None:
+    """Refuse a needlessly slow command, such as a search of the whole disk.
+
+    Like the ``sleep N; check`` refusal of the watch tool: on by default, before
+    any prompt, and not for a command that a person typed (``/shell``) or approved.
+    The model gets the reason alone. A policy block would tell it not to reach the
+    same outcome another way, and count towards ending the session.
+    """
+    if _get_mode() == "off" or getattr(tool_use, "_human_approved", False):
+        return None
+    try:
+        reason = _advice_reason(tool_use, preview, workspace)
+    except Exception:
+        logger.exception("Advice check failed, call allowed")
+        return None
+    if reason is None:
+        return None
+    from ..tools.shell_validation import format_denial
+
+    logger.debug("Refused with advice: %s", reason)
+    result = ConfirmationResult.skip(format_denial(reason))
+    result.ends_turn = False  # for the model to read and try something narrower
+    return result
+
+
 def _tool_block_reason(
     tool_use: "ToolUse", preview: str | None, workspace: Path | None
 ) -> str | None:
     block_reason: str | None = None
 
     if tool_use.tool == "shell":
-        # Check every text that may run, not one preferred source: a Markdown
-        # call keeps its command in ``content`` while ``preview`` is a rendered
-        # (fenced) copy, so judging only the preview lets command-position rules
-        # (the secret-name glob check) miss the executed command.
-        content = getattr(tool_use, "content", None)
-        kwargs_command = (getattr(tool_use, "kwargs", None) or {}).get("command")
-        texts: list[str] = []
-        for text in (
-            content,
-            kwargs_command,
-            preview,
-            getattr(tool_use, "preview_content", None),
-        ):
-            cmd = (text or "").strip()
-            if cmd and cmd not in texts:
-                texts.append(cmd)
-        for cmd in texts:
-            block_reason = _shell_text_block_reason(
-                cmd, "shell command", workspace, _shell_cwd(workspace)
-            )
-            if block_reason:
-                break
+        block_reason = _shell_block_reason(tool_use, preview, workspace)
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at
@@ -1428,7 +1500,9 @@ def guardrail_warning(tool_use: "ToolUse") -> str | None:
     if allowlist and "guardrails" not in allowlist.split(","):
         return None
     try:
-        block_reason = _tool_block_reason(tool_use, None, None)
+        block_reason = _tool_block_reason(tool_use, None, None) or _advice_reason(
+            tool_use, None, None
+        )
     except Exception:
         logger.exception("Guardrail check failed")
         block_reason = "guardrail check failed internally"
@@ -1572,6 +1646,13 @@ def register() -> None:
         hook_type=HookType.TOOL_CONFIRM,
         func=guardrail_hook,
         priority=200,  # above server_confirm (100) and cli_confirm (0)
+        enabled=True,
+    )
+    register_hook(
+        name="guardrails_advice",
+        hook_type=HookType.TOOL_CONFIRM,
+        func=advice_hook,
+        priority=190,  # after guardrails, before any prompt
         enabled=True,
     )
     # read never reaches TOOL_CONFIRM, so its secret-path policy lives on the

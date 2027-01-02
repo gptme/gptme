@@ -13,7 +13,8 @@ Rules
 -----
 
 The table says which commands a rule matches. Inside gptme a match only gives a
-warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
+warning, unless you set ``GPTME_GUARDRAILS=enforce``. The exception is
+``wide-search``, which refuses by default (see `Inside gptme`_).
 
 .. list-table::
    :header-rows: 1
@@ -80,6 +81,12 @@ These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
+
+``wide-search`` is about slow commands, not dangerous ones, and works like the
+refusal of ``sleep N; check``. It refuses in ``shadow`` mode too, for the ``shell``,
+``watch`` and ``tmux`` tools, and tells the model how to search instead. A command
+you typed yourself (``/shell``) or approved in the web UI runs. Only
+``GPTME_GUARDRAILS=off`` turns it off.
 
 .. _reading-tool-calls:
 
