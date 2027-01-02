@@ -241,6 +241,10 @@ async def test_feedback_preview_scrolls_before_decline(
             preview = screen.query_one("#elicit-preview", VerticalScroll)
             text = preview.query_one(Static)
             dialog = screen.query_one("#confirm-dialog")
+            for _ in range(200):  # the long text is laid out after the dialog opens
+                if preview.max_scroll_y:
+                    break
+                await pilot.pause(0.01)
             assert preview.max_scroll_y > 0
             assert text.region.bottom > preview.scrollable_content_region.bottom
             assert screen.query_one("#confirm-help").region.bottom <= preview.region.y
