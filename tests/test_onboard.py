@@ -480,3 +480,95 @@ def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
     assert result.exit_code == 0
     assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
     assert dict(original_env) == original_values
+
+
+class TestNoProvider:
+    """Without a provider, the wizard connects one instead of only saying so."""
+
+    @pytest.fixture
+    def run(self, monkeypatch):
+        from gptme.cli import onboard
+
+        monkeypatch.setattr(
+            onboard, "_detect_providers", lambda: {"openai": (False, None)}
+        )
+
+        def _run(ask, *, tty: bool = True, check: bool = False) -> int:
+            monkeypatch.setattr(
+                "gptme.cli.setup.ask_for_api_key", lambda **_kwargs: ask()
+            )
+            monkeypatch.setattr("sys.stdin", MagicMock(isatty=lambda: tty))
+            return onboard._run_wizard(check_only=check)
+
+        return _run
+
+    @pytest.mark.parametrize(
+        ("current", "answer", "saves"),
+        [
+            (None, None, True),
+            ("openrouter/some/model", None, False),
+            ("mine/model", True, True),
+            ("mine/model", False, False),
+            ("mine/model", EOFError(), False),
+        ],
+    )
+    def test_connects_and_saves_a_default_the_next_start_finds(
+        self, run, capsys, monkeypatch, current, answer, saves
+    ):
+        """Without a default model, the next start would not find a custom provider."""
+        saved: list[str] = []
+        monkeypatch.setattr(
+            "gptme.cli.onboard._current_default_model", lambda: (current, False)
+        )
+        monkeypatch.setattr("gptme.config.save_default_model", saved.append)
+        confirm = MagicMock(side_effect=[answer])
+        monkeypatch.setattr("gptme.cli.onboard.Confirm.ask", confirm)
+        assert run(lambda: ("openrouter", "key")) == 0
+        out = capsys.readouterr().out
+        assert "Connected to openrouter" in out
+        assert "Could not save" not in out
+        assert "Option 1" not in out
+        # Asked only when another provider's default would be replaced.
+        assert confirm.called == (answer is not None)
+        assert len(saved) == saves
+        assert all(m.startswith("openrouter/") for m in saved)
+        # Keeping another provider's default: say how to use the new one.
+        assert ("gptme -m openrouter/" in out) == (confirm.called and not saves)
+
+    @pytest.mark.parametrize(
+        ("error", "failure"),
+        [(EOFError(), None), (RuntimeError("no [luck]"), "Setup failed: no [luck]")],
+    )
+    def test_leaving_or_failing_shows_the_manual_steps(
+        self, run, capsys, error, failure
+    ):
+        assert run(MagicMock(side_effect=error)) == 1
+        out = capsys.readouterr().out
+        assert "Option 1" in out
+        if failure:
+            assert failure in out
+        else:
+            assert "Setup failed" not in out
+
+    def test_unsaved_default_does_not_ask_to_sign_in_again(
+        self, run, capsys, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "gptme.cli.onboard._current_default_model", lambda: (None, False)
+        )
+        monkeypatch.setattr(
+            "gptme.config.save_default_model",
+            MagicMock(side_effect=OSError("disk full")),
+        )
+        assert run(lambda: ("openrouter", "key")) == 0
+        out = capsys.readouterr().out
+        assert "Connected to openrouter" in out
+        assert "disk full" in out
+        assert "Option 1" not in out
+
+    @pytest.mark.parametrize("kwargs", [{"tty": False}, {"check": True}])
+    def test_never_asks_when_checking_or_piped(self, run, capsys, kwargs):
+        ask = MagicMock()
+        assert run(ask, **kwargs) == 1
+        ask.assert_not_called()
+        assert "Option 1" in capsys.readouterr().out
