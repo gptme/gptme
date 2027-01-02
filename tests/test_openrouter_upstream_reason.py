@@ -223,6 +223,53 @@ def test_upstream_diagnostics_redact_the_sent_key(serialized: bool) -> None:
             assert key not in str(error)
 
 
+def test_a_key_cut_at_the_limit_is_redacted_wherever_the_cut_falls() -> None:
+    """The text is cut at 400 characters; one length alone can miss the match."""
+    from types import SimpleNamespace
+
+    from gptme.llm.sent_keys import capture_sent_keys, record_sent_key
+
+    key = "sk-synthetic-upstream-key-for-test"
+    with capture_sent_keys():
+        record_sent_key(SimpleNamespace(api_key=key))
+        for visible in range(1, len(key) - 1):  # a longer tail is not cut at all
+            filler = "x" * (399 - visible)
+            error = _error({"raw": f"{filler}{key}"}, status=400)
+            # An SDK that puts the whole body into its message.
+            error.message = f"Error code: 400 - {error.body}"
+            error.args = (error.message,)
+            shown = _shown(error)
+            assert f"{key[:visible]}…" not in shown, visible
+            assert "[REDACTED]…" in shown, visible
+
+
+def test_a_repeated_diagnostic_is_not_added_again() -> None:
+    from types import SimpleNamespace
+
+    from gptme.llm.recovery import restore_provider_reason
+    from gptme.llm.sent_keys import capture_sent_keys, record_sent_key
+
+    key = "sk-synthetic-upstream-key-for-test"
+    with capture_sent_keys():
+        record_sent_key(SimpleNamespace(api_key=key))
+        error = _error({"raw": f"Invalid API key {key}"}, status=400)
+        text = "Provider returned error (Invalid API key [REDACTED])"
+        error.args = (text,)
+        error.message = text
+        restore_provider_reason(error)
+        assert str(error) == text
+
+
+def test_control_characters_from_the_host_are_not_shown() -> None:
+    from gptme.llm.recovery import _reason_in_body
+
+    assert _reason_in_body("bad \x1b[31mred\x07 end") == "bad [31mred end"
+    shown = _shown(_error({"raw": "oops \x1b]0;title\x07 done", "provider_name": "H"}))
+    assert "\x1b" not in shown
+    assert "\x07" not in shown
+    assert "H: oops" in shown
+
+
 def test_a_remote_host_out_of_memory_is_retried() -> None:
     """It is not the user's own model server, so not for them to fix."""
     raw = "llama runner process has terminated: signal: killed"

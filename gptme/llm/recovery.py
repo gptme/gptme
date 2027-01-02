@@ -672,7 +672,8 @@ def _reason_in_body(body: object, *, _depth: int = 0) -> str | None:
     if _depth >= 20:
         return None
     if isinstance(body, str):
-        text = " ".join(body.split())
+        # Escape sequences and other control characters must not reach the terminal.
+        text = " ".join("".join(c if c.isprintable() else " " for c in body).split())
         if not text or text.startswith("<"):
             return None
         return text if len(text) <= 400 else text[:399] + "…"
@@ -737,13 +738,15 @@ def restore_provider_reason(error: BaseException) -> None:
         if reason := _reason_in_body(body):
             text += f" - {reason}"
     upstream = _openrouter_upstream_reason(body)
-    if upstream and upstream not in text and str(body) not in text:
+    if upstream:
         from .credential_errors import PROVIDER_ATTR, without_sent_key
 
+        # Redact first: the sentence already in the text is the redacted one.
         upstream = without_sent_key(
             upstream, getattr(error, PROVIDER_ATTR, "openrouter"), error
         )
-        text += f" ({upstream})"
+        if upstream not in text and str(body) not in text:
+            text += f" ({upstream})"
     if text == str(error):
         return
     error.args = (text, *error.args[1:])
