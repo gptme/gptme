@@ -198,6 +198,12 @@ def _tools_after_leaving(
     return True, [canonicalize_relative_spec(profile_tool_spec)]
 
 
+def _is_pattern(name: str) -> bool:
+    return is_hint_pattern(name) or (
+        not _is_tool_file_path(name) and any(char in name for char in "*?[")
+    )
+
+
 def _parse_tool_setting(value: str) -> str | None:
     """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
 
@@ -588,10 +594,16 @@ def setup_config_from_cli(
             # like a saved plain name. Set it aside from the validation below; it
             # goes back in the list, so that it may still be enabled when it
             # becomes available during the conversation.
+            unavailable = unavailable_tools(saved_additions)
             not_here = [
                 name
-                for name in unavailable_tools(saved_additions)
+                for name in saved_additions
                 if name in resolved_tool_allowlist
+                and (
+                    name in unavailable
+                    # The validation would freeze a saved pattern to today's names.
+                    or (changes_saved_tools and _is_pattern(name))
+                )
             ]
             resolved_tool_allowlist = [
                 name for name in resolved_tool_allowlist if name not in not_here

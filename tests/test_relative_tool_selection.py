@@ -1754,6 +1754,11 @@ def test_relative_flags_on_two_resumes_after_a_configured_start(tmp_path, monkey
         (["read", "gone_tool"], "+save", ["read", "save", "gone_tool"]),
         (["read", "save", "gone_tool"], "-save", ["read", "gone_tool"]),
         (["-shell,+gone_tool"], "+read", ["-shell,+gone_tool,+read"]),
+        # A pattern stays a pattern, whether it matches something now or not.
+        (["read", "gone*"], "+save", ["read", "save", "gone*"]),
+        (["read", "github.*"], "+save", ["read", "save", "github.*"]),
+        (["read", "vis*"], "+save", ["read", "save", "vis*"]),
+        (["save", "hint:read-only"], "+todo", ["save", "todo", "hint:read-only"]),
     ],
 )
 def test_relative_flag_on_a_resume_tolerates_a_saved_tool_that_is_gone(
