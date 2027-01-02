@@ -1032,8 +1032,10 @@ Results are cached for 5 minutes when dynamic_fetch=True to avoid repeated API c
 <span class="sig-prename descclassname"><span class="pre">gptme.llm.models.</span></span><span class="sig-name descname"><span class="pre">infer_supports_mid_system</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">names</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></span><a class="headerlink" href="#gptme.llm.models.infer_supports_mid_system" title="Link to this definition">#</a></dt>
 <dd><p>Whether these model identifiers accept non-leading system messages.</p>
 <p>Qwen3.5’s stock chat template raises <code class="docutils literal notranslate"><span class="pre">System</span> <span class="pre">message</span> <span class="pre">must</span> <span class="pre">be</span> <span class="pre">at</span> <span class="pre">the</span> <span class="pre">beginning.</span></code>
-Match <code class="docutils literal notranslate"><span class="pre">qwen3.5</span></code> / <code class="docutils literal notranslate"><span class="pre">qwen3_5</span></code> only — not the earlier Qwen3 family.
-Returns False if any name looks like Qwen3.5.</p>
+Match <code class="docutils literal notranslate"><span class="pre">qwen3.5</span></code> / <code class="docutils literal notranslate"><span class="pre">qwen3_5</span></code> only — not the earlier Qwen3 family.</p>
+<p>Amazon Bedrock, one of OpenRouter’s hosts for Llama, refuses a conversation
+that ends with a system message: “requires the last turn in the conversation
+to be a user message”. That is every request after a tool call.</p>
 </dd></dl>
 
 <dl class="py function">
