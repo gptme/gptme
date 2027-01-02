@@ -3,6 +3,7 @@
 import json
 import random
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -262,6 +263,12 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         (b"a\nx\nx\r\nx\nb\n", "a\nx\nx\nx\nb", "A\nx\nB", None),
         # Keeping every duplicate in order preserves even their mixed endings.
         (b"x\nx\r\nx\nb\n", "x\nx\nx\nb", "x\nx\nx\nB", b"x\nx\r\nx\nB\n"),
+        # A moved line is a deletion plus an insertion: the inserted copy must
+        # not inherit the next line's ending and silently change the original's.
+        (b"a\r\nb\r\nc\r\nd\n", "a\nb\nc\nd", "b\nc\na\nd", None),
+        (b"a\r\nb\n", "a\nb\n", "b\na\n", None),
+        # ...and is safe when the moved line has the ending it lands in front of.
+        (b"a\r\nb\r\nc\r\n", "a\nb\nc", "b\nc\na", b"b\r\nc\r\na\r\n"),
         # The same repeated-line edits are safe when both readings agree.
         (b"x\nx\nb\n", "x\nx\nb", "x\nb", b"x\nb\n"),
         (b"x\ny\n", "x\n", "x\nx\n", b"x\nx\ny\n"),
@@ -284,3 +291,17 @@ def test_lines_keep_their_own_ending_when_the_replacement_shifts_them(
     else:
         _execute(tool, target, code)
         assert target.read_bytes() == after
+
+
+def test_long_repeated_context_is_not_quadratic():
+    from gptme.util.file_write import splice_line_endings
+
+    # 6000 identical lines followed by one changed line took 4 s when every
+    # context line went through the matcher (ErikBjare/bob review of #8376).
+    lines = ["x\r\n"] * 6000
+    content = "".join(lines) + "last\r\n"
+    normalized = content.replace("\r\n", "\n")
+    start = time.monotonic()
+    result = splice_line_endings(content, 0, len(normalized), "x\n" * 6000 + "LAST\n")
+    assert time.monotonic() - start < 1.0
+    assert result == "".join(lines) + "LAST\r\n"

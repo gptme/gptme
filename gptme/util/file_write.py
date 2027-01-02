@@ -163,10 +163,50 @@ _AMBIGUOUS_ENDINGS = (
 )
 
 
+def _forced_edges(old: list[str], new: list[str]) -> tuple[int, int]:
+    """Lengths of the shared leading and trailing lines whose alignment is forced.
+
+    A shared edge line is only set aside when no copy of it occurs anywhere else
+    (in the rest of either list, or in the other edge): then every alignment
+    must pair it with itself, so trimming cannot choose between copies. This
+    keeps a long run of identical context out of the quadratic matcher.
+    """
+    limit = min(len(old), len(new))
+    head = 0
+    while head < limit and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    while True:
+        middle = set(old[head : len(old) - tail]) | set(new[head : len(new) - tail])
+        before, after = set(old[:head]), set(old[len(old) - tail :])
+        if head and (old[head - 1] in middle or old[head - 1] in after):
+            head -= 1
+        elif tail and (old[-tail] in middle or old[-tail] in before):
+            tail -= 1
+        else:
+            return head, tail
+
+
 def _line_opcodes(
     old: list[str], new: list[str], *, reverse: bool
 ) -> list[tuple[str, int, int, int, int]]:
     """Line opcodes; ``reverse`` matches the last copy of a repeated line, not the first."""
+    head, tail = _forced_edges(old, new)
+    if head or tail:
+        a, b = len(old) - tail, len(new) - tail
+        middle = [
+            (tag, i1 + head, i2 + head, j1 + head, j2 + head)
+            for tag, i1, i2, j1, j2 in _line_opcodes(
+                old[head:a], new[head:b], reverse=reverse
+            )
+        ]
+        return [
+            *([("equal", 0, head, 0, head)] if head else []),
+            *middle,
+            *([("equal", a, len(old), b, len(new))] if tail else []),
+        ]
     if not reverse:
         matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
         return list(matcher.get_opcodes())
@@ -220,6 +260,20 @@ def _restore_lines(
         for line, options in possible_endings.items()
     ):
         raise ValueError(_AMBIGUOUS_ENDINGS)
+    # A changed line is not the same line as an unmatched old line with equal
+    # content, so it cannot keep that line's ending by being "moved". If a
+    # deleted copy had another ending than the one this line gets, refuse.
+    unmatched: dict[str, set[str]] = {}
+    for tag, i1, i2, _, _ in opcodes:
+        if tag in ("delete", "replace"):
+            for line, ending in zip(old[i1:i2], endings[i1:i2]):
+                unmatched.setdefault(line, set()).add(ending)
+
+    def assigned(line: str, ending: str) -> str:
+        if line in unmatched and unmatched[line] != {ending}:
+            raise ValueError(_AMBIGUOUS_ENDINGS)
+        return line + ending
+
     restored = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "delete":
@@ -231,7 +285,8 @@ def _restore_lines(
         if tag == "insert":
             ending = endings[i1] if i1 < len(endings) else after
             restored += [
-                line + ("\n" if line.endswith("\r") else ending) for line in block
+                assigned(line, "\n" if line.endswith("\r") else ending)
+                for line in block
             ]
             continue
         replaced = old[i1:i2]
@@ -250,7 +305,7 @@ def _restore_lines(
                 raise ValueError(_AMBIGUOUS_ENDINGS)
             literal = new_cr if any(old_cr) else [False] * len(block)
         restored += [
-            line + ("\n" if line.endswith("\r") and not is_literal else ending)
+            assigned(line, "\n" if line.endswith("\r") and not is_literal else ending)
             for line, ending, is_literal in zip(
                 block, new_endings, literal, strict=True
             )
