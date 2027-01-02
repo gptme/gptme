@@ -125,3 +125,19 @@ def test_one_letter_key_leaves_the_headings_alone(explicit, heading, in_group):
     assert "[REDACTED]" in text
     assert heading in text
     assert "Traceback (most recent call last):" in text
+
+
+@pytest.mark.parametrize("in_group", [True, False])
+def test_one_letter_key_leaves_the_name_of_the_error_alone(in_group):
+    """The type name shares its line with the message, and is Python's own text."""
+    error: Exception = _server_answer("e")
+    if in_group:
+        error = ExceptionGroup("two", [error])
+
+    text = traceback_without_sent_keys(error)
+
+    assert text
+    assert "[REDACTED]" in text
+    assert "requests.exceptions.HTTPError: " in text
+    if in_group:
+        assert "ExceptionGroup: two" in text
