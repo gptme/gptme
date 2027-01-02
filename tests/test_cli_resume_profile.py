@@ -1707,6 +1707,7 @@ def test_profile_heading_in_custom_system_does_not_trigger_a_rebuild(
         assert custom in _provider_context(tmp_path)
         assert _saved(tmp_path / "logs" / "resume-fmt") == saved
         assert "did not record" not in _said(again)
+        assert "holds the instructions" not in _said(again)
 
     replaced = _run_cli(
         tmp_path,
@@ -1819,3 +1820,19 @@ def test_cleared_embedded_profile_still_warns_when_an_env_profile_is_added(
     assert "holds the instructions of profile 'custom'" in _said(run)
     assert "--agent-profile NAME --system full" in _said(run)
     assert not _generations(_log_rows(tmp_path))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", [["--agent-profile", "explorer"], ["-t", "read"]])
+def test_current_default_prompt_rebuild_does_not_warn_of_unrecorded_system(
+    tmp_path, change
+):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    meta = _log_rows(tmp_path)[0]["metadata"]
+    assert "prompt_profile" in meta
+    assert "prompt_args" not in meta
+    changed = _run_cli(tmp_path, *change, "again", tools=None)
+    assert changed.returncode == 0, changed.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "did not record" not in _said(changed)

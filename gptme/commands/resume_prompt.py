@@ -157,10 +157,15 @@ def _prompt_args_were_recorded(log: "Iterable[Message]") -> bool:
 
     ``stamp_prompt_args`` writes ``prompt_args`` whenever any choice differs
     from the defaults, including ``system_prompt`` set to nothing. That record
-    says no custom ``--system`` was used. A log with no ``prompt_args`` at all
-    does not.
+    says no custom ``--system`` was used. The newer ``prompt_profile`` stamp
+    also identifies a generator that records non-default choices: no arguments
+    on that prompt means defaults. A tool-format stamp alone does not.
     """
-    return any((msg.metadata or {}).get("prompt_args") for msg in log)
+    return any(
+        (msg.metadata or {}).get("prompt_args")
+        or "prompt_profile" in (msg.metadata or {})
+        for msg in log
+    )
 
 
 def is_resume_only_prompt(msg: "Message") -> bool:
@@ -513,21 +518,6 @@ def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message"
     return msg
 
 
-def _embedded_profile_body(content: str, name: str) -> str | None:
-    """The text under this profile's header, to the end of ``content``.
-
-    The profile section is the last part of the core prompt. A heading inside
-    the instructions is part of them: cutting there would make an unchanged
-    profile look edited. A shorter edit is still contained in the old text, so
-    checking whether the new text occurs anywhere in the message would miss it.
-    """
-    header = f"# Agent Profile: {name}\n\n"
-    start = content.find(header)
-    if start < 0:
-        return None
-    return content[start + len(header) :]
-
-
 def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
     """The profile whose instructions ``msg`` leaves in an unmarked prompt.
 
@@ -614,9 +604,11 @@ def _prompt_has_this_profile_text(log: "Iterable[Message]", msg: "Message") -> b
     parsed = _profile_message_parts(content)
     if parsed is None:
         return False
-    name, body = parsed
+    # The profile is the last joined section of the core prompt. Match that
+    # complete suffix, not the first/last heading: custom --system text or the
+    # profile's own instructions may contain an identical heading.
     return any(
-        isinstance(m.content, str) and _embedded_profile_body(m.content, name) == body
+        isinstance(m.content, str) and m.content.endswith("\n\n" + content)
         for m in leading
     )
 
