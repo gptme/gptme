@@ -43,6 +43,13 @@ def test_only_the_patched_line_changes(
         (b"a\r\nb\nc\r\n", "a\nc\n", "a\r\nc\r\n"),
         (b"a\r\nb\r\n", "a\nx\nb\n", "a\r\nx\r\nb\r\n"),
         (b"a\nb\n", "a\nx\nb\n", "a\nx\nb\n"),
+        # A CSV record with a line break in a cell becomes shorter, then longer.
+        (b'h\r\n1,"x\ny"\r\n2,z\r\n', "h\n1,w\n2,z\n", "h\r\n1,w\r\n2,z\r\n"),
+        (
+            b'h\r\n1,"x\ny"\r\n2,z\r\n',
+            'h\n1,"p\nq\nr"\n2,z\n',
+            'h\r\n1,"p\nq\nr"\r\n2,z\r\n',
+        ),
     ],
 )
 def test_restore_line_endings(original: bytes, text: str, expected: str):

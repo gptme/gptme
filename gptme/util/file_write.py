@@ -156,8 +156,8 @@ def restore_line_endings(original: bytes, text: str) -> str:
     """Give ``text`` (LF only) the line endings of the file it was edited from.
 
     Write the result with ``newline=""``. In a file that mixes CRLF and LF, each
-    line that the edit left alone keeps its own ending, a replaced line takes the
-    ending of the line it replaces, and an added one that of the line before it.
+    line that the edit left alone keeps its own ending, a replaced block keeps the
+    ending it closes with, and an added line takes that of the line before it.
     """
     crlf = original.count(b"\r\n")
     if not crlf:
@@ -190,9 +190,14 @@ def restore_line_endings(original: bytes, text: str) -> str:
         autojunk=len(changed) > 4000,
     )
     for _tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        kept = endings[start + i1 : start + i2][: j2 - j1]
-        before = (kept or result or endings[:1])[-1]
-        result += kept + [before] * (j2 - j1 - len(kept))
+        if i1 == i2:  # only added lines
+            result += (result[-1:] or endings[:1]) * (j2 - j1)
+        elif j1 < j2:
+            # The last line closes the block: in a CSV record with line breaks
+            # inside a cell, it has the CRLF and the others have LF.
+            *inner, last = endings[start + i1 : start + i2]
+            inner += [(inner or [last])[-1]] * (j2 - j1 - 1 - len(inner))
+            result += [*inner[: j2 - j1 - 1], last]
     result += endings[len(endings) - end :]
     return (
         "".join(line[:-1] + ending for line, ending in zip(new, result, strict=True))
