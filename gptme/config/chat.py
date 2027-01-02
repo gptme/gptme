@@ -317,10 +317,18 @@ class ChatConfig:
     workspace: Path = field(default_factory=Path.cwd)
     agent: Path | None = None
     system_prompt: str | None = None
+    # Explicit base-prompt selection (distinct from appended system_prompt).
+    # None inherits the workspace's [prompt] system setting.
+    prompt: str | None = None
     # Agent profile the conversation was launched with (--agent-profile).
     # Persisted so a resume or interface switch re-applies the profile's
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
+    # Set when ``tools`` came from that profile: "" for the profile's own list,
+    # or the ``+x``/``-x`` that --tools applied to it. None when the user chose
+    # the list itself (or it predates this key). Leaving the profile drops only
+    # what the profile gave; an explicit list stays.
+    profile_tool_spec: str | None = None
 
     # What the conversation was started for: "eval", "test" or "work". Set from
     # GPTME_RUN_KIND by the first save; None when the starter didn't say.
@@ -373,6 +381,8 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The [chat] values this object's last save() wrote.
+    _written: dict = field(default_factory=dict, repr=False, compare=False)
 
     # The title as read from disk; None when this config was not read from there.
     # save() compares with it to tell a rename from an unrelated settings save.
@@ -469,6 +479,9 @@ class ChatConfig:
         agent_profile = chat_data.get("agent_profile")
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
+        profile_tool_spec = chat_data.get("profile_tool_spec")
+        if profile_tool_spec is not None and not isinstance(profile_tool_spec, str):
+            raise ValueError("chat.profile_tool_spec must be a string")
 
         name = chat_data.get("name")
         if name is not None and not isinstance(name, str):
@@ -539,7 +552,7 @@ class ChatConfig:
             raise ValueError("chat.tools must be a list of strings")
         if chat_data.get("run_kind") not in (None, *RUN_KINDS):
             raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
-        for field_name in ("name", "model"):
+        for field_name in ("name", "model", "prompt"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
                 raise ValueError(
@@ -638,6 +651,7 @@ class ChatConfig:
             "_saved_tools_baseline",
             "_tools_for_this_run",
             "_saved_tools",
+            "_written",
             "_load_failure",
             "_title",
             "_title_change",
@@ -1214,6 +1228,7 @@ class ChatConfig:
 
         # A key just written with a changed value no longer holds a read-time
         # stand-in, so a later revert to the stand-in value must be written too.
+        self._written = copy.deepcopy(config_dict["chat"])
         self._preserved = {
             (section, k): stand_in
             for (section, k), stand_in in self._preserved.items()
@@ -1352,9 +1367,13 @@ class ChatConfig:
                 config = replace(config, **{field_name: cli_value})
 
         # A replacement tool list is a new explicit boundary unless its caller
-        # also supplied provenance for an interactive default.
+        # also supplied provenance for an interactive default or a profile.
         if cli_config is not None and cli_config.tools is not None:
-            config = replace(config, implicit_watch=cli_config.implicit_watch)
+            config = replace(
+                config,
+                implicit_watch=cli_config.implicit_watch,
+                profile_tool_spec=cli_config.profile_tool_spec,
+            )
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

@@ -3,9 +3,11 @@
 import importlib.util
 import json
 import os
+import re
 import select
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -718,3 +720,238 @@ def test_a_slow_answer_is_not_reported_as_lost_text(tmp_path, monkeypatch):
     args = argparse.Namespace(typed=50, messages=4, chars=400, stall=0)
     result = bench.run(bench.SCENARIOS["busy"], args)
     assert result["workload"] == "typing"
+
+
+def test_realistic_history_and_stub_replies_are_separately_attributable(tmp_path):
+    """Realistic scenarios separate plain prose (GC) from Markdown streaming."""
+    assert bench.SCENARIOS["busy-realistic"].realistic is True
+    assert bench.SCENARIOS["busy-realistic"].markdown_reply is False
+    assert bench.SCENARIOS["busy-realistic-markdown"].realistic is True
+    assert bench.SCENARIOS["busy-realistic-markdown"].markdown_reply is True
+
+    logdir = tmp_path / "logs"
+    bench.seed_history(logdir, 9, 4000, realistic=True)
+    lines = (logdir / "conversation.jsonl").read_text(encoding="utf-8").splitlines()
+    messages = [json.loads(line) for line in lines]
+    assert len(messages) == 9
+    assert [m["role"] for m in messages[:3]] == ["user", "assistant", "system"]
+    assert "```shell" in messages[1]["content"]
+    assert "```stdout" in messages[2]["content"]
+
+    plain_stub = bench.Stub(15.0, realistic=True, markdown_reply=False)
+    md_stub = bench.Stub(15.0, realistic=True, markdown_reply=True)
+    try:
+        plain_tool, _ = plain_stub.reply()
+        plain_chunks, plain_pause = plain_stub.reply()
+        md_tool, _ = md_stub.reply()
+        md_chunks, md_pause = md_stub.reply()
+    finally:
+        plain_stub.shutdown()
+        plain_stub.server_close()
+        md_stub.shutdown()
+        md_stub.server_close()
+
+    assert bench.TOOL_TICK in plain_tool[0]
+    assert bench.TOOL_TICK in md_tool[0]
+    plain_text = "".join(plain_chunks)
+    md_text = "".join(md_chunks)
+    assert plain_text.startswith("word1 \n\n")
+    assert md_text.startswith("word1 \n\n")
+    assert len(plain_text) >= 15_000
+    assert len(md_text) >= 15_000
+    assert "## " not in plain_text
+    assert "## " in md_text
+    assert plain_pause == bench.STREAM_PACE
+    assert md_pause == bench.STREAM_PACE
+
+
+def _tool_phase_seconds(command: str) -> float:
+    """How long the first tool command runs, from the shell text the TUI is given."""
+    seconds = re.search(r"\$SECONDS -lt (\d+)", command)
+    if seconds:
+        return float(seconds.group(1))
+    counted = re.search(r"while \[ \$i -lt (\d+) \]", command)
+    if counted:
+        return int(counted.group(1)) * bench.STREAM_PACE
+    raise AssertionError(f"no tool-phase bound in {command}")
+
+
+def _run_without_a_terminal(
+    monkeypatch,
+    scenario_name,
+    *,
+    typed,
+    messages,
+    on_first_reply,
+    request_streams=True,
+):
+    """``run()`` with the real stub and history, and no pseudo-terminal.
+
+    ``chars`` stays at the CLI default. Realistic seeding does not use it.
+    """
+    import argparse
+
+    written: dict[str, int] = {}
+    seed = bench.seed_history
+
+    def spy(logdir, count, chars, *, tools=False, realistic=False):
+        seed(logdir, count, chars, tools=tools, realistic=realistic)
+        text = (logdir / "conversation.jsonl").read_text(encoding="utf-8")
+        written["n"] = len(text.splitlines())
+
+    expected = "".join(chr(bench.FIRST_CHAR + i) for i in range(typed))
+
+    class QuietTUI:
+        def __init__(self, root, statusline, stub, *, scroll=False):
+            self.stub = stub
+            self.master, self.frames = 0, []
+            self.trace = root / "timings.jsonl"
+            self.trace.write_text(
+                json.dumps(
+                    {"event": "loop", "gap_ms": 10, "at": bench.time.monotonic()}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        def wait_until_quiet(self, *args):
+            pass
+
+        def wait_for_message(self, role, text, timeout):
+            # run() checks the saved user message against every typed character.
+            return expected if role == "user" else text
+
+        def close(self):
+            return 0, 0
+
+    def measure(tui, chars, stall, metrics):
+        # run() constructs Stub(args.typed * PACE). The TUI asks for the answer
+        # stream after the tool exits. A fast one-character render may return
+        # before that request exists; request_streams=False is that render.
+        if request_streams:
+            chunks, pause = tui.stub.reply()
+            on_first_reply(chunks, pause, len(chars) * bench.PACE)
+            tui.stub.reply()
+        return [0.001] * len(chars)
+
+    monkeypatch.setattr(bench, "seed_history", spy)
+    monkeypatch.setattr(bench, "TerminalTUI", QuietTUI)
+    monkeypatch.setattr(bench, "measure_typing", measure)
+    monkeypatch.setattr(bench.os, "write", lambda fd, data: len(data))
+    args = argparse.Namespace(typed=typed, messages=messages, chars=4000, stall=0)
+    result = bench.run(bench.SCENARIOS[scenario_name], args)
+    return result, written["n"]
+
+
+@pytest.mark.parametrize("scenario_name", ["busy-realistic", "busy-realistic-markdown"])
+@pytest.mark.parametrize(("messages", "expected"), [(1, 3), (4, 3), (6, 6)])
+def test_short_realistic_run_reports_the_seeded_history_and_ends_its_tool(
+    monkeypatch, scenario_name, messages, expected
+):
+    """``--typed 10`` is a 1s window; ``--messages 1`` and ``4`` are not multiples of 3.
+
+    ``run`` passes ``args.typed * PACE`` to the stub and then requires
+    ``streams == 2``. A fixed 2s tool loop is still running, so the scenario
+    crashes. Those same runs write full 3-message rounds and report the flag.
+    """
+
+    def on_first_reply(chunks, pause, window):
+        assert pause == 0
+        assert bench.TOOL_TICK in chunks[0]
+        # A zero bound never echoes the tick, so the later system-message wait fails.
+        duration = _tool_phase_seconds(chunks[0])
+        assert 0 < duration < window, chunks[0]
+
+    result, written = _run_without_a_terminal(
+        monkeypatch,
+        scenario_name,
+        typed=10,
+        messages=messages,
+        on_first_reply=on_first_reply,
+    )
+    assert result["messages"] == written == expected
+
+
+def test_default_realistic_workload_stays_capped_with_a_two_second_tool(monkeypatch):
+    """CLI defaults (``--typed 150``, ``--messages 2400``) keep the measured workload."""
+
+    def on_first_reply(chunks, pause, window):
+        assert pause == 0
+        assert "$SECONDS -lt 2" in chunks[0]
+        assert _tool_phase_seconds(chunks[0]) < window
+
+    for scenario_name in ("busy-realistic", "busy-realistic-markdown"):
+        result, written = _run_without_a_terminal(
+            monkeypatch,
+            scenario_name,
+            typed=150,
+            messages=2400,
+            on_first_reply=on_first_reply,
+        )
+        assert result["messages"] == written == 1500
+
+
+@pytest.mark.parametrize(
+    "scenario_name", ["busy", "busy-realistic", "busy-realistic-markdown"]
+)
+def test_one_character_sample_shown_before_any_reply_is_not_a_mixed_load(
+    monkeypatch, scenario_name
+):
+    """``--typed 1`` is sent before the first completion can return.
+
+    ``run`` writes the submit and starts ``measure_typing`` immediately. A
+    fast render returns with ``streams`` still 0. That is not typing across
+    the tool load and the answer, so it must not abort the scenario.
+    """
+    result, written = _run_without_a_terminal(
+        monkeypatch,
+        scenario_name,
+        typed=1,
+        messages=3,
+        on_first_reply=lambda *args: None,
+        request_streams=False,
+    )
+    assert result["messages"] == written == 3
+
+
+def test_ten_characters_without_the_answer_stream_still_fail(monkeypatch):
+    """``--typed 10`` still requires the answer stream. A 2s tool loop is that bug."""
+    with pytest.raises(AssertionError, match="another load"):
+        _run_without_a_terminal(
+            monkeypatch,
+            "busy-realistic",
+            typed=10,
+            messages=3,
+            on_first_reply=lambda *args: None,
+            request_streams=False,
+        )
+
+
+def test_plain_busy_still_reports_a_non_multiple_message_count(monkeypatch):
+    """Only the realistic history is stored in rounds of three."""
+    result, written = _run_without_a_terminal(
+        monkeypatch,
+        "busy",
+        typed=10,
+        messages=4,
+        on_first_reply=lambda *args: None,
+    )
+    assert result["messages"] == written == 4
+
+
+def test_waits_for_a_first_frame_before_calling_the_tui_ready():
+    """A long history loads silently between terminal setup and the first frame."""
+    reader, writer = os.pipe()
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.master, tui.output, tui.frames, tui._marker_tail = reader, b"", [], b""
+    os.write(writer, b"\x1b[?1049h")  # setup codes, then silence
+    frame = b"screen\x1b]777;gptme-bench;1;0;0;0\x07"
+    timer = threading.Timer(0.5, os.write, (writer, frame))
+    timer.start()
+    try:
+        tui.wait_until_quiet(0.05, 10)
+        assert [f["frame"] for f in tui.frames] == [1]
+    finally:
+        timer.join()
+        os.close(reader)
+        os.close(writer)

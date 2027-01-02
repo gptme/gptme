@@ -28,6 +28,22 @@ from gptme.tools.subagent.types import (
 )
 
 
+def hold_time_limit(monkeypatch, until: threading.Event) -> None:
+    """Let a planner's time run out only after ``until``.
+
+    gptme starts no child once the time is up, so on a busy computer a short
+    limit could end the planner before the child that the test waits for.
+    """
+    api = importlib.import_module("gptme.tools.subagent.api")
+    time_out = api._timeout_subagent
+
+    def time_out_later(*args):
+        until.wait(10)
+        time_out(*args)
+
+    monkeypatch.setattr(api, "_timeout_subagent", time_out_later)
+
+
 @pytest.mark.parametrize(
     "terminal",
     ["success", "failure", "cancelled", "clarification_needed", "blocked_external"],
@@ -48,6 +64,8 @@ def test_planner_tracks_executor_runs(
     release = threading.Event()
     started = threading.Event()
     stopped = threading.Event()
+    seen_running = threading.Event()
+    hold_time_limit(monkeypatch, seen_running)
     agent_id = f"planner-{terminal}"
 
     def executor(**kwargs):
@@ -87,6 +105,7 @@ def test_planner_tracks_executor_runs(
         assert subagent_status(agent_id)["status"] == "running"
         with pytest.raises(ValueError, match="closed its prompt queue"):
             subagent_steer(agent_id, "change direction")
+        seen_running.set()
         if parent_stop != "timeout":
             assert subagent_wait(agent_id, timeout=0)["status"] == "running"
             assert (
@@ -179,6 +198,7 @@ def test_planner_stops_children_during_dispatch(
     started = threading.Event()
     stopped = threading.Event()
     release = threading.Event()
+    hold_time_limit(monkeypatch, started)
     launched: list[str] = []
     errors: list[BaseException] = []
     agent_id = "dispatch"

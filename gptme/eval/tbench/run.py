@@ -52,9 +52,11 @@ def main(
 ) -> None:
     """Run Terminal-Bench evaluation with gptme.
 
+    \b
     Requires gptme with eval extras (installs terminal-bench in the same env):
         pip install 'gptme[eval]'
 
+    \b
     Example:
         gptme-eval-tbench --task hello-world
         gptme-eval-tbench --model anthropic/claude-haiku-4-5 --task hello-world --task broken-python

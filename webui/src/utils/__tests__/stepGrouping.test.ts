@@ -657,6 +657,11 @@ describe('a request error that ends the turn', () => {
     expect(roles.has(3)).toBe(true);
   });
 
+  it('leaves the text of a reply that broke off in view, and the error below it', () => {
+    const half = msg('assistant', 'Once upon a time [INTERRUPTED]');
+    expect(build([msg('user', 'a story'), half, refusal]).size).toBe(0);
+  });
+
   it('leaves an error right after the prompt to the prompt', () => {
     const roles = build([msg('user', 'go'), refusal]);
     expect(roles.get(1)).toMatchObject({ type: 'group-start', count: 1 });

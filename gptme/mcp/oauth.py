@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import selectors
+import socket
 import sys
 import tempfile
 import threading
@@ -86,6 +88,10 @@ _RENEWED_ELSEWHERE_WAIT_S = 1.0
 # seconds; a browser consent can take the whole flow timeout, and a session
 # waiting behind an unanswered consent page should say so instead.
 SIGN_IN_LOCK_WAIT_S = 60.0
+# A token file that fails to read (EIO, a network mount dropping out) is tried
+# this many times in all, this far apart, before it counts as unreadable.
+_READ_ATTEMPTS = 3
+_READ_RETRY_S = 0.05
 
 
 class MCPOAuthError(RuntimeError):
@@ -358,8 +364,9 @@ class FileTokenStorage(TokenStorage):
 
     A corrupt or undecodable file is treated as "no credentials yet" rather
     than a hard failure: a truncated file should cost one extra authorization,
-    not a broken config. A transient read error (EIO) fails a write instead, so
-    a flaky disk cannot wipe or silently drop a valid token. An unreadable file
+    not a broken config. A read error such as EIO is read again a few times;
+    if it persists, sign-in readers raise and writes fail, so a flaky disk
+    cannot wipe or silently drop a valid token. An unreadable file
     (EACCES) is persistent, so a write replaces it.
 
     An unreadable file also hides which registration it holds, so the write
@@ -390,9 +397,22 @@ class FileTokenStorage(TokenStorage):
         # The unusable saved endpoint already reported, so it is logged once.
         self._reported_endpoint: object = None
 
+    def _read_text(self) -> str:
+        """The file's text, read again after an error that is often brief."""
+        for attempt in range(1, _READ_ATTEMPTS + 1):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except (FileNotFoundError, PermissionError):
+                raise  # lasting: another read would say the same
+            except OSError:
+                if attempt == _READ_ATTEMPTS:
+                    raise
+                time.sleep(_READ_RETRY_S)
+        raise AssertionError("unreachable")
+
     def _read(self, *, strict: bool = False) -> dict:
         try:
-            raw = self.path.read_text(encoding="utf-8")
+            raw = self._read_text()
         except FileNotFoundError:
             return {}
         except OSError as e:
@@ -418,6 +438,29 @@ class FileTokenStorage(TokenStorage):
             logger.warning(f"MCP OAuth: ignoring unreadable token file {self.path}")
             return {}
         return data if isinstance(data, dict) else {}
+
+    def _read_sign_in(self) -> dict:
+        """The saved sign-in, for deciding whether a new one is needed.
+
+        Empty if there is none to use: the file is gone or damaged, or this
+        user may not read it. A file that fails to read even after a few tries
+        (EIO) raises instead, because "not readable now" is not "no sign-in":
+        it must not drop the tokens, register a client or open a browser.
+        """
+        try:
+            return self._read(strict=True)
+        except PermissionError as e:
+            logger.warning(f"MCP OAuth: cannot read {self.path}: {e}")
+            return {}
+        except OSError as e:
+            reason = os.strerror(e.errno) if e.errno else str(e)
+            raise OSError(
+                e.errno,
+                f"the saved MCP sign-in could not be read ({reason}); the cache "
+                "was left unchanged and no new sign-in was started: "
+                "try again, and check the file if it keeps failing",
+                str(self.path),
+            ) from e
 
     def _write(self, key: str, value: dict, token_endpoint: str | None = None) -> None:
         with _token_write_lock(self.path):
@@ -482,7 +525,7 @@ class FileTokenStorage(TokenStorage):
             pass
 
     async def get_tokens(self) -> OAuthToken | None:
-        raw = self._read().get("tokens")
+        raw = self._read_sign_in().get("tokens")
         if not isinstance(raw, dict):
             return None
         try:
@@ -501,10 +544,11 @@ class FileTokenStorage(TokenStorage):
     def saved_token_endpoint(self) -> str | None:
         """The token endpoint that issued the saved tokens, if it was recorded.
 
-        A damaged or hand-edited endpoint counts as not recorded: the refresh
-        token goes nowhere, and the next sign-in records the endpoint again.
+        None means the refresh token may go nowhere: the file records no usable
+        endpoint (it may be damaged or edited by hand), is gone or damaged, or
+        this user may not read it. The sign-in that follows records it again.
         """
-        endpoint = self._read().get("token_endpoint")
+        endpoint = self._read_sign_in().get("token_endpoint")
         if endpoint is None:
             return None
         usable = _usable_endpoint(endpoint) if isinstance(endpoint, str) else None
@@ -517,7 +561,7 @@ class FileTokenStorage(TokenStorage):
         return usable
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        raw = self._read().get("client_info")
+        raw = self._read_sign_in().get("client_info")
         if not isinstance(raw, dict):
             return None
         try:
@@ -593,7 +637,7 @@ class StaticClientTokenStorage(FileTokenStorage):
     async def get_tokens(self) -> OAuthToken | None:
         # The SDK reads tokens before client info. Check both from one snapshot
         # so a changed configured client cannot receive the old client's tokens.
-        data = self._read()
+        data = self._read_sign_in()
         info = data.get("client_info")
         if (
             not isinstance(info, dict)
@@ -614,7 +658,7 @@ class StaticClientTokenStorage(FileTokenStorage):
         dumped = info.model_dump(
             mode="json", exclude_none=True, exclude={"client_secret"}
         )
-        stored = self._read().get("client_info")
+        stored = self._read_sign_in().get("client_info")
         self._client_id = info.client_id
         self._client_info = dumped
         if self._record_client and (not isinstance(stored, dict) or stored != dumped):
@@ -645,6 +689,35 @@ class _CallbackServer(ThreadingMixIn, LoopbackHTTPServer):
     # Elsewhere SO_REUSEADDR only skips TIME_WAIT.
     allow_reuse_port = False
     allow_reuse_address = sys.platform != "win32"
+    # ``handle_request`` must not wait for a browser that has hung up again.
+    timeout = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        # First: on a taken port the base class calls ``server_close``.
+        self._stop_reader, self._stop_writer = socket.socketpair()
+        super().__init__(*args, **kwargs)
+
+    def serve_forever(self, poll_interval: float = 0) -> None:
+        """Serve until ``shutdown``, without polling for it.
+
+        The base class looks every half second, and closing a server waited for that.
+        """
+        with selectors.DefaultSelector() as selector:
+            selector.register(self, selectors.EVENT_READ)
+            selector.register(self._stop_reader, selectors.EVENT_READ)
+            while True:
+                ready = {key.fileobj for key, _ in selector.select()}
+                if self._stop_reader in ready:
+                    return
+                self.handle_request()
+
+    def shutdown(self) -> None:
+        self._stop_writer.close()
+
+    def server_close(self) -> None:
+        super().server_close()
+        self._stop_reader.close()
+        self._stop_writer.close()
 
 
 class LoopbackReceiver:
@@ -767,8 +840,8 @@ class LoopbackReceiver:
         # for the remainder of the OAuth timeout.
         self._done.set()
         self._httpd.shutdown()
-        self._httpd.server_close()
         self._thread.join(timeout=2)
+        self._httpd.server_close()
 
 
 def _can_prompt_for_browser() -> bool:
@@ -889,6 +962,8 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
             self.context.current_tokens = stored
             self.context.client_info = info
         current = self.context.current_tokens
+        # A file that can't be read right now raises here, before the refresh
+        # token is dropped: that would ask for a browser sign-in needlessly.
         if current and current.refresh_token and self._refresh_endpoint() is None:
             # Also when the file is gone: sign in again instead of failing.
             self.context.current_tokens = current.model_copy(
@@ -902,7 +977,9 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         (saved by an older gptme, or by an SDK that records no issuer) is not
         trusted: the person signs in again, which records it. Metadata that
         names a different endpoint now means another server, and none found
-        this time (a brief outage) falls back to the recorded one.
+        this time (a brief outage) falls back to the recorded one. A saved
+        sign-in that cannot be read now raises ``OSError``: it is unknown, not
+        unbound, so the refresh token is neither sent nor dropped.
         """
         storage = self.context.storage
         saved = (
@@ -969,22 +1046,18 @@ class _RecordingOAuthClientProvider(OAuthClientProvider):
         """
         deadline = time.monotonic() + _RENEWED_ELSEWHERE_WAIT_S
         while True:
-            try:
-                stored = await self.context.storage.get_tokens()
-                if stored is None:
-                    return False
-                if (
-                    stored.refresh_token != self._sent_refresh_token
-                    or stored.access_token != self._sent_access_token
-                ):
-                    await self._load_stored_sign_in()
-                    self._refused_refresh_token = None
-                    return True
-            except OSError:
-                # This is an opportunistic recovery after a rejected refresh.
-                # A failed cache read must not replace the full sign-in path.
-                logger.debug("MCP OAuth: cannot read a renewed sign-in", exc_info=True)
+            # Unknown saved credentials must not become a fresh sign-in, even
+            # after this session's refresh was refused. Retry on the next call.
+            stored = await self.context.storage.get_tokens()
+            if stored is None:
                 return False
+            if (
+                stored.refresh_token != self._sent_refresh_token
+                or stored.access_token != self._sent_access_token
+            ):
+                await self._load_stored_sign_in()
+                self._refused_refresh_token = None
+                return True
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(0.05)

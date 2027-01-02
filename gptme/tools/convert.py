@@ -1008,6 +1008,21 @@ def _docx_expanded_size_error(src: Path) -> str | None:
     )
 
 
+def _reads_built_in(src: Path) -> bool:
+    """Whether our own reader converts this document, not LibreOffice."""
+    # LibreOffice keeps more of a text document than our reader does.
+    return is_document(src) and not (
+        src.suffix.lower() == ".odt" and get_availability().libreoffice
+    )
+
+
+def _package_size_error(src: Path) -> str | None:
+    """Why this document is too large to convert to text, if it is."""
+    if src.suffix.lower() == ".docx" or not _reads_built_in(src):
+        return _docx_expanded_size_error(src)
+    return None
+
+
 class DocumentToTextConverter(Converter):
     """Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice."""
 
@@ -1048,11 +1063,8 @@ class DocumentToTextConverter(Converter):
         avail = get_availability()
         warnings: list[str] = []
         suffix = src.suffix.lower()
-        # LibreOffice keeps more of a text document than our reader does.
-        built_in = is_document(src) and not (suffix == ".odt" and avail.libreoffice)
-        if (suffix == ".docx" or not built_in) and (
-            error := _docx_expanded_size_error(src)
-        ):
+        built_in = _reads_built_in(src)
+        if error := _package_size_error(src):
             return ConversionResult(False, None, self.name, error=error)
 
         if built_in:
@@ -1392,6 +1404,7 @@ def convert_file(
 def _show_document(src: Path) -> Message:
     # Loads gptme.config, which `gptme-convert --help` has no use for.
     from ..util.context import document_as_codeblock
+    from ..util.screen_text import shorten_for_screen
 
     if error := _source_error(src):
         return Message("system", f"Error: {error}")
@@ -1407,9 +1420,10 @@ def _show_document(src: Path) -> Message:
             "system", attached_scan_note(src, document_to_text(src)), files=[src]
         )
     text = document_as_codeblock(src)
-    if "[Content truncated from " in text[-200:]:
-        text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
-    return Message("system", text)
+    shown = shorten_for_screen(text)
+    return Message(
+        "system", text, terminal_display_content=shown if shown != text else None
+    )
 
 
 def _is_plain_text(src: Path) -> bool:

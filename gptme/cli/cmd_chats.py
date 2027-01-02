@@ -59,7 +59,8 @@ def _ensure_tools():
     if not get_tools():
         from ..tools import init_tools
 
-        init_tools()
+        # Saved chats need no MCP server, and starting them can take seconds.
+        init_tools(include_mcp=False)
 
 
 def _conv_to_dict(conv: ConversationMeta) -> dict:

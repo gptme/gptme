@@ -103,7 +103,7 @@ from .session_models import (
     ToolStatus,
     run_stoppable,
 )
-from .streamed_reply import StreamedReply
+from .streamed_reply import StreamedReply, save_broken_off_reply
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase
@@ -2660,7 +2660,7 @@ def step(
                 with session.step_lock:
                     if not retry_allowed():
                         return
-                    streamed.chunks.append(text)
+                    streamed.add(text)
                     SessionManager.add_event(
                         conversation_id, {"type": "generation_progress", "token": text}
                     )
@@ -2803,6 +2803,11 @@ def step(
                         )
 
                 except Exception as error:
+                    # The end that no client got yet: a stop before the retry saves it,
+                    # unless that would replace text from an earlier attempt.
+                    if sse_token_batch and not streamed.superseded:
+                        with session.step_lock:
+                            streamed.add("".join(sse_token_batch))
                     mark_llm_reply_origin(error, output_emitted=bool(output))
                     tag_provider(error, model_meta.full)
                     raise
@@ -2857,9 +2862,11 @@ def step(
             with session.step_lock:
                 if not retry_allowed():
                     return
-                # Clients drop the half reply now, so a stop must not save it.
+                # Clients blank the half reply now. A stop sends them its saved copy.
                 if session.streamed_reply is not None:
-                    session.streamed_reply.chunks.clear()
+                    session.streamed_reply.superseded = bool(
+                        session.streamed_reply.chunks
+                    )
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3246,14 +3253,22 @@ def step(
                 # First, since the web UI shows only the first line at the prompt.
                 error_message = f"{advice}\n\n{error_message}"
             session.last_error = error_message
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             try:
                 # Same stale manager as the reply commit: serialize with
                 # resume/A2A writers.
                 with SessionManager.conversation_lock(conversation_id):
+                    try:
+                        if broken_off := save_broken_off_reply(
+                            manager, session, my_step_seq, output, e
+                        ):
+                            failure_event["message"] = broken_off
+                    except Exception:
+                        # The error row below matters more than the text.
+                        logger.exception("Failed to keep the broken-off reply")
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             if is_out_of_credits(e):
                 failure_event["code"] = _OPERATOR_QUOTA_CODE
             SessionManager.add_event(conversation_id, failure_event)

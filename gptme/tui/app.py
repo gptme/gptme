@@ -18,8 +18,15 @@ import os.path
 import re
 import signal
 import sys
-from collections.abc import Awaitable, Callable, Generator, Sequence
-from dataclasses import dataclass
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
+from dataclasses import dataclass, replace
 
 try:
     import termios
@@ -27,6 +34,8 @@ except ImportError:
     termios = None  # type: ignore[assignment]
 import threading
 import time
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
@@ -45,12 +54,14 @@ from rich.text import Text
 from textual import events
 from textual._arrange import DockArrangeResult
 from textual.app import App, ComposeResult
+from textual.await_complete import AwaitComplete
 from textual.binding import Binding
 from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.errors import NoWidget
 from textual.filter import ANSIToTruecolor, LineFilter
-from textual.geometry import Offset, Size, Spacing
+from textual.geometry import Offset, Region, Size, Spacing
 from textual.message import Message as TextualMessage
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
@@ -64,6 +75,7 @@ from textual.widgets import (
     Static,
     TextArea,
 )
+from textual.widgets.markdown import MarkdownBlock
 from textual.widgets.text_area import Edit, EditResult, Selection
 from textual.worker import Worker, WorkerState
 
@@ -79,6 +91,7 @@ from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
     INTERRUPT_CONTENT,
+    LLM_REQUEST_FAILED_PREFIX,
     color_to_hex,
     configured_role_color,
 )
@@ -148,6 +161,7 @@ from ..util.terminal import (
 )
 from ..util.tokens import len_tokens
 from ..util.unrun_results import correction_after_step
+from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
     _build_work_sections,
@@ -162,6 +176,8 @@ from .work import (
 )
 
 if TYPE_CHECKING:
+    from textual._compositor import CompositorMap, MapGeometry
+
     from ..tools.subagent import SubagentSnapshot
 
 
@@ -1006,14 +1022,65 @@ class ChatScroll(VerticalScroll):
     box shrinks (a multi-line prompt was sent), the chat grows and would
     show a blank band at the bottom for a frame. ``arrange()`` already
     receives the new size, so ``container_size`` reports that.
+
+    Messages far out of view are left out of the screen's layout. Textual
+    otherwise places every widget of every message again at each change, which
+    in a long chat blocks typing for over 100 ms per streamed update. Their
+    heights still count, so the scroll range is that of the whole chat.
     """
 
     _arranged_height: int | None = None
+    # the messages left out of the last layout
+    _left_out: frozenset[Widget] = frozenset()
+    _place_all = False
 
     def arrange(self, size: Size, optimal: bool = False) -> DockArrangeResult:
-        if not optimal:
-            self._arranged_height = size.height
-        return super().arrange(size, optimal)
+        result = super().arrange(size, optimal)
+        if optimal:
+            return result
+        self._arranged_height = size.height
+        if self._place_all:
+            return result
+        # one more screenful each way: a scroll position may still be adjusted
+        # to the new layout after this
+        top = self.scroll_offset.y
+        # is_anchored stays true while the user has scrolled up
+        if self._anchored and not self._anchor_released:
+            top = result.total_region.bottom - size.height
+        near = Region(0, top - size.height, size.width, 3 * size.height)
+        placements = result.get_visible_placements(near)
+        if len(placements) == len(result.placements):
+            self._left_out = frozenset()
+            return result
+        # Textual takes the focus from a widget that leaves the layout
+        focused = self.screen.focused
+        if focused is not None and self in focused.ancestors:
+            message = self._message_of(focused)
+            if all(placement.widget is not message for placement in placements):
+                placements += [p for p in result.placements if p.widget is message]
+        self._left_out = frozenset(result.widgets).difference(
+            placement.widget for placement in placements
+        )
+        # with the spatial map of all messages: the total height comes from it
+        return replace(result, placements=placements, _spatial_map=result.spatial_map)
+
+    def _message_of(self, widget: Widget) -> Widget | None:
+        """The direct child that ``widget`` is in, or is."""
+        for node in widget.ancestors_with_self:
+            if node.parent is self:
+                return cast(Widget, node)
+        return None
+
+    def leaves_out(self, widget: Widget) -> bool:
+        return bool(self._left_out) and self._message_of(widget) in self._left_out
+
+    @contextlib.contextmanager
+    def placing_all(self) -> Generator[None, None, None]:
+        self._place_all = True
+        try:
+            yield
+        finally:
+            self._place_all = False
 
     @property
     def container_size(self) -> Size:
@@ -1022,6 +1089,35 @@ class ChatScroll(VerticalScroll):
             return size
         # arranged inside the scrollbars; container_size includes them
         return Size(size.width, self._arranged_height + self.scrollbar_size_horizontal)
+
+
+class ChatScreen(Screen):
+    """The main screen. It also knows where the messages are that ChatScroll
+    leaves out of the layout, e.g. to scroll to one or to copy a selection."""
+
+    _whole_map: "CompositorMap | None" = None
+
+    def _refresh_layout(self, size: Size | None = None, scroll: bool = False) -> None:
+        self._whole_map = None
+        super()._refresh_layout(size, scroll)
+
+    def find_widget(self, widget: Widget) -> "MapGeometry":
+        try:
+            return super().find_widget(widget)
+        except NoWidget:
+            chat = next(
+                (n for n in widget.ancestors if isinstance(n, ChatScroll)), None
+            )
+            if chat is None or not chat.leaves_out(widget):
+                raise
+            if self._whole_map is None:
+                with chat.placing_all():
+                    self._whole_map, _ = self._compositor._arrange_root(
+                        self, self._compositor.size, visible_only=False
+                    )
+            if widget not in self._whole_map:
+                raise
+            return self._whole_map[widget]
 
 
 def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
@@ -1080,17 +1176,81 @@ def _user_rich_markdown(content: str) -> RichMarkdown:
     return markdown
 
 
+def _mark_ends(blocks: Iterable[MarkdownBlock]) -> Iterator[MarkdownBlock]:
+    """Give the first and the last of the blocks, at each level, a class.
+
+    For the stylesheet, instead of ``:first-child`` and ``:last-child``: with
+    those, Textual styles all blocks of a message again whenever one is added.
+    """
+    previous: MarkdownBlock | None = None
+    for block in blocks:
+        block._blocks[:] = _mark_ends(block._blocks)
+        if previous is None:
+            block.add_class("first-block", update=False)
+        else:
+            yield previous
+        previous = block
+    if previous is not None:
+        previous.add_class("last-block", update=False)
+        yield previous
+
+
+# blocks that a hidden ChatMarkdown mounts before it lets keys and frames through
+MARKDOWN_PIECE = 10
+
+
 class ChatMarkdown(Markdown):
     """Markdown that tells when its first render is done.
 
     Textual parses Markdown off-thread and mounts its blocks later, so a new
-    Markdown widget shows blank space for a frame or more. Chat widgets stay
-    hidden until theirs have rendered (see GptmeApp._mount_in_chat).
+    Markdown widget shows blank space for a frame or more. Live chat widgets
+    stay hidden until theirs have rendered (see GptmeApp._mount_in_chat).
     """
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.rendered = asyncio.Event()
+
+    def update(self, markdown: str) -> AwaitComplete:
+        """Render the text. The first time, a few blocks at a time.
+
+        Textual mounts up to 200 blocks in one go and draws no frame until all
+        are styled. At the end of a long answer, when the finished message
+        replaces the streamed one, typed keys waited about a second for it.
+        Hidden live messages can yield frames between pieces. History messages
+        are already visible, so batch their frames until all blocks are mounted.
+        """
+        if self.children:
+            return super().update(markdown)
+        self._theme = self.app.theme
+        self._markdown = markdown
+        parser = (self._parser_factory or partial(MarkdownIt, "gfm-like"))()
+
+        async def render() -> None:
+            async with self.lock:
+                tokens = await asyncio.to_thread(parser.parse, markdown)
+                if self.children:  # from an update just before this one
+                    await self.remove_children()
+                blocks = self._parse_markdown(tokens)
+                visible = all(node.display for node in self.ancestors_with_self)
+                with self.app.batch_update() if visible else contextlib.nullcontext():
+                    while piece := list(islice(blocks, MARKDOWN_PIECE)):
+                        await self.mount_all(piece)
+                        await asyncio.sleep(0)
+                # cached when read; an update just before this one has read it
+                self._table_of_contents = None
+            lines = markdown.splitlines()
+            self._last_parsed_line = len(lines) - (1 if lines and lines[-1] else 0)
+            self.post_message(
+                Markdown.TableOfContentsUpdated(
+                    self, self.table_of_contents
+                ).set_sender(self)
+            )
+
+        return AwaitComplete(render())
+
+    def _parse_markdown(self, tokens: Iterable[Token]) -> Iterable[MarkdownBlock]:
+        return _mark_ends(super()._parse_markdown(tokens))
 
     def on_markdown_table_of_contents_updated(
         self, event: Markdown.TableOfContentsUpdated
@@ -1337,6 +1497,18 @@ class SystemMessage(Vertical):
         )
 
 
+class _ContinuedMarkdownIt(MarkdownIt):
+    """Parses the rest of a text whose start defined these link addresses."""
+
+    def __init__(self, references: dict) -> None:
+        super().__init__("gfm-like")  # what Textual's Markdown uses
+        self._references = references
+
+    def parse(self, src, env=None):
+        # a copy: an address defined in src may still be coming in
+        return super().parse(src, {"references": dict(self._references)})
+
+
 class StreamProse(Vertical):
     """Streamed prose, double-buffered.
 
@@ -1344,6 +1516,10 @@ class StreamProse(Vertical):
     which shows blank or half-built rows for a frame or more. Each update
     instead renders into a hidden widget that replaces the shown one in a
     single frame once ready; text arriving meanwhile is rendered next.
+
+    Only the end of the text is rendered again: later lines can't change a
+    block once the next one has begun, so finished blocks stay as they are.
+    Rendering all of a long answer at each update blocks typing for seconds.
     """
 
     DEFAULT_CSS = "StreamProse { height: auto; }"
@@ -1351,8 +1527,13 @@ class StreamProse(Vertical):
     def __init__(self, text: str, **kwargs) -> None:
         super().__init__(**kwargs)
         self._wanted = text
-        self._shown: ChatMarkdown | None = None
+        self._finished = ""  # the start of the text, in widgets that stay
+        self._references: dict = {}  # link addresses defined in it: "[1]: https://…"
+        self._shown: ChatMarkdown | None = None  # the text after it
         self._pending: ChatMarkdown | None = None
+        # the last of the widgets that stay, and the space its last block wants
+        self._above: ChatMarkdown | None = None
+        self._space_below = 0
 
     @property
     def text(self) -> str:
@@ -1372,14 +1553,58 @@ class StreamProse(Vertical):
         if self._pending is None and self.is_mounted:
             self._render_next()
 
+    def _up_to_date(self) -> bool:
+        return (
+            self._shown is not None
+            and self._finished + self._shown._markdown == self._wanted
+        )
+
+    def _first_open_block(self) -> tuple[int, int]:
+        """Index of the first shown block that can still change, and where its
+        text starts. (0, 0) when nothing is finished yet."""
+        if self._shown is None or "\r" in self._shown._markdown:
+            return 0, 0
+        lines = self._shown._markdown.split("\n")
+        blocks = self._shown.children
+        for index in range(len(blocks) - 1, 0, -1):
+            block = blocks[index]
+            if not isinstance(block, MarkdownBlock):
+                break
+            line = block.source_range[0]
+            # A last line that is still coming in may turn out to belong to the
+            # block before: "*" starts a list, "**bold**" continues a paragraph
+            if 0 < line < len(lines) - 1:
+                return index, len("\n".join(lines[:line])) + 1
+        return 0, 0
+
     def _render_next(self) -> None:
-        if self._shown is not None and self._shown._markdown == self._wanted:
+        if self._up_to_date():
             return
-        markdown = ChatMarkdown(self._wanted)
+        keep = 0
+        replaced = [child for child in self.children if isinstance(child, ChatMarkdown)]
+        if self._shown is not None and self._wanted.startswith(
+            self._finished + self._shown._markdown
+        ):
+            replaced = [self._shown]
+            keep, start = self._first_open_block()
+            finished = self._shown._markdown[:start]
+            self._finished += finished
+            if "]:" in finished:
+                env = {"references": self._references}
+                MarkdownIt("gfm-like").parse(finished, env)  # adds the new ones
+        else:  # not a continuation: start over
+            self._finished = ""
+            self._references = {}
+            self._above = None
+        markdown = ChatMarkdown(
+            self._wanted[len(self._finished) :],
+            parser_factory=partial(_ContinuedMarkdownIt, dict(self._references)),
+            classes="continues" if self._finished else None,
+        )
         _stage(markdown)
         self._pending = markdown
         self.mount(markdown)
-        task = asyncio.create_task(self._swap_in(markdown))
+        task = asyncio.create_task(self._swap_in(markdown, replaced, keep))
         # held by the app (asyncio keeps only weak references to tasks), which
         # also lets GptmeApp.wait_rendered() wait for it
         tasks: set[asyncio.Task] | None = getattr(self.app, "_render_tasks", None)
@@ -1387,7 +1612,11 @@ class StreamProse(Vertical):
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
-    async def _swap_in(self, markdown: ChatMarkdown) -> None:
+    async def _swap_in(
+        self, markdown: ChatMarkdown, replaced: list[ChatMarkdown], keep: int
+    ) -> None:
+        """Show ``markdown`` instead of ``replaced``, or, with ``keep``, instead
+        of what follows the first ``keep`` blocks of the one shown."""
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(
                 _rendered(markdown, [markdown.rendered.wait()]), REVEAL_TIMEOUT
@@ -1396,13 +1625,29 @@ class StreamProse(Vertical):
             return
         with self.app.batch_update():
             _unstage(markdown)
-            if self._shown is not None:
-                self._shown.remove()
+            if keep and self._shown is not None:
+                blocks = list(self._shown.children)
+                last = blocks[keep - 1]
+                # The last block that stays gets no space of its own below it:
+                # how much there is depends on the block that follows (below)
+                top, right, bottom, left = last.styles.margin
+                last.styles.margin = (top, right, 0, left)
+                self._above, self._space_below = self._shown, bottom
+                for block in blocks[keep:]:
+                    block.display = False
+                    block.remove()
+            elif replaced:
+                for old in replaced:
+                    old.remove()
             elif isinstance(self.parent, StreamingMessage):
                 # first text: replaces the "Generating…" line in this frame
                 self.parent._sync_body(shown=True)
+            if self._above is not None and markdown.children:
+                # two blocks are as far apart as the larger of their margins
+                top = markdown.children[0].styles.margin.top
+                self._above.styles.margin = (0, 0, max(0, self._space_below - top), 0)
         self._shown, self._pending = markdown, None
-        if markdown._markdown != self._wanted:
+        if not self._up_to_date():
             self._render_next()
 
 
@@ -2416,7 +2661,9 @@ class DialogScreen(ModalScreen[_DialogResult]):
         raise NotImplementedError
 
     def _show_help(self, text: Text) -> None:
-        self.query_one("#confirm-help", Static).update(text)
+        # none if the dialog was closed before it was built (Ctrl+C as it opens)
+        for line in self.query("#confirm-help").results(Static):
+            line.update(text)
         self.call_after_refresh(self._settle)  # it can take more rows, or fewer
 
     def _start_answering(self) -> None:
@@ -3749,8 +3996,12 @@ class GptmeApp(App):
         text-style: bold;
         content-align: left middle;
     }
-    .message MarkdownHeader:first-child {
+    .message MarkdownHeader.first-block {
         margin-top: 0;
+    }
+    /* the rest of a streamed text (StreamProse): not the first block there */
+    .message .continues > MarkdownHeader.first-block {
+        margin-top: 1;
     }
     .message Static {
         background: transparent;
@@ -3801,7 +4052,7 @@ class GptmeApp(App):
     .message MarkdownFence > Label {
         padding: 0 1;
     }
-    .message MarkdownBlock:last-child {
+    .message MarkdownBlock.last-block {
         margin-bottom: 0;
     }
     .info {
@@ -4044,7 +4295,8 @@ class GptmeApp(App):
         # a queued prompt's widget, popped from the queue and waiting to be
         # replaced in place by the user message it becomes
         self._delivered_widget: Widget | None = None
-        self.generating = False
+        self._turn_gc = TurnGC()
+        self._generating = False
         # While a form asks for a secret, Enter doesn't send the message: between
         # two of its questions no dialog is open, and a password typed then lands
         # in the composer. A set, because forms from two threads can overlap.
@@ -4238,6 +4490,9 @@ class GptmeApp(App):
         if not self._is_modal_open():
             self.query_one("#input", ChatInput).focus(scroll_visible=False)
         self.post_message(self.NotificationReady())
+
+    def get_default_screen(self) -> Screen:
+        return ChatScreen(id="_default")
 
     def get_line_filters(self) -> Sequence[LineFilter]:
         return [*super().get_line_filters(), NO_CONTROL_CHARACTERS]
@@ -4542,9 +4797,35 @@ class GptmeApp(App):
         # Retry the mount-time inbox; busy/modal/shutdown guards still apply.
         await self._deliver_notifications()
 
+    @property
+    def generating(self) -> bool:
+        return self._generating
+
+    @generating.setter
+    def generating(self, value: bool) -> None:
+        self._generating = value
+        # Full garbage collections stall typing for ~0.5 s each in a long
+        # conversation: keep them out of a turn, run one after it (#7857).
+        if value:
+            self._turn_gc.turn_started()
+        else:
+            self._turn_gc.turn_ended()
+            self._gc_tick_later(self._turn_gc.idle)
+
+    def _gc_tick_later(self, delay: float) -> None:
+        if self._quitting or not self.is_running:
+            return
+        self.set_timer(delay, self._gc_tick)
+
+    def _gc_tick(self) -> None:
+        wait = self._turn_gc.collect_if_idle()
+        if wait is not None:
+            self._gc_tick_later(wait)
+
     async def on_event(self, event: events.Event) -> None:
         if isinstance(event, (events.Key, events.MouseDown)):
             self.pressed_at = event.time
+            self._turn_gc.note_input()
         # A click can land on a widget removed since the last frame (e.g. the
         # "Generating…" placeholder on interrupt). Textual would start a text
         # selection in its parent, which is None, and crash: drop the click.
@@ -4560,6 +4841,7 @@ class GptmeApp(App):
             with contextlib.suppress(OSError):
                 self._driver.write(POP_TITLE)
         self._quitting = True
+        self._turn_gc.close()
         self._unsubscribe_notifications()
         self._restore_inline_resize_handler()
         self._interrupt_event.set()
@@ -5668,7 +5950,12 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager, from_user=from_user)
+                        return execute_cmd(
+                            msg,
+                            self.manager,
+                            from_user=from_user,
+                            ask=functools.partial(self._ask_for_command, cmd),
+                        )
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
@@ -6250,6 +6537,13 @@ class GptmeApp(App):
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
             reason = describe_provider_failure(e)
+            if partial := save_partial_reply(manager, e):
+                self.call_from_thread(self._on_step_message, partial)
+                # As in the CLI. Without it the half reply would count as the
+                # answer, and an empty Enter could not try again.
+                manager.append(
+                    Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}")
+                )
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set():
@@ -6713,6 +7007,23 @@ class GptmeApp(App):
             finally:
                 self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
+
+    def _ask_for_command(
+        self, cmd: str, request: ElicitationRequest
+    ) -> ElicitationResponse:
+        """A slash-command's own question. Ctrl+C there answers it, like Esc.
+
+        The command goes on, so the log must not say that it was interrupted.
+        """
+        self._interrupt_event.clear()  # an earlier one, which the command handled
+        try:
+            answer = self._tui_elicit_hook(request)
+        except KeyboardInterrupt:
+            self._interrupt_event.clear()
+            answer = ElicitationResponse.cancel()
+        if not self._quitting:
+            self.call_from_thread(self._set_state, f"running /{cmd}…")
+        return answer
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():

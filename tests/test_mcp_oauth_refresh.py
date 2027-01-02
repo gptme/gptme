@@ -278,10 +278,6 @@ def test_changed_sign_in_server_registers_this_sessions_redirect(
     server, session, tmp_path: Path
 ):
     """The old server's refresh token is useless there, and so is its client."""
-    from mcp.shared.auth import OAuthClientInformationFull
-
-    if "issuer" not in OAuthClientInformationFull.model_fields:
-        pytest.skip("this mcp version doesn't record the sign-in server")
 
     async def run() -> None:
         first = session()  # keeps listening on the registered port
@@ -863,7 +859,7 @@ asyncio.run(main())
 
 
 @pytest.mark.parametrize("known_expiry", [True, False])
-def test_takeover_read_error_keeps_the_refresh_refusal_path(
+def test_takeover_read_error_defers_sign_in_until_the_next_request(
     server, session, known_expiry
 ):
     async def run() -> None:
@@ -897,10 +893,17 @@ def test_takeover_read_error_keeps_the_refresh_refusal_path(
             return response
 
         late._send = send
-        with pytest.raises(OAuthLoginUnavailable):
+        with pytest.raises(OSError, match="temporary cache-read failure") as failed:
             await late.call()
         assert injected
-        assert not any(isinstance(error, OSError) for error in late.handler.errors)
+        assert late.handler.last_error is failed.value
+        assert server.browser == 1
+        # Once the read recovers, the refused token still cannot be reused.
+        # Headless sign-in guidance belongs to this next request, not the failed
+        # read, whose unknown saved credentials must not be overwritten.
+        with pytest.raises(OAuthLoginUnavailable):
+            await late.call()
+        assert server.sent_refresh == ["r1"]
 
     asyncio.run(run())
 
@@ -1537,10 +1540,10 @@ def test_sign_in_lock_failure_is_recorded_before_and_after_a_challenge(
 
 
 @pytest.mark.parametrize("initialized", [True, False])
-def test_static_client_write_failure_is_recorded_during_initialization_or_reload(
+def test_static_client_write_failure_is_recorded(
     server, tmp_path: Path, monkeypatch, initialized
 ):
-    """A configured client may write both in SDK initialization and a reload."""
+    """A new or running session records its configured client under the lock."""
 
     async def run() -> None:
         handler = build_oauth_provider(

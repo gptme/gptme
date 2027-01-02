@@ -1,0 +1,306 @@
+"""Small CLI and config faults, each walked through the real commands."""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import tomlkit
+
+pytestmark = [
+    pytest.mark.skipif(os.name != "posix", reason="POSIX pipes and sh"),
+    pytest.mark.slow,
+]
+
+
+def _run(
+    tmp_path: Path, module: str, *args: str, config: str = "", stdin: str = "", cwd=None
+) -> subprocess.CompletedProcess[str]:
+    home = tmp_path / "home"
+    path = home / ".config/gptme/config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if config:
+        path.write_text(config)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "TERM": "dumb",
+    }
+    return subprocess.run(
+        [str(Path(sys.executable).parent / module), *args],
+        env=env,
+        cwd=cwd or tmp_path,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        (["list"], "No conversations found"),
+        (["search", "foo"], "No results found"),
+        (["read", "nope"], "nope"),
+    ],
+)
+def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str], says: str):
+    mark = tmp_path / "started with spaces"
+    script = json.dumps(f"touch {shlex.quote(str(mark))}; sleep 1")
+    config = (
+        '[mcp]\nenabled = true\n[[mcp.servers]]\nname = "slow"\n'
+        f'command = "sh"\nargs = ["-c", {script}]\n'
+    )
+    # Positive control: this exact configured argv must create the marker even
+    # when its path contains spaces, or the absence check below proves nothing.
+    server = tomlkit.parse(config)["mcp"]["servers"][0]
+    subprocess.run([server["command"], *server["args"]], cwd=tmp_path, check=True)
+    assert mark.exists()
+    mark.unlink()
+    result = _run(tmp_path, "gptme-util", "chats", *args, config=config)
+    assert says in result.stdout + result.stderr  # it got as far as the chats
+    assert "Traceback" not in result.stderr
+    assert not mark.exists()
+
+
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_init_keeps_a_config_in_dot_github(tmp_path: Path, force: list[str]):
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    project_config = repo / ".github/gptme.toml"
+    project_config.write_text('prompt = "MARKER"\n')
+    result = _run(tmp_path, "gptme-init", *force, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    # A root gptme.toml would shadow the project's config, whether or not
+    # --force asks to overwrite the files that are already there.
+    assert not (repo / "gptme.toml").exists()
+    if force:
+        # --force overwrites the project's config in place.
+        assert "Created .github/gptme.toml" in result.stdout
+        text = project_config.read_text()
+        assert "MARKER" not in text
+        for name in tomlkit.parse(text)["prompt"]["files"]:
+            assert (repo / name).is_file(), name
+    else:
+        assert "Kept .github/gptme.toml" in result.stdout
+        assert "MARKER" in project_config.read_text()
+
+
+def test_init_force_keeps_the_config_in_a_linked_dot_github(tmp_path: Path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "gptme.toml").write_text('prompt = "MARKER"\n')
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".github").symlink_to(shared)
+    result = _run(tmp_path, "gptme-init", "--force", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert "Kept .github/gptme.toml" in result.stdout
+    assert "MARKER" in (shared / "gptme.toml").read_text()
+    assert not (repo / "gptme.toml").exists()
+    assert (repo / "AGENTS.md").is_file()
+
+
+def test_init_force_keeps_a_project_named_like_the_config_file(tmp_path: Path):
+    """A name that reads like a path must not make the config list itself twice."""
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    project_config = repo / ".github/gptme.toml"
+    project_config.write_text('prompt = "MARKER"\n')
+    result = _run(tmp_path, "gptme-init", "--force", "--name", "gptme.toml", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    text = project_config.read_text()
+    assert "MARKER" not in text
+    parsed = tomlkit.parse(text)
+    assert parsed["agent"]["name"] == "gptme.toml"
+    files = list(parsed["prompt"]["files"])
+    assert ".github/gptme.toml" in files
+    assert "gptme.toml" not in files
+    for name in files:
+        assert (repo / name).is_file(), name
+
+
+def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
+    pytest.importorskip("flask")
+    # Port 0 keeps the run independent of what is already bound on the host.
+    result = _run(tmp_path, "gptme-server", "serve", "--port", "0", config="[env\n")
+    assert result.returncode == 1
+    assert "Invalid config" in result.stderr
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_init_prefers_existing_root_config_when_both_exist(tmp_path: Path, force: bool):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    root = tmp_path / "gptme.toml"
+    root.write_text('[agent]\nname = "root"\n')
+    github = tmp_path / ".github/gptme.toml"
+    github.parent.mkdir()
+    github.write_text('[agent]\nname = "github"\n')
+    result = _run(tmp_path, "gptme-init", *(["--force"] if force else []))
+    assert result.returncode == 0, result.stderr
+    assert github.read_text() == '[agent]\nname = "github"\n'
+    if force:
+        assert "gptme.toml" in tomlkit.parse(root.read_text())["prompt"]["files"]
+    else:
+        assert root.read_text() == '[agent]\nname = "root"\n'
+
+
+SERVERS = """\
+# top
+[mcp]
+enabled = true
+
+# about a
+[[mcp.servers]]
+name = "a"
+command = "true"
+args = [
+  "[x]",
+]
+
+[mcp.servers.env]
+K = "1"
+
+[[mcp.servers]]
+name = "b"  # inline
+command = "true"
+# still about b
+
+# My providers: ask Anna for the key
+[[providers]]
+name = "local"
+base_url = "http://localhost:1"
+"""
+
+
+@pytest.mark.parametrize("names", [["a"], ["b"], ["a", "b"], ["b", "a"]])
+def test_mcp_remove_keeps_the_next_sections_comment(tmp_path: Path, names: list[str]):
+    config = SERVERS
+    for name in names:
+        result = _run(tmp_path, "gptme-util", "mcp", "remove", name, config=config)
+        assert result.returncode == 0, result.stderr
+        config = ""
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert "\n\n# My providers: ask Anna for the key\n[[providers]]\n" in text
+    assert ("# still about b" in text) is ("b" not in names)
+    data = tomlkit.parse(text).unwrap()
+    left = [s["name"] for s in data["mcp"].get("servers", [])]
+    assert left == [n for n in "ab" if n not in names]
+    assert data["mcp"]["enabled"] is True
+    assert data["providers"][0]["name"] == "local"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        # Lines in a string or list that look like a header, and an inline list
+        '[[mcp.servers]]\nname = "a"\ncommand = "true"\nargs = ["""\n[x]\n"""]\n[env]\nA = "1"\n',
+        '[env]\nA = "1"\n[mcp]\nservers = [{name = "a", command = "true"}]\n',
+    ],
+)
+def test_mcp_remove_falls_back_when_lines_mislead(tmp_path: Path, config: str):
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", "a", config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    data = tomlkit.parse(text).unwrap()
+    assert not data.get("mcp", {}).get("servers")
+    assert data["env"] == {"A": "1"}
+
+
+@pytest.mark.parametrize("prefix", ["", "mcp.enabled = true\n"])
+@pytest.mark.parametrize(
+    "header",
+    ["[[mcp.servers]]", '[["mcp"."servers"]]'],
+)
+def test_mcp_remove_ignores_headers_inside_strings(
+    tmp_path: Path, header: str, prefix: str
+):
+    config = (
+        prefix + f'{header}\nname = "a"\ncommand = "true"\n'
+        'args = ["""\n[[mcp.servers]]\n[mcp.servers.env]\n"""]\n'
+        '\n# Keep this environment note\n[env]\nA = "1"\n'
+    )
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", "a", config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert '# Keep this environment note\n[env]\nA = "1"' in text
+    assert tomlkit.parse(text)["mcp"]["servers"] == []
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_mcp_remove_does_not_split_unicode_inside_comments(
+    tmp_path: Path, separator: str
+):
+    note = f"# note{separator}[not a header]\n"
+    result = _run(
+        tmp_path,
+        "gptme-util",
+        "mcp",
+        "remove",
+        "a",
+        config=note + SERVERS,
+    )
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert text.startswith(note)
+    assert "# My providers: ask Anna for the key\n[[providers]]" in text
+    assert [s["name"] for s in tomlkit.parse(text)["mcp"]["servers"]] == ["b"]
+
+
+@pytest.mark.parametrize("name", ["a", "b"])
+def test_mcp_remove_with_multiline_value_before_second_server(
+    tmp_path: Path, name: str
+):
+    config = (
+        '[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
+        "args = ['''\n[[mcp.servers]]\n# still a literal string''']\n"
+        '\n[[mcp.servers]]\nname = "b"\ncommand = "true"\n'
+        '\n# Keep this environment note\n[env]\nA = "1"\n'
+    )
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", name, config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    expected = tomlkit.parse(config).unwrap()
+    expected["mcp"]["servers"] = [
+        server for server in expected["mcp"]["servers"] if server["name"] != name
+    ]
+    assert tomlkit.parse(text).unwrap() == expected
+    assert '# Keep this environment note\n[env]\nA = "1"' in text
+
+
+def test_mcp_remove_last_server_keeps_explicit_empty_list(tmp_path: Path):
+    result = _run(
+        tmp_path,
+        "gptme-util",
+        "mcp",
+        "remove",
+        "a",
+        config='[mcp]\nenabled = true\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert tomlkit.parse(text)["mcp"]["servers"] == []
+
+
+@pytest.mark.parametrize(("stdin", "hint"), [("Traceback: boom\n", True), ("", False)])
+def test_piped_text_a_command_did_not_read_gets_a_hint(
+    tmp_path: Path, stdin: str, hint: bool
+):
+    result = _run(tmp_path, "gptme", "-n", "tools", stdin=stdin)
+    assert ("gptme -- tools" in result.stderr) is hint
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_no_piped_text_hint_for_the_lines_of_a_shell_loop(tmp_path: Path):
+    """The unread lines belong to the loop, not to gptme."""
+    loop = "printf 'a\\nb\\n' | while read line; do gptme -n tools; done"
+    result = _run(tmp_path, "/bin/sh", "-c", loop)
+    both = result.stdout + result.stderr
+    assert both.count("Usage: gptme tools") == 2, both
+    assert "gptme -- tools" not in result.stderr

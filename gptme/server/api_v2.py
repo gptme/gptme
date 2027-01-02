@@ -77,11 +77,7 @@ from gptme.prompts.workspace import mark_no_workspace
 
 from ..commands import handle_cmd
 from ..commands.base import as_command_output
-from ..commands.resume_prompt import (
-    ResumePromptArgs,
-    saved_prompt_args,
-    stamp_prompt_args,
-)
+from ..commands.resume_prompt import saved_prompt_args, stamp_prompt_args
 from ..config import get_project_config
 from ..config.chat import chat_config_lock
 from ..config.models import (
@@ -126,7 +122,7 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..profiles import get_profile
+from ..profiles import get_profile, is_read_only_profile
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
@@ -137,7 +133,15 @@ from ..prompt_queue import (
     queue_prompt,
     withdraw_queued_client_id,
 )
-from ..tools import clear_tools, get_toolchain, get_tools, init_tools
+from ..tools import (
+    clear_tools,
+    get_toolchain,
+    get_tools,
+    init_tools,
+    restrict_tools_for_read_only,
+    set_read_only_session,
+    with_direct_function_calls,
+)
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -582,12 +586,19 @@ def _append_webui_html_hint(
 
     ``preserve=True`` skips the env-var check so an already-present hint is
     kept across config PATCHes even when ``GPTME_SERVE_HTML_HINT=false``.
+    Record eligibility on the startup prompt so ``none`` can suppress the text
+    without losing provenance or opting terminal conversations into the hint.
     """
     if (
         not preserve
         and os.environ.get("GPTME_SERVE_HTML_HINT", "true").lower() == "false"
     ):
         return
+    if messages:
+        messages[0] = replace(
+            messages[0],
+            metadata={**(messages[0].metadata or {}), "webui_html_hint": True},
+        )
     if prompt == "none":
         return
     messages.append(Message("system", _WEBUI_HTML_HINT))
@@ -1526,6 +1537,16 @@ def _etag_conversations(conversations: "list[ConversationMeta]") -> str:
     return h.hexdigest()[:16]
 
 
+def _running_job_since(conversation_id: str) -> str | None:
+    """When the newest shell command still running in the background was started."""
+    from ..tools.shell_background import running_job_since
+
+    since = running_job_since(conversation_id)
+    if since is None:
+        return None
+    return datetime.fromtimestamp(since, tz=timezone.utc).isoformat()
+
+
 def _latest_session_state(conversation_id: str) -> dict | None:
     """State of the conversation's running or latest step, if any.
 
@@ -1533,6 +1554,9 @@ def _latest_session_state(conversation_id: str) -> dict | None:
     without subscribing to SSE. Errors during /step propagate via SSE error
     events, but clients that only poll the conversation would otherwise see
     {"status": "ok"} from /step and never learn the LLM call failed.
+
+    ``running_job_since`` says that a background command is alive, not that the
+    agent waits for it: a dev server left running sets it too.
     """
     latest = SessionManager.latest_step_session(conversation_id)
     if latest is None:
@@ -1541,6 +1565,7 @@ def _latest_session_state(conversation_id: str) -> dict | None:
         "id": latest.id,
         "generating": SessionManager.conversation_generating(conversation_id),
         "last_error": latest.last_error,
+        "running_job_since": _running_job_since(conversation_id),
     }
 
 
@@ -1585,7 +1610,6 @@ def api_sessions_list():
     newest shell command still running in the background, or null.
     """
     from ..dirs import get_logs_dir
-    from ..tools.shell_background import running_job_since
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1610,8 +1634,6 @@ def api_sessions_list():
         if session.generating and session.generating_since:
             elapsed_seconds = (now - session.generating_since).total_seconds()
 
-        job_since = running_job_since(conversation_id) if conversation_id else None
-
         result.append(
             {
                 "id": session_id,
@@ -1623,9 +1645,7 @@ def api_sessions_list():
                 "created_at": session.created_at.isoformat(),
                 "last_activity": session.last_activity.isoformat(),
                 "running_job_since": (
-                    datetime.fromtimestamp(job_since, tz=timezone.utc).isoformat()
-                    if job_since is not None
-                    else None
+                    _running_job_since(conversation_id) if conversation_id else None
                 ),
             }
         )
@@ -2981,7 +3001,7 @@ class _ConversationCreate(NamedTuple):
     messages: list[
         tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
     ]
-    prompt: str
+    prompt: str | None
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
@@ -3075,8 +3095,8 @@ def _parse_conversation_create(
     config_raw = req_json.get("config", {})
     if not isinstance(config_raw, dict):
         return flask.jsonify({"error": "'config' must be an object"}), 400
-    prompt = req_json.get("prompt", "full")
-    if not isinstance(prompt, str):
+    prompt = req_json.get("prompt")
+    if "prompt" in req_json and not isinstance(prompt, str):
         return flask.jsonify({"error": "'prompt' must be a string"}), 400
 
     # Load or create the chat config, overriding values from request config if provided
@@ -3141,6 +3161,11 @@ def _parse_conversation_create(
         )
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
+
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last; this conversation's own profile decides, below.
+    # Reset before any tool resolution, which filters by it.
+    set_read_only_session(False)
 
     # Rejected here rather than after the conversation's directory is created,
     # so a request that can never succeed doesn't allocate its lock. This lets
@@ -3219,6 +3244,13 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
+            if prompt is not None:
+                chat_config.prompt = prompt
+            elif chat_config.prompt is not None:
+                prompt = chat_config.prompt
+            else:
+                project = get_project_config(chat_config.workspace)
+                prompt = (project.system if project else None) or "full"
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):
@@ -3253,9 +3285,16 @@ def _create_conversation(
         # does not reset this ContextVar, so a set bound by an earlier conversation
         # would otherwise be mutated here and shared with this one (gptme#5982).
         _loaded_agent_files_var.set(set())
+        prompt_tools = list(get_toolchain(chat_config.tools, strict=False))
+        if is_read_only_profile(chat_config.agent_profile):
+            # The steps will not load these tools, so do not describe them.
+            # Without ipython, function-only tools are called directly, as in init_tools().
+            prompt_tools = with_direct_function_calls(
+                restrict_tools_for_read_only(prompt_tools)
+            )
         msgs = list(
             get_prompt(
-                tools=list(get_toolchain(chat_config.tools, strict=False)),
+                tools=prompt_tools,
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
                 model=_effective_model(chat_config),
@@ -3291,10 +3330,6 @@ def _create_conversation(
         if resolved_prompt and not chat_config.system_prompt:
             chat_config.system_prompt = resolved_prompt
         _append_conversation_system_prompt(msgs, resolved_prompt)
-        # Not part of the chat config, so a later rebuild reads it from here.
-        msgs = stamp_prompt_args(
-            msgs, ResumePromptArgs(system_prompt=prompt if prompt != "full" else None)
-        )
 
         for role, content, timestamp, files_raw in validated_msgs:
             file_paths: list[FilePath] = []
@@ -3639,11 +3674,11 @@ def api_conversation_post(conversation_id: str):
         chat_config = _load_execution_config(logdir)
         if isinstance(chat_config, tuple):
             return chat_config
-        if tool_allowlist is None:
-            # A plain message needs no tools, a command its conversation's own, as
-            # a step does: this thread can still have those of another conversation.
-            if error := _init_request_tools(chat_config):
-                return error
+        # A plain message needs no tools, a command its conversation's own, as a
+        # step does: this thread can still have the config (agent profile) and
+        # tools of another conversation.
+        if error := _init_request_tools(chat_config, tool_allowlist):
+            return error
         shown = list(log.log.messages)  # what an open page shows
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
@@ -4964,6 +4999,7 @@ _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
         "stream",
         "interactive",
         "watch_autowake",
+        "prompt",
     }
 )
 
@@ -5046,6 +5082,11 @@ def api_conversation_config_patch(conversation_id: str):
         return flask.jsonify(
             {"error": "title must be an object with a boolean pinned and a revision"}
         ), 400
+
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last. Reset before resolving patterns: get_toolchain drops
+    # writers while that flag is set, so ``sh*`` would 403 on an ordinary chat.
+    set_read_only_session(False)
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
@@ -5314,6 +5355,7 @@ def api_conversation_config_patch(conversation_id: str):
 
         tools = get_tools()
 
+        prompt_changed = chat_config.prompt != existing_config.prompt
         if (
             manager.log.messages
             and manager.log.messages[0].role == "system"
@@ -5321,7 +5363,9 @@ def api_conversation_config_patch(conversation_id: str):
                 not changed_fields  # an empty patch asks for a fresh prompt
                 or _startup_prompt_affected(existing_config, chat_config)
             )
-        ):
+        ) or prompt_changed:
+            # A changed selection also initializes empty/user-only logs; an
+            # unchanged value in a settings echo leaves their transcript alone.
             # Remove leading system messages and replace with new ones
             # Use immutable Log interface instead of mutating the frozen dataclass's list
             first_non_system = 0
@@ -5374,10 +5418,21 @@ def api_conversation_config_patch(conversation_id: str):
             prompt_args = saved_prompt_args(
                 manager.log.messages, chat_system_prompt=existing_config.system_prompt
             )
+            if prompt_changed:
+                # Only a changed selection supersedes a saved CLI --system.
+                # Null resets a non-null choice; an already-null echo keeps it.
+                prompt_args = replace(prompt_args, system_prompt=None)
+            prompt = prompt_args.system_prompt
+            if prompt is None:
+                prompt = (
+                    chat_config.prompt
+                    if chat_config.prompt is not None
+                    else (config.project.system if config.project else None) or "full"
+                )
             new_system_msgs = list(
                 get_prompt(
+                    prompt=prompt,
                     tools=tools,
-                    prompt=prompt_args.system_prompt or "full",
                     context_mode=prompt_args.context_mode,
                     context_include=prompt_args.context_include,
                     profile=(
@@ -5394,8 +5449,23 @@ def api_conversation_config_patch(conversation_id: str):
                     selected_checkout_paths=selected_checkout_paths,
                 )
             )
-            if had_webui_html_hint:
-                _append_webui_html_hint(new_system_msgs, preserve=True)
+            if had_webui_html_hint or any(
+                (m.metadata or {}).get("webui_html_hint") is True
+                for m in existing_system_msgs
+            ):
+                _append_webui_html_hint(
+                    new_system_msgs, prompt=prompt, preserve=had_webui_html_hint
+                )
+                # Retain provenance even if the server currently disables hints.
+                # A prompt PATCH alone must not opt terminal conversations in.
+                if new_system_msgs:
+                    new_system_msgs[0] = replace(
+                        new_system_msgs[0],
+                        metadata={
+                            **(new_system_msgs[0].metadata or {}),
+                            "webui_html_hint": True,
+                        },
+                    )
             _append_conversation_system_prompt(
                 new_system_msgs, _resolve_conversation_system_prompt(chat_config)
             )

@@ -271,8 +271,13 @@ def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
     return flask.jsonify({"error": error}), 400
 
 
-def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+def _init_request_tools(
+    chat_config: ChatConfig, requested: list[str] | None = None
+) -> tuple[flask.Response, int] | None:
     """Set this request thread's config and initialize its tool registry.
+
+    ``requested`` is a tool list sent with the request, used instead of the
+    conversation's own.
 
     A saved ``chat.tools`` entry naming an unknown tool is a client config
     error, reported as a 400 like the message route, not a 500.
@@ -288,7 +293,10 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     set_config(config)
     clear_tools()
     try:
-        if SessionManager.restricts_tools():
+        if requested is not None:
+            # A list sent with the request is never a saved one.
+            init_tools(SessionManager.clamp_to_server_tools(requested), saved_tools=())
+        elif SessionManager.restricts_tools():
             # Cut to --tools, the list no longer equals the saved one: name that.
             init_tools(
                 SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -918,6 +926,8 @@ class ErrorEvent(BaseEvent):
 
     error: str
     code: NotRequired[str]
+    # The text the reply had before it broke off, as saved in the conversation.
+    message: NotRequired[MessageDict]
 
 
 class ConfigChangedEvent(BaseEvent):

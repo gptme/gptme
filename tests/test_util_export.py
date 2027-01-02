@@ -19,6 +19,7 @@ from gptme.util.export import (
     _fetch_cdn_resource,
     _verify_cdn_integrity,
     export_chat_to_html,
+    export_chat_to_jsonl,
     export_chat_to_markdown,
     replace_or_fail,
 )
@@ -74,7 +75,7 @@ def test_html_export_script_data_round_trip(tmp_path, field, payload):
     expected: dict = {
         "role": "user",
         "content": html.escape(message.content, quote=False),
-        "timestamp": message.timestamp.isoformat(),
+        "timestamp": message.timestamp.astimezone().isoformat(),
     }
     if field == "files":
         expected["files"] = [payload]
@@ -565,3 +566,22 @@ def test_markdown_shows_all_times_in_the_local_zone(tmp_path):
         "## User  (2026-07-01 12:00:00)",
         "## Assistant  (2026-07-01 12:00:00)",
     ]
+
+
+def test_exported_times_keep_their_offset(tmp_path):
+    """An exported file is read elsewhere: a time without an offset would mean
+    the reader's local time there."""
+    now = datetime(2026, 7, 1, 12, 0, 0)  # noqa: DTZ001
+    log = Log([Message("user", "q", timestamp=now)])
+    page, transcript = tmp_path / "o.html", tmp_path / "o.jsonl"
+    with patch(CDN_PATCH, return_value=CDN_STUB):
+        export_chat_to_html("t", log, page)
+    export_chat_to_jsonl(log, transcript)
+
+    parsed = _ExportScripts()
+    parsed.feed(page.read_text())
+    script = next(s for s in parsed.scripts if "window.CHAT_DATA = " in s)
+    data = script.split("window.CHAT_DATA = ", 1)[1].strip().removesuffix(";")
+    expected = now.astimezone().isoformat()
+    assert json.loads(data)[0]["timestamp"] == expected
+    assert json.loads(transcript.read_text())["timestamp"] == expected

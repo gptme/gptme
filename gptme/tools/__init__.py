@@ -757,8 +757,10 @@ def init_tools(
 
     ``read_only`` (set for a read-only agent profile) removes functions that
     act outside the workspace, such as peer messaging; see
-    ``restrict_tools_for_read_only``. Once enabled, the restriction persists
-    across reinitialization until ``clear_tools()`` starts a fresh session.
+    ``restrict_tools_for_read_only``. The profile saved in the current chat
+    config is always applied, so that every frontend (server, TUI) keeps it.
+    Once enabled, the restriction persists across reinitialization until
+    ``clear_tools()`` starts a fresh session.
 
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
@@ -770,6 +772,7 @@ def init_tools(
     current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
+    from ..profiles import is_read_only_profile  # fmt: skip
 
     with _tools_init_lock:
         loaded_tools = _get_loaded_tools()
@@ -841,7 +844,9 @@ def init_tools(
         # The permission boundary keeps skipped names: a tool that becomes
         # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
-        if read_only:
+        if read_only or (
+            config.chat is not None and is_read_only_profile(config.chat.agent_profile)
+        ):
             _read_only_session_var.set(True)
 
         if allowlist and saved_tools:
