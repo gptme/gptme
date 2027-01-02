@@ -13,8 +13,8 @@ PASTED_LINKS_NOTE = (
     "A link in a pasted email can confirm or cancel something when it is opened."
 )
 
-# An Enter that comes sooner was not meant for the question: lines pasted into a
-# terminal that doesn't mark a paste arrive as typed ones, blank ones too.
+# An answer that comes sooner was not meant for the question: lines pasted into a
+# terminal that doesn't mark a paste arrive as typed ones, and one may say "Yes".
 READ_DELAY = 0.2
 
 # Spaces, and characters that take no room: newsletters pad "empty" lines with them.
@@ -99,7 +99,7 @@ def _ask(question: str) -> str:
     while True:
         asked_at = time.monotonic()
         response = prompt_alert(question)
-        if response or time.monotonic() - asked_at >= READ_DELAY:
+        if time.monotonic() - asked_at >= READ_DELAY:
             return response
 
 

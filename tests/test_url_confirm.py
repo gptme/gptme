@@ -1,5 +1,6 @@
 """The question before the links in a message are opened."""
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -136,14 +137,24 @@ def test_brackets_in_an_address_are_shown(capsys, more):
     assert url in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    ("answers", "opened"), [(["", "", "y"], [LINK]), (["", "n"], []), (["y"], [LINK])]
-)
-def test_a_blank_line_that_comes_at_once_is_no_answer(monkeypatch, answers, opened):
-    monkeypatch.setattr(url_confirm, "READ_DELAY", 60)
-    with patch("gptme.util.prompt.prompt_alert", side_effect=answers) as ask:
-        assert confirm_urls([LINK]) == opened
-    assert ask.call_count == len(answers)
+@pytest.mark.parametrize("at_once", [[], [""], ["", "yes"], ["1", "", "n"]])
+@pytest.mark.parametrize(("answer", "opened"), [("", [LINK]), ("y", [LINK]), ("n", [])])
+def test_a_line_that_comes_at_once_is_no_answer(monkeypatch, at_once, answer, opened):
+    """Such as the "Yes" in an email pasted into a terminal that doesn't say so."""
+    now = 0.0
+    lines = iter([*((line, 0.01) for line in at_once), (answer, 1.0)])
+
+    def typed(_question):
+        nonlocal now
+        line, seconds = next(lines)
+        now += seconds
+        return line
+
+    monkeypatch.setattr(url_confirm, "READ_DELAY", 0.2)
+    monkeypatch.setattr(url_confirm, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(prompt, "prompt_alert", typed)
+    assert confirm_urls([LINK]) == opened
+    assert next(lines, None) is None
 
 
 @pytest.mark.parametrize("key", ["bracketed", "ctrl-v"])
