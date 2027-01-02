@@ -1,6 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { toast } from 'sonner';
 import { VoiceCallProvider, useVoiceCall, isCallFor } from '../VoiceCallContext';
 import type { VoiceTarget } from '@/hooks/useVoiceSession';
 import type { IApiClient } from '@/utils/api';
@@ -8,12 +7,10 @@ import type { IApiClient } from '@/utils/api';
 // Capture the resolver each call hands to the session hook instead of running
 // the real audio pipeline.
 const resolvers: Array<() => Promise<string>> = [];
-let mockError: string | null = null;
-jest.mock('sonner', () => ({ toast: { error: jest.fn() } }));
 jest.mock('@/hooks/useVoiceSession', () => ({
   useVoiceSession: () => ({
     state: 'connecting',
-    error: mockError,
+    error: null,
     level: 0,
     start: (target: VoiceTarget) => {
       if (typeof target === 'function') resolvers.push(target);
@@ -40,20 +37,9 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 
 beforeEach(() => {
   resolvers.length = 0;
-  mockError = null;
 });
 
 describe('VoiceCallProvider', () => {
-  it('shows why a call failed once, without needing a tooltip', () => {
-    const { rerender } = renderHook(() => useVoiceCall(), { wrapper });
-    expect(toast.error).not.toHaveBeenCalled();
-    mockError = 'no microphone';
-    rerender();
-    rerender();
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.error).toHaveBeenCalledWith('Voice call failed', { description: 'no microphone' });
-  });
-
   it('binds the call to the conversation a new chat resolves to', async () => {
     const { result } = renderHook(() => useVoiceCall(), { wrapper });
     act(() => {

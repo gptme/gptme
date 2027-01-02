@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { toast } from 'sonner';
 import { PCMPlayer } from '@/audio/pcm-player';
 import { mountUrl } from '@/utils/basePath';
 
@@ -102,6 +103,12 @@ function closeAudioContext(ctx: AudioContext | null | undefined): void {
 export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState<string | null>(null);
+  // The call button explains an error only in its tooltip, which a touch screen never shows.
+  // Called per failure: an effect on `error` would miss a retry that fails the same way.
+  const showError = useCallback((message: string) => {
+    setError(message);
+    toast.error('Voice call failed', { description: message });
+  }, []);
   const [level, setLevel] = useState(0);
   const [review, setReview] = useState<SessionReview | null>(null);
 
@@ -278,7 +285,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           };
 
           const fail = (message: string) => {
-            setError(message);
+            showError(message);
             setState('ended');
             cleanup();
           };
@@ -459,13 +466,13 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           }
           // Don't update UI state if this setup was already cancelled by stop().
           if (setupGenRef.current === gen) {
-            setError(err instanceof Error ? err.message : 'Voice setup failed');
+            showError(err instanceof Error ? err.message : 'Voice setup failed');
             setState('ended');
           }
         }
       })();
     },
-    [target, cleanup, loseReview]
+    [target, cleanup, loseReview, showError]
   );
 
   const stop = useCallback(() => {
