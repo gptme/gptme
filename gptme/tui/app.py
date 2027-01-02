@@ -6246,6 +6246,13 @@ class GptmeApp(App):
                 max_steps = int(max_steps_str)
         step_count = 0
         follow_up = StepFollowUp()
+        turn_post_ran = False
+
+        def turn_post(manager: LogManager) -> None:
+            nonlocal turn_post_ran
+            turn_post_ran = True
+            _trigger_turn_post(manager)
+
         invocation_id = self._active_skill_invocation_id
         outcome: SkillPhase = "abandoned"
         error_type: str | None = None
@@ -6354,7 +6361,10 @@ class GptmeApp(App):
                 if interrupted or declined:
                     # Back at the prompt waiting for the user, not done.
                     self._terminal_outcome = "idle"
-                if interrupted or declined or self._interrupt_event.is_set():
+                if interrupted or self._interrupt_event.is_set():
+                    break
+                if declined:
+                    self._run_hooks(manager, turn_post)
                     break
                 # Name the conversation after its first replies, like the CLI.
                 try:
@@ -6367,7 +6377,7 @@ class GptmeApp(App):
                     logger.warning("Failed to start auto-naming", exc_info=True)
                 if turn_ended:  # on an empty reply, before the step limit counts it
                     outcome = "completed"
-                    self._run_hooks(manager, _trigger_turn_post)
+                    self._run_hooks(manager, turn_post)
                     break
 
                 def finish_step(manager: LogManager) -> None:
@@ -6401,7 +6411,7 @@ class GptmeApp(App):
                         # must not say done either. The user is back at the
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
-                    self._run_hooks(manager, _trigger_turn_post)
+                    self._run_hooks(manager, turn_post)
                     break
                 goes_on = follow_up.goes_on(manager)
                 # A reply that reports what no tool did gets one more step.
@@ -6421,11 +6431,12 @@ class GptmeApp(App):
                         outcome = "completed"
                     before = len(manager.log)
                     if (
-                        self._run_hooks(manager, _trigger_turn_post)
+                        self._run_hooks(manager, turn_post)
                         and len(manager.log) > before
                         and not _should_prompt_for_input(manager.log, manager)
                     ):
                         outcome = "abandoned"  # unless the next step ends well
+                        turn_post_ran = False
                         continue  # e.g. failed checks, for the model to fix
                     break
                 # Steering: prompts queued meanwhile join the turn now, so the
@@ -6436,8 +6447,11 @@ class GptmeApp(App):
             # complete tool is filtered out in interactive TUI mode, but a
             # resumed autonomous conversation may still have it loaded
             outcome = "completed"
-            with contextlib.suppress(SessionCompleteException):
-                self._run_hooks(manager, _trigger_turn_post)
+            if not turn_post_ran:  # or the signal came from one of these hooks
+                try:
+                    self._run_hooks(manager, turn_post)
+                except Exception:  # as in the CLI, the turn still counts as done
+                    logger.exception("TURN_POST during session-complete failed")
             self.call_from_thread(self._show_info, "Session marked complete.")
         except Exception as e:
             outcome = "failed"

@@ -13,12 +13,14 @@ pytest.importorskip("textual")
 from click.testing import CliRunner
 
 from gptme.config import setup_config_from_cli
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import HookType, register_hook, unregister_hook
 from gptme.init import init
 from gptme.llm.models import set_default_model
 from gptme.logmanager import LogManager
 from gptme.message import Message, get_output_format, set_output_format
 from gptme.tools import init_tools
+from gptme.tools.complete import SessionCompleteException
 from gptme.tui.app import AssistantMessage, ChatInput, GptmeApp
 
 
@@ -208,3 +210,42 @@ def test_exit_names_the_conversation_you_are_in(
     assert finished == [name]  # /restart reopens this one
     assert f"gptme-tui -n {name} " in result.output
     assert os.path.isdir(logs / name)
+
+
+@pytest.mark.asyncio
+async def test_checks_run_after_a_declined_tool(make_app, hook, monkeypatch):
+    calls = []
+
+    def check(manager, **kwargs):
+        calls.append("post")
+        yield from ()
+
+    hook(HookType.TURN_POST, check)
+    monkeypatch.setattr(
+        "gptme.tui.app.step",
+        lambda *args, **kwargs: iter([Message("system", DECLINED_CONTENT)]),
+    )
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "run a tool")
+        await _until(pilot, lambda: not app.generating and len(app.manager.log) == 2)
+    assert calls == ["post"]
+
+
+@pytest.mark.asyncio
+async def test_a_hook_that_ends_the_session_runs_once(make_app, hook):
+    calls = []
+
+    def end(manager, **kwargs):
+        calls.append("post")
+        raise SessionCompleteException("done")
+        yield
+
+    hook(HookType.TURN_POST, end)
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: not app.generating and _replies(app))
+        await pilot.pause()
+        assert "Session marked complete." in _screen(app)
+    assert calls == ["post"]
