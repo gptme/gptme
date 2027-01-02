@@ -1143,7 +1143,10 @@ def test_env_profile_on_a_marked_prompt_does_not_warn(tmp_path):
     [["--agent-profile", "default"], ["--agent-profile", "explorer", "-t", "read"]],
     ids=["other profile", "explicit tools"],
 )
-def test_rebuilding_an_unstamped_prompt_warns_about_custom_system(tmp_path, change):
+@pytest.mark.parametrize("record", ["no metadata", "tool format only"])
+def test_rebuilding_an_unstamped_prompt_warns_about_custom_system(
+    tmp_path, change, record
+):
     """gptme#8269: nothing recorded an old conversation's ``--system``. A real
     rebuild (another profile, explicit tools) can't keep it, so say so before
     the model runs, keep the old prompt in the log and take ``--system`` again."""
@@ -1160,8 +1163,17 @@ def test_rebuilding_an_unstamped_prompt_warns_about_custom_system(tmp_path, chan
         tools=None,
     )
     assert first.returncode == 0, first.stderr
-    _drop_profile_record(tmp_path, everything=True)
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
     logdir = tmp_path / "logs" / "resume-fmt"
+    if record == "tool format only":
+        rows = _log_rows(tmp_path)
+        for row in rows:
+            if row.get("metadata"):
+                row["metadata"].pop("prompt_args", None)
+        assert rows[0]["metadata"]["prompt_tool_format"] == "markdown"
+        (logdir / "conversation.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows)
+        )
 
     rebuilt = _run_cli(tmp_path, *change, "again", tools=None)
     assert rebuilt.returncode == 0, rebuilt.stderr
@@ -1767,4 +1779,43 @@ def test_profile_that_was_empty_on_creation_does_not_warn_of_embedded_text(
     )
     assert "MY RULES" in context
     assert ("OTHER-RULES" if selection == "environment" else "NEW-RULES") in context
+    assert not _generations(_log_rows(tmp_path))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_cleared_embedded_profile_still_warns_when_an_env_profile_is_added(
+    tmp_path, record
+):
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition + 'system_prompt = "OLD-RULES"\n')
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    profile.write_text(definition + 'system_prompt = ""\n')
+    run = _run_cli(
+        tmp_path,
+        "again",
+        extra_env={"GPTME_AGENT_PROFILE": "other"},
+        tools=None,
+    )
+    assert run.returncode == 0, run.stderr
+    context = _sent_during_last_run(tmp_path)
+    assert "OLD-RULES" in context and "OTHER-RULES" in context
+    assert "holds the instructions of profile 'custom'" in _said(run)
+    assert "--agent-profile NAME --system full" in _said(run)
     assert not _generations(_log_rows(tmp_path))

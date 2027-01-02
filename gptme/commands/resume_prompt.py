@@ -447,8 +447,7 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # system message later on. Neither is an old prompt.
     has_old_prompt = any(m.pinned for m in _leading_system_messages(manager.log))
     if (
-        unstamped
-        and has_old_prompt
+        has_old_prompt
         and not args.system_prompt
         and not saved.system_prompt
         and not _prompt_args_were_recorded(manager.log)
@@ -536,13 +535,12 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
     section, and the user's own ``--system`` text may look like one, so it stays
     (gptme#8269). Such a prompt was made with the profile saved with the
     conversation, unless an older resume added that profile as its own message.
-    One that has no instructions today is taken to have added none.
+    Today's profile may be empty even though its old instructions remain here.
 
     A same-name ``GPTME_AGENT_PROFILE`` is re-applied without ``run_scope``.
     When its instructions were edited, that message is still a second copy.
     """
     from ..config import get_config  # fmt: skip
-    from ..profiles import get_profile  # fmt: skip
 
     meta = msg.metadata or {}
     if meta.get("resume_key") != "agent_profile" or "resume_replaces" in meta:
@@ -576,9 +574,6 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
         None,
     )
     if not _leading_contains(log, f"# Agent Profile: {name}\n\n", skip=applied):
-        return None
-    profile = get_profile(name)
-    if profile is not None and not profile.system_prompt:
         return None
     return name
 
