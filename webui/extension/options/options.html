@@ -53,6 +53,12 @@
   <input type="url" id="serverUrl" placeholder="http://localhost:5700" autocomplete="url" />
   <div class="field-hint">Default: http://localhost:5700</div>
 
+  <label for="pairCode">Pairing code</label>
+  <input type="text" id="pairCode" placeholder="ABCD-EFGH" autocomplete="off" />
+  <button id="pair-btn" type="button">Pair</button>
+  <span id="paired" class="field-hint"></span>
+  <div class="field-hint">Run <code>gptme-server pair</code> on the computer and type the code here. This browser then stays connected after the server restarts, until you remove it with <code>gptme-server devices remove</code>.</div>
+
   <label for="apiKey">Server token</label>
   <input type="password" id="apiKey" placeholder="Paste the token here" autocomplete="off" />
   <div class="field-hint">Run <code>gptme-server token</code> while the server is running to see it. Without <code>GPTME_SERVER_TOKEN</code>, the server makes a new token at each start. Stored only in local browser storage, not Chrome sync.</div>
