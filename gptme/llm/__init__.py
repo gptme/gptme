@@ -1573,7 +1573,10 @@ def _summarize_whole(s: str) -> str:
     left_out = False
     if model:
         # The rest is for the answer, and for models that count more tokens than we do.
-        limit = model.context * 3 // 4
+        # Some providers refuse a request when the answer's reserve doesn't fit too.
+        reserve = (_resolve_max_tokens(model.full, None) or 0) + 1000
+        limit = min(model.context * 3 // 4, model.context - reserve)
+        limit = max(limit, model.context // 8)
         while (tokens := len_tokens(s, model.model)) > limit:
             left_out = True
             keep = max(0, int(len(s) * limit / tokens * 0.48) - 5)

@@ -625,20 +625,27 @@ class TestExecuteCmd:
         rename.assert_called_once_with(mock_manager, "my long day")
 
 
-@pytest.mark.parametrize("context", [128_000, 2_000])
-def test_summarize_reads_the_whole_conversation(tmp_path, capsys, context):
+@pytest.mark.parametrize(
+    ("provider", "context", "room"),
+    [("openai", 128_000, 128_000), ("openai", 2_000, 2_000)]
+    # OpenRouter is asked for an answer of up to 16,000 tokens.
+    + [("openrouter", 20_000, 4_000)],
+)
+def test_summarize_reads_the_whole_conversation(
+    tmp_path, capsys, provider, context, room
+):
     """It read the first and last 400 words, and said nothing about the rest."""
     from gptme.llm.models import ModelMeta
     from gptme.util.tokens import len_tokens
 
     turns = [
-        Message(role, f"{role}{i} " + "a few more words " * 10)
+        Message(role, f"{role}{i} " + "a few more words " * 20)
         for i in range(60)
         for role in ("user", "assistant")
     ]
     command = Message("user", "/summarize")
     manager = LogManager([*turns, command], logdir=tmp_path, lock=False)
-    model = ModelMeta("openai", "gpt-4o-mini", context=context)
+    model = ModelMeta(provider, "gpt-4o-mini", context=context)
     with (
         patch("gptme.llm.get_default_model_summary", return_value=model),
         patch("gptme.llm._chat_complete", return_value=("- done", None)) as complete,
@@ -649,7 +656,7 @@ def test_summarize_reads_the_whole_conversation(tmp_path, capsys, context):
     assert "assistant59 " in asked
     whole = context == 128_000
     assert all(f"user{i} " in asked for i in range(60)) == whole
-    assert len_tokens(asked, model.model) < context
+    assert len_tokens(asked, model.model) < room
     assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
 
 
@@ -658,7 +665,7 @@ def test_summarize_ends_for_a_tiny_context():
     from gptme.llm import _summarize_whole
     from gptme.llm.models import ModelMeta
 
-    model = ModelMeta("openai", "gpt-4o-mini", context=50)
+    model = ModelMeta("openai", "gpt-4o-mini", context=100)
     with (
         patch("gptme.llm.get_default_model_summary", return_value=model),
         patch("gptme.llm._summarize_str", side_effect=lambda s: s),
