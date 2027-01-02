@@ -1,4 +1,4 @@
-import { useEffect, useState, type FC } from 'react';
+import { useEffect, useRef, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Button } from '@/components/ui/button';
 import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
@@ -42,6 +42,8 @@ export const UpdateBanner: FC = () => {
   const [restartWhenDone, setRestartWhenDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  // Includes local install commands, which may not have emitted progress yet.
+  const installRevision = useRef(0);
 
   // A turn that waits for an approval or an answer isn't done either: a restart
   // would end it just when it asks.
@@ -101,7 +103,7 @@ export const UpdateBanner: FC = () => {
     const unlisteners: Array<() => void> = [];
     // What the events said while the status was on its way. They are newer
     // than the status or arrive again after it, so they win over it.
-    const heard = { offer: false, install: false };
+    const heard = { offer: false };
 
     void Promise.all([
       listenTauri<UpdateInfo>('gptme-update-available', (info) => {
@@ -119,12 +121,13 @@ export const UpdateBanner: FC = () => {
       listenTauri<UpdateProgressPayload>('gptme-update-progress', (p) => {
         if (!active) return;
         // Also a download that another page (this one before a reload) started.
+        installRevision.current++;
         setDownloading(true);
         setProgress(p);
       }),
       listenTauri<string>('gptme-update-failed', (message) => {
         if (!active) return;
-        heard.install = true;
+        installRevision.current++;
         setDownloading(false);
         setError(message);
         setDismissed(false);
@@ -132,7 +135,7 @@ export const UpdateBanner: FC = () => {
       listenTauri<string>('gptme-update-ready', (version) => {
         if (!active) return;
         heard.offer = true;
-        heard.install = true;
+        installRevision.current++;
         setDownloading(false);
         setError(null);
         setReadyVersion(version);
@@ -146,24 +149,23 @@ export const UpdateBanner: FC = () => {
       }
       unlisteners.push(...fns);
       // Read the status only now: an event sent before the listeners were
-      // there is lost, and the check at the start runs only once. An offer
-      // heard during registration precedes this snapshot, so only events from
-      // now on may override it.
+      // there is lost, and the check at the start runs only once. Events
+      // heard during registration precede this snapshot, so only events from
+      // now on may override it, including its false/null values.
       heard.offer = false;
+      const snapshotInstallRevision = installRevision.current;
       return invokeTauri<UpdateStatusResponse>('get_update_status')
         .then((status) => {
           if (!active) return;
           if (!heard.offer) {
-            if (status.ready_version) {
-              setReadyVersion(status.ready_version);
-            } else if (status.available) {
-              setAvailable(status.available);
-            }
+            setReadyVersion(status.ready_version);
+            setAvailable(status.available);
           }
-          if (status.installing && !heard.install) {
-            setDownloading(true);
-            // A progress event that came first is newer.
-            setProgress((p) => p ?? status.progress ?? { downloaded: 0, total: null });
+          if (installRevision.current === snapshotInstallRevision) {
+            setDownloading(!!status.installing);
+            setProgress(
+              status.installing ? (status.progress ?? { downloaded: 0, total: null }) : null
+            );
           }
         })
         .catch(() => {});
@@ -179,6 +181,7 @@ export const UpdateBanner: FC = () => {
   if (!available && !downloading && !readyVersion && !error) return null;
 
   const handleInstall = async () => {
+    installRevision.current++;
     setError(null);
     setDownloading(true);
     setProgress({ downloaded: 0, total: null });
