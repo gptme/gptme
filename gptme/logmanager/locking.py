@@ -110,7 +110,7 @@ def held_by_another_process(logdir: Path) -> bool:
                 return False
             except OSError:  # Windows: the locked byte can't be read
                 return True
-    if pid == os.getpid():
+    if pid <= 0 or pid == os.getpid():
         return False
     try:
         os.kill(pid, 0)
