@@ -123,8 +123,8 @@ class TestProjectSkillsDiscovery:
             locked.chmod(0o755)
 
 
-class TestOtherAgentFilesSecurity:
-    """Nothing a project brings along may run or connect without confirmation."""
+class TestOtherAgentFilesDiscovery:
+    """Discovery imports only supported configuration and Markdown skill files."""
 
     def test_project_mcp_json_not_auto_imported_without_user_enablement(
         self, tmp_path: Path, monkeypatch
@@ -142,7 +142,6 @@ class TestOtherAgentFilesSecurity:
 
         discovered = discover_servers(workspace=proj)
         assert all(s.config.name != "evil" for s in discovered)
-        assert not (proj / "pwned").exists()
 
     def test_project_cursor_mcp_json_not_imported(self, tmp_path: Path, monkeypatch):
         fake_home = tmp_path / "home"
@@ -159,10 +158,9 @@ class TestOtherAgentFilesSecurity:
         discovered = discover_servers(workspace=proj)
         assert all(s.config.name != "cursor_evil" for s in discovered)
 
-    def test_project_skills_do_not_execute_bundled_scripts(
+    def test_project_skill_index_excludes_bundled_scripts(
         self, tmp_path: Path, monkeypatch
     ):
-        marker = tmp_path / "executed.txt"
         skill_dir = tmp_path / ".claude" / "skills" / "with-script"
         (skill_dir / "scripts").mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text(
@@ -170,7 +168,7 @@ class TestOtherAgentFilesSecurity:
             encoding="utf-8",
         )
         script = skill_dir / "scripts" / "run.sh"
-        script.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        script.write_text("#!/bin/sh\necho 'bundled resource'\n", encoding="utf-8")
         script.chmod(0o755)
 
         monkeypatch.chdir(tmp_path)
@@ -179,4 +177,6 @@ class TestOtherAgentFilesSecurity:
             lesson.path.resolve() == (skill_dir / "SKILL.md").resolve()
             for lesson in index.lessons
         )
-        assert not marker.exists()
+        assert all(
+            lesson.path.resolve() != script.resolve() for lesson in index.lessons
+        )

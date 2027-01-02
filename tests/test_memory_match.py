@@ -763,6 +763,47 @@ def test_match_lessons_flag_reads_project_config_lesson_dirs(lesson_env, monkeyp
     assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
 
 
+@pytest.mark.parametrize("already_loaded", [False, True])
+def test_match_lessons_keeps_project_dirs_classified_while_indexing(
+    lesson_env, monkeypatch, already_loaded
+):
+    """The real CLI keeps project-dir policy available to the lesson index."""
+    from gptme.config import get_config, get_project_config
+    from gptme.lessons import index
+
+    workspace = lesson_env.parent / "workspace"
+    write_lesson(workspace / "rules", "infrastructure/trajectory-persistence.md")
+    (workspace / "gptme.toml").write_text('[lessons]\ndirs = ["rules"]\n')
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Path, "home", lambda: lesson_env.parent / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(lesson_env.parent / "config"))
+    config = get_config()
+    original_project = (
+        get_project_config(workspace, quiet=True) if already_loaded else None
+    )
+    monkeypatch.setattr(config, "project", original_project)
+    repository_dirs = index._repository_dirs
+    configured_at_indexing = []
+
+    def record_repository_dirs():
+        result = repository_dirs()
+        configured_at_indexing.append(result[2])
+        return result
+
+    monkeypatch.setattr(index, "_repository_dirs", record_repository_dirs)
+    result = CliRunner().invoke(
+        util_main,
+        ["memory", "match", "--lessons", "--format", "json", "--prompt", "-"],
+        input=INCIDENT_PEER_MESSAGE,
+    )
+    assert result.exit_code == 0, result.output
+    (hit,) = json.loads(result.output)["hits"]
+    assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
+    assert configured_at_indexing
+    assert all(workspace / "rules" in dirs for dirs in configured_at_indexing)
+    assert config.project is original_project
+
+
 def test_match_manifest_skill_keeps_skill_md_triggers(tmp_path):
     """An index.json stub is read in full: SKILL.md patterns and keywords count."""
     from gptme.lessons.index import clear_cache

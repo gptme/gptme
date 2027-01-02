@@ -96,13 +96,23 @@ def lesson_candidates(
 
     With ``include_default`` and no project config loaded yet (``gptme-util``
     does not load one), the current directory's ``gptme.toml`` is read for the
-    duration of directory discovery so its ``[lessons] dirs`` are searched, then
-    dropped again: a read-only matcher leaves the process config as it found it.
+    duration of discovery and indexing so its ``[lessons] dirs`` are searched
+    with the project's path policy, then dropped again: a read-only matcher
+    leaves the process config as it found it.
 
     Discovery failures (an unreadable ``gptme.toml``, a broken lesson dir) warn on
     stderr and yield no lesson candidates, so memories are still delivered.
     """
+    from ..config import get_config, get_project_config
+    from ..util.workspace import current_workspace
+
+    config = get_config()
+    loaded_here = include_default and config.project is None
     try:
+        if loaded_here:
+            # Keep config through indexing: it identifies project-controlled dirs.
+            # quiet avoids corrupting JSON output with stdout logging handlers.
+            config.project = get_project_config(current_workspace(), quiet=True)
         dirs = _lesson_search_dirs(lesson_dirs, include_default)
         if not dirs:
             return []
@@ -111,6 +121,9 @@ def lesson_candidates(
         # Host logging handlers may write to stdout, corrupting JSON hook output.
         print(f"Skipping lesson matching, discovery failed: {e}", file=sys.stderr)
         return []
+    finally:
+        if loaded_here:
+            config.project = None
 
 
 def _lesson_search_dirs(
@@ -121,24 +134,11 @@ def _lesson_search_dirs(
     Default directories keep their spelling: the index confines a project's own
     directories to the workspace by path, and a resolved link would escape that.
     """
-    from ..config import get_config, get_project_config
     from ..lessons.index import LessonIndex
-    from ..util.workspace import current_workspace
 
     dirs: list[Path] = []
     if include_default:
-        config = get_config()
-        loaded_here = config.project is None
-        if loaded_here:
-            # quiet: a "Using project configuration" log line would land in
-            # --format json output whenever the host process has a stdout
-            # logging handler installed.
-            config.project = get_project_config(current_workspace(), quiet=True)
-        try:
-            dirs.extend(LessonIndex._default_dirs())
-        finally:
-            if loaded_here:
-                config.project = None
+        dirs.extend(LessonIndex._default_dirs())
     by_target: dict[Path, Path] = {}
     for d in dirs:
         by_target.setdefault(d.resolve(), d)
