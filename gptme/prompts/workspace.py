@@ -1118,7 +1118,7 @@ def prompt_workspace(
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {
-            target: [a for a in aliases if not _is_excluded(a, project.exclude)]
+            target: [a for a in aliases if not _is_excluded(a, exclude)]
             for target, aliases in configured_paths.items()
         }
         excluded_count = before_count - len(context_files)
