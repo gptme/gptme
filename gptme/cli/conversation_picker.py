@@ -80,7 +80,7 @@ class _TypedQuestion(Container[int]):
             return False
         # The rest of such a key comes at once. After a pause it is the Esc key,
         # and then text: "Okay, ..."
-        at_once = time.monotonic() - self._escape_at < 0.03
+        at_once = time.monotonic() - self._escape_at < 0.02
         if self._escape == "\x1b" and chr(key) in "[O" and at_once:
             self._escape += chr(key)
             return False
@@ -167,16 +167,17 @@ def _new_logdir() -> Path:
 
 
 def _shorten_esc_delay() -> None:
-    """Let the menu see the Esc key after 0.1 seconds.
+    """Let the menu see the Esc key after 0.025 seconds.
 
     By default it waits a second for the rest of a longer key, and then hands
     over Esc and what was typed since in one go, as if they belonged together.
+    A key such as F1 comes in one piece; nobody types Esc and a letter that fast.
     """
     import curses
 
     # not every build of Python has it
     if set_escdelay := getattr(curses, "set_escdelay", None):
-        set_escdelay(100)
+        set_escdelay(25)
 
 
 def _pick(limit: int, typed: _TypedQuestion | None) -> Path | None:
