@@ -5,6 +5,7 @@ from collections.abc import Generator
 from time import monotonic
 
 from ...config import get_project_config
+from ...llm.credential_errors import PROVIDER_ATTR, without_sent_key
 from ...llm.models import get_default_model
 from ...message import Message, len_tokens
 from .config import _get_keep_head
@@ -218,7 +219,9 @@ def _compact_summarize(
         )
     except Exception as e:
         # Include exception type for better debugging when message is empty
-        error_msg = str(e).strip() or f"({type(e).__name__})"
+        provider = getattr(e, PROVIDER_ATTR, "")
+        error_msg = without_sent_key(str(e), provider, e).strip()
+        error_msg = error_msg or f"({type(e).__name__})"
         if getattr(e, "status_code", None) == 413 or any(
             marker in error_msg.lower()
             for marker in (

@@ -264,7 +264,10 @@ def anthropic_native_compact(
     try:
         response = create(COMPACT_MAX_TOKENS)
     except Exception as e:
-        logger.warning("Anthropic native compaction request failed: %s", e)
+        from ...llm.credential_errors import without_sent_key
+
+        reason = without_sent_key(str(e), "anthropic", e)
+        logger.warning("Anthropic native compaction request failed: %s", reason)
         return None
 
     stop_reason = getattr(response, "stop_reason", None)

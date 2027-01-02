@@ -426,6 +426,9 @@ def notify_retry(
     Adapter loops only retry before any output, so nothing is discarded.
     """
     if _adapter_retries.get() and (callback := _notification.get()):
+        from .sent_keys import attach_sent_keys
+
+        attach_sent_keys(error)
         callback(RetryNotice(attempt, max_attempts, error, delay, False))
 
 
@@ -747,7 +750,12 @@ def restore_provider_reason(error: BaseException) -> None:
 
 
 def describe_failed_attempt(error: BaseException) -> str | None:
-    """Why the provider could not be reached or refused, or None if unknown."""
+    """Why the provider could not be reached or refused, or None if unknown.
+
+    Without the API key: some servers repeat it in their error text.
+    """
+    from .credential_errors import PROVIDER_ATTR, without_sent_key
+
     if reason := describe_connection_failure(error):
         return reason
     status = getattr(error, "status_code", None)
@@ -755,7 +763,10 @@ def describe_failed_attempt(error: BaseException) -> str | None:
         status = getattr(getattr(error, "response", None), "status_code", None)
         return f"Error code: {status}" if status else None
     reason = _reason_in_body(getattr(error, "body", None))
-    return f"Error code: {status} - {reason}" if status and reason else None
+    if not (status and reason):
+        return None
+    reason = without_sent_key(reason, getattr(error, PROVIDER_ATTR, ""), error)
+    return f"Error code: {status} - {reason}"
 
 
 def is_lost_connection(error: BaseException) -> bool:
@@ -893,6 +904,7 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
     from .partial_reply import pass_on_partial_reply
     from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
+    from .sent_keys import attach_sent_keys
 
     # Stop at the strict send ceiling without replacing the last provider error
     # with a later reserve_request ValueError (or sleeping after the last send).
@@ -947,6 +959,7 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     or (subagent_remaining is not None and delay >= subagent_remaining)
                 ):
                     raise
+                attach_sent_keys(error)
                 notice = RetryNotice(
                     budget.attempts,
                     budget.max_attempts,

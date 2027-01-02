@@ -48,6 +48,7 @@ from ..llm.recovery import (
     recovery_scope,
 )
 from ..llm.retry_policy import is_out_of_credits
+from ..llm.sent_keys import capture_sent_keys
 from ..logmanager import LogManager, prepare_messages
 from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..message import Message, MessageMetadata
@@ -2903,6 +2904,8 @@ def step(
                 recovery_notifications(notify_retry, adapter_retries=True),
                 generation_gate(stop_retrying),
                 recovery_scope(),
+                # So that a retry notice can leave out the key that was sent.
+                capture_sent_keys(),
                 # An empty reply is reported at once: asking again rarely helps.
                 empty_reply_ends_turn(),
             ):
