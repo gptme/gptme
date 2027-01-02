@@ -34,7 +34,12 @@ def run(monkeypatch, tmp_path, delivered):
     before = get_tool_format()
     init_tools(allowlist=["complete", "shell"])
     set_tool_format("tool")
-    for var in ("GPTME_PERSIST", "GPTME_SUBAGENT_AGENT_ID", "GPTME_VERIFY_COMPLETION"):
+    for var in (
+        "GPTME_PERSIST",
+        "GPTME_SUBAGENT_AGENT_ID",
+        "GPTME_VERIFY_COMPLETION",
+        "GPTME_MAX_STEPS",
+    ):
         monkeypatch.delenv(var, raising=False)
     chat = SimpleNamespace(interactive=False)
     monkeypatch.setattr("gptme.tools.complete._effective_chat", lambda manager: chat)

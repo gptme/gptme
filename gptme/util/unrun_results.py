@@ -528,7 +528,11 @@ def _test_claim_problem(history: Sequence[Message]) -> str | None:
     """
     report: tuple[str, Message] | None = None
     for msg in reversed(history):
-        if msg.role != "system" or msg.pinned:
+        if (
+            msg.role != "system"
+            or msg.pinned
+            or (msg.metadata or {}).get("ran_vs_asked")
+        ):
             continue
         command = _ran_command(msg.content)
         output = msg.content

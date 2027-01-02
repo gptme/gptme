@@ -888,7 +888,9 @@ def _complete_hook(
                 _episode_count = sum(
                     1
                     for _m in _verify_episode
-                    if _m.role == "system" and _TASK_COMPLETE_MSG in (_m.content or "")
+                    if _m.role == "system"
+                    and not (_m.metadata or {}).get("ran_vs_asked")
+                    and _TASK_COMPLETE_MSG in (_m.content or "")
                 )
                 # Subtract 1 to exclude the current attempt's own marker
                 # (already present before GENERATION_PRE fires), and every

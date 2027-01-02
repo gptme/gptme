@@ -123,6 +123,35 @@ def test_no_notice_when_a_person_is_present(tmp_path, monkeypatch):
         _complete(_log(tmp_path, RUN, *COMPLETE))
 
 
+def test_notice_source_is_not_test_output(tmp_path: Path) -> None:
+    from gptme.util.unrun_results import correction_after_step
+
+    source = Message("assistant", '```ipython\nlabel = "10 tests passed"\n```')
+    manager = _log(tmp_path, source, Message("system", ""), *COMPLETE)
+    (notice,) = _complete(manager)
+    assert "10 tests passed" in notice.content
+    manager.append(Message("assistant", "All tests pass.\n```complete\n```"))
+    correction = correction_after_step(manager.log.messages)
+    assert correction is not None
+    assert "no tool call in this conversation ran a test" in correction.content
+
+
+@pytest.mark.slow
+def test_notice_source_does_not_consume_a_verification_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "false")
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_MAX_RETRIES", "1")
+    source = Message("assistant", f'```ipython\nlabel = "{_TASK_COMPLETE_MSG}"\n```')
+    manager = _log(tmp_path, source, Message("system", ""), *COMPLETE)
+    _complete(manager)
+    for message in COMPLETE:
+        manager.append(message)
+    assert any(
+        "verification failed" in message.content for message in _complete(manager)
+    )
+
+
 def test_held_back_complete_is_not_a_verification_attempt(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "false")
     monkeypatch.setenv("GPTME_VERIFY_COMPLETION_MAX_RETRIES", "1")
