@@ -1506,7 +1506,7 @@ class ShellSession:
                 chunk = chunk[:kept]
                 append_text(tag, decoders[tag].decode(chunk))
 
-            def finish_readers(*, stop: bool = False) -> None:
+            def finish_readers(*, stop: bool = False, killed: bool = False) -> None:
                 if stop:
                     stop_readers.set()
                     t_out.join(timeout=0.2)
@@ -1532,11 +1532,18 @@ class ShellSession:
                         break
                 for tag, decoder in decoders.items():
                     append_text(tag, decoder.decode(b"", final=True))
+                # Here, because the last drain can pass the limit too.
+                if output_bytes > max_output_bytes:
+                    cap_mib = max_output_bytes / (1024 * 1024)
+                    suffix = ", process killed" if killed else ""
+                    append_text(
+                        "out", f"\n[output truncated at {cap_mib:.0f} MiB{suffix}]\n"
+                    )
 
             def stop_command() -> None:
                 """Stop the command, and say so if a part of it can't be stopped."""
                 left = _stop_process_tree(proc)
-                finish_readers(stop=True)
+                finish_readers(stop=True, killed=True)
                 # With the pipes closed, a program that still writes ends by itself.
                 deadline = time.monotonic() + 0.5
                 while left and time.monotonic() < deadline:
@@ -1610,11 +1617,6 @@ class ShellSession:
 
             if output_bytes > max_output_bytes:
                 stop_command()
-                cap_mib = max_output_bytes / (1024 * 1024)
-                append_text(
-                    "out",
-                    f"\n[output truncated at {cap_mib:.0f} MiB, process killed]\n",
-                )
                 return -125, "".join(stdout_chunks), "".join(stderr_chunks)
 
             if exit_code is None:

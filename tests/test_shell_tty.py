@@ -8,9 +8,11 @@ import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from gptme.tools import shell as shell_module
 from gptme.tools import shell_process, shell_tty
 from gptme.tools.shell import ShellSession
 
@@ -300,6 +302,33 @@ def test_output_is_capped(
     assert 100_000 <= len(stdout) < 101_000
     assert shell.run('echo "$V"', output=False)[1] == "3"
     assert shell.get_cwd() == tmp_path.resolve()
+
+
+def test_says_when_the_last_output_is_cut(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A background job can pass the limit after the last look at it."""
+
+    class Event(threading.Event):
+        def set(self) -> None:
+            # Nobody checks the limit from here on, so let the job write now.
+            (tmp_path / "go").touch()
+            deadline = time.monotonic() + 20
+            while not (tmp_path / "written").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            super().set()
+
+    patched = SimpleNamespace(**{**vars(threading), "Event": Event})
+    monkeypatch.setattr(shell_module, "threading", patched)
+    monkeypatch.setenv("GPTME_SHELL_MAX_OUTPUT_BYTES", "1000")
+    job = "until [ -e go ]; do sleep 0.01; done; printf %02000d 0; touch written"
+
+    status, stdout, _ = shell.run(f"sudo true; ({job}) &", output=False, timeout=30)
+
+    assert (tmp_path / "written").exists()
+    assert status == 0
+    assert stdout.startswith("0" * 1000 + "\n[output truncated at ")
+    assert "process killed" not in stdout
 
 
 def test_exported_functions_reach_programs_and_come_back(shell: ShellSession) -> None:
