@@ -1324,6 +1324,7 @@ def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
         _apply_resume_msgs,
         profile_resume_message,
     )
+    from gptme.logmanager import LogManager
     from gptme.message import Message
     from gptme.profiles import Profile
 
@@ -1334,25 +1335,21 @@ def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
     cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
     assert cfg._cli_resume_saved_profile == "explorer"
 
-    class Manager:
-        def __init__(self) -> None:
-            self.log = [
-                Message(
-                    "system",
-                    "You are in EXPLORER mode. The old prompt still holds this.",
-                    pinned=True,
-                    hide=True,
-                )
-            ]
-
-        def append(self, msg: Message) -> None:
-            self.log.append(msg)
-
+    manager = LogManager(
+        [
+            Message(
+                "system",
+                "You are in EXPLORER mode. The old prompt still holds this.",
+                pinned=True,
+                hide=True,
+            )
+        ],
+        logdir=tmp_path / "old-prompt",
+    )
     msg = profile_resume_message(
         Profile(name="other", description="test", system_prompt="OTHER-RULES"),
         this_run_only=True,
     )
-    manager = Manager()
     _apply_resume_msgs(manager, [msg])
     assert "holds the instructions of profile 'explorer'" in caplog.text
     assert any("OTHER-RULES" in m.content for m in manager.log)
