@@ -139,6 +139,7 @@ from ..tools import (
     get_tools,
     init_tools,
     restrict_tools_for_read_only,
+    set_read_only_session,
     with_direct_function_calls,
 )
 from ..tools.base import ToolFormat
@@ -3193,6 +3194,9 @@ def _parse_conversation_create(
                 return checked
 
     default_tools = None
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last; this conversation's own profile decides, below.
+    set_read_only_session(False)
     if _tools_unset(request_config.tools):
         try:
             default_tools = _default_conversation_tools()

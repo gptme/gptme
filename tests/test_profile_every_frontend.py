@@ -214,3 +214,15 @@ def test_acp_load_fails_closed_when_profile_cannot_be_read(tmp_path):
     assert {t.name for t in agent._session_tools["unreadable"]} == {"read"}
     assert agent._registry.get("unreadable").cwd == str(tmp_path.resolve())
     agent._cleanup_session("unreadable")
+
+
+def test_server_create_ignores_read_only_left_on_the_thread(client, tmp_path):
+    """A new ordinary conversation gets the full default tools on a reused thread."""
+    set_read_only_session(True)  # what a read-only conversation's step leaves behind
+    response = client.put(
+        "/api/v2/conversations/ordinary-created",
+        json={"config": {"chat": {"workspace": str(tmp_path)}}},
+    )
+    assert response.status_code == 200, response.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / "ordinary-created")
+    assert WRITERS & set(saved.tools or [])
