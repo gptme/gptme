@@ -18,6 +18,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import replace
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1250,6 +1251,27 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     return word[:end]
 
 
+# After a non-ASCII character it may be part of the name: /wiki/你好，李焕英
+_FULLWIDTH_PUNCTUATION = re.compile(
+    r"(?<=[!-~])[，。、．：；？！（）「」『』【】《》]+"
+)
+
+
+def _split_fullwidth_punctuation(word: str) -> list[str]:
+    """End a path or URL at ``，`` or ``。``, which have no space after them.
+
+    An existing file with such a character in its name stays whole.
+    """
+    parts = _FULLWIDTH_PUNCTUATION.split(word)
+    if len(parts) == 1 or _exists(word.removeprefix("@")):
+        return [word]
+    # Longest first: `main.py（1）.txt。` names `main.py（1）.txt`, not `main.py`
+    for m in reversed(list(_FULLWIDTH_PUNCTUATION.finditer(word[:4096]))):
+        if _exists(word[: m.start()].removeprefix("@")):
+            return [word[: m.start()], *_FULLWIDTH_PUNCTUATION.split(word[m.end() :])]
+    return parts
+
+
 def _strip_xml_elements(text: str) -> str:
     """Remove each ``<name ...>`` up to the first ``</name>`` after it.
 
@@ -1485,7 +1507,11 @@ def _iter_discovered_paths(
     # Then find non-backtick-wrapped words
     # Remove backtick-wrapped content first to avoid double-processing
     content_no_backticks = re.sub(r"`[^`]+`", "", content_no_xml)
-    for word in re.split(r"\s+", content_no_backticks):
+    # `、@` starts the next reference: `@main.py、@main.py（1）.txt` names two files
+    words = re.split(
+        rf"\s+|{_FULLWIDTH_PUNCTUATION.pattern}(?=@)", content_no_backticks
+    )
+    for word in chain.from_iterable(map(_split_fullwidth_punctuation, words)):
         word = word.strip()
         trimmed = _strip_trailing_prose_punctuation(word)
         # Autocomplete inserts a selected name like `report;` unquoted: an
