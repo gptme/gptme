@@ -406,7 +406,7 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
                 return "".join(pieces)
             else:
                 # Interrupted draft: drop only its header, not later prose.
-                header = re.compile(r"[^<>\r\n]*>").match(content, match.end())
+                header = re.compile(r"[^<>\r\n]*(?:>|\Z)").match(content, match.end())
                 pos = header.end() if header else match.end()
         else:
             # A malformed header must not consume the next tag or line.
