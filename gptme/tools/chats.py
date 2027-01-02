@@ -617,6 +617,17 @@ def _search_session_safely(
         return []
 
 
+def _with_mtime(paths: list[Path]) -> list[tuple[float, Path]]:
+    """Pair each session file with the time of its last change."""
+    dated = []
+    for path in paths:
+        try:
+            dated.append((path.stat().st_mtime, path))
+        except OSError:
+            continue  # deleted after the directory scan
+    return dated
+
+
 def search_external_chats(
     query: str,
     max_results: int = 5,
@@ -627,7 +638,7 @@ def search_external_chats(
 ) -> None:
     """Search external agent sessions (Cursor, Codex) for *query*.
 
-    Prints matching snippets grouped by source agent, with a ``[Cursor]``
+    Prints matching snippets, newest session first, with a ``[Cursor]``
     or ``[Codex]`` label so results are clearly distinguished from gptme
     native results.
 
@@ -643,29 +654,23 @@ def search_external_chats(
         print("Error: search query cannot be empty.", file=sys.stderr)
         return
 
-    all_results: list[dict] = []
-
+    sessions: list[tuple[float, Path, str]] = []
     if include_cursor:
-        for session_path in _discover_cursor_sessions(cursor_dir):
-            if len(all_results) >= max_results:
-                break
-            matches = _search_session_safely(
-                _search_cursor_session, session_path, query
-            )
-            if matches:
-                all_results.append(
-                    {"agent": "Cursor", "path": session_path, "matches": matches}
-                )
-
+        for mtime, path in _with_mtime(_discover_cursor_sessions(cursor_dir)):
+            sessions.append((mtime, path, "Cursor"))
     if include_codex:
-        for session_path in _discover_codex_sessions(codex_dir):
-            if len(all_results) >= max_results:
-                break
-            matches = _search_session_safely(_search_codex_session, session_path, query)
-            if matches:
-                all_results.append(
-                    {"agent": "Codex", "path": session_path, "matches": matches}
-                )
+        for mtime, path in _with_mtime(_discover_codex_sessions(codex_dir)):
+            sessions.append((mtime, path, "Codex"))
+    sessions.sort(reverse=True)
+
+    search_fns = {"Cursor": _search_cursor_session, "Codex": _search_codex_session}
+    all_results: list[dict] = []
+    for _, path, agent in sessions:
+        if len(all_results) >= max_results:
+            break
+        matches = _search_session_safely(search_fns[agent], path, query)
+        if matches:
+            all_results.append({"agent": agent, "path": path, "matches": matches})
 
     if not all_results:
         return
