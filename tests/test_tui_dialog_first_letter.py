@@ -548,6 +548,30 @@ async def test_lines_that_arrive_with_the_message_do_not_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("line", ["y", "n", "yy"])
+async def test_a_line_that_is_an_answer_does_not_answer_at_once(
+    app, monkeypatch, delay, line
+):
+    """Such as a "y" in a pasted email, with or without a line break after it."""
+    monkeypatch.setattr("gptme.tui.app.READ_DELAY", 60)
+    delay(0.05)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        answered = Mock()
+        app.push_screen(UrlConfirmScreen(["https://example.com"], False), answered)
+        await pilot.pause()
+        await pilot.press(*line)
+        await pilot.pause(0.2)
+        answered.assert_not_called()
+        assert app.query_one("#input", ChatInput).text == line
+        await pilot.press("enter")
+        await pilot.pause()
+        answered.assert_not_called()
+        assert app.prompt_queue == [line]
+
+
+@pytest.mark.asyncio
 async def test_brackets_in_an_address_are_shown(app):
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()

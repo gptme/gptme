@@ -3201,9 +3201,10 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         return {"y": self.action_confirm, "n": self.action_skip}
 
     async def on_key(self, event: events.Key) -> None:
+        early = event.time < self.opened_at + READ_DELAY
         if (
-            event.key == "enter"
-            and event.time < self.opened_at + READ_DELAY
+            early
+            and event.key == "enter"
             and self._held is None
             and self._sync_draft() is None
         ):
@@ -3213,6 +3214,8 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
             event.prevent_default()
             return
         await self._type_into_draft(event)
+        if early and self._held is not None:
+            await self._write()  # a line "y" of such a paste is no answer, either
 
     def on_mount(self) -> None:
         cast("GptmeApp", self.app)._report_program_status("blocked", "permission")

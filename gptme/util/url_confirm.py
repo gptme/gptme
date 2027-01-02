@@ -94,13 +94,24 @@ def display_url(url: str) -> str:
 
 
 def _ask(question: str) -> str:
+    from rich import print as rprint
+
     from .prompt import prompt_alert
 
+    ignored = 0
     while True:
         asked_at = time.monotonic()
         response = prompt_alert(question)
         if time.monotonic() - asked_at >= READ_DELAY:
-            return response
+            break
+        ignored += bool(response)
+    if ignored:
+        lines = "1 line" if ignored == 1 else f"{ignored} lines"
+        rprint(
+            f"[yellow]Not sent: {lines} that came in before you could read the "
+            "question. Was it a pasted text? Arrow up brings the lines back.[/yellow]"
+        )
+    return response
 
 
 def confirm_urls(urls: list[str], default: bool = True) -> list[str]:

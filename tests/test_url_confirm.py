@@ -37,7 +37,7 @@ def test_a_link_in_a_pasted_text_counts_as_pasted_wherever_it_stands(pasted, mes
     assert has_pasted_urls(content)
 
 
-@pytest.mark.parametrize("pasted", [LINK, f" {LINK}\n", f"{LINK}\n{LINK}/b", "Hi Sam"])
+@pytest.mark.parametrize("pasted", [LINK, f" {LINK}\n", f"{LINK}\n{LINK}/b"])
 def test_a_link_pasted_by_itself_is_part_of_the_request(pasted):
     note_paste(pasted)
     assert not has_pasted_urls(f"Summarize {pasted.strip()}")
@@ -45,6 +45,7 @@ def test_a_link_pasted_by_itself_is_part_of_the_request(pasted):
 
 def test_another_link_than_the_pasted_ones_is_part_of_the_request():
     note_paste(f"To cancel: {LINK}")
+    note_paste("Hi Sam")
     assert not has_pasted_urls("Summarize https://example.org/news")
 
 
@@ -139,7 +140,9 @@ def test_brackets_in_an_address_are_shown(capsys, more):
 
 @pytest.mark.parametrize("at_once", [[], [""], ["", "yes"], ["1", "", "n"]])
 @pytest.mark.parametrize(("answer", "opened"), [("", [LINK]), ("y", [LINK]), ("n", [])])
-def test_a_line_that_comes_at_once_is_no_answer(monkeypatch, at_once, answer, opened):
+def test_a_line_that_comes_at_once_is_no_answer(
+    monkeypatch, capsys, at_once, answer, opened
+):
     """Such as the "Yes" in an email pasted into a terminal that doesn't say so."""
     now = 0.0
     lines = iter([*((line, 0.01) for line in at_once), (answer, 1.0)])
@@ -155,6 +158,12 @@ def test_a_line_that_comes_at_once_is_no_answer(monkeypatch, at_once, answer, op
     monkeypatch.setattr(prompt, "prompt_alert", typed)
     assert confirm_urls([LINK]) == opened
     assert next(lines, None) is None
+    # the user is told what the model doesn't get; empty lines are no loss
+    lost = sum(map(bool, at_once))
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("Not sent" in out) == bool(lost)
+    if lost:
+        assert f"Not sent: {lost} line" in out
 
 
 @pytest.mark.parametrize("key", ["bracketed", "ctrl-v"])
