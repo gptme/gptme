@@ -58,10 +58,11 @@ remain independent of these flags.
 
 HTTP/HTTPS URLs keep their existing behavior. In the default context mode,
 interactive CLI and TUI sessions ask which URLs to fetch; non-interactive
-sessions fetch them automatically. Enter fetches them if they are in
-the first paragraph of your message. If one stands further down or in
-a line quoted with ``>``, as in a pasted email, Enter skips them all, because opening it can confirm or cancel something:
-answer ``y`` or, in the CLI, give the numbers of those to fetch.
+sessions fetch them automatically. Enter fetches the links of your request.
+It skips them all if one came with a text you pasted, such as an email, because
+opening it can confirm or cancel something. A link pasted by itself counts as part
+of the request; one that stands below the first paragraph or in a line quoted with
+``>`` doesn't. Answer ``y`` or, in the CLI, give the numbers of those to fetch.
 Declining a URL keeps the prompt text and skips fetching it. Paths and URLs
 inside fenced code blocks or XML blocks are excluded from discovery.
 

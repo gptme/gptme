@@ -166,7 +166,13 @@ from ..util.terminal import (
 from ..util.tokens import len_tokens
 from ..util.turn_state import mid_turn_hook_msg
 from ..util.unrun_results import correction_after_step
-from ..util.url_confirm import PASTED_LINKS_NOTE, has_pasted_urls
+from ..util.url_confirm import (
+    PASTED_LINKS_NOTE,
+    READ_DELAY,
+    display_url,
+    has_pasted_urls,
+    note_paste,
+)
 from .gc_policy import TurnGC
 from .statusline import LogStats, build_payload, run_statusline
 from .work import (
@@ -2345,6 +2351,7 @@ class ChatInput(TextArea):
     async def _on_paste(self, event: events.Paste) -> None:
         """Collapse long or multi-line pastes into a placeholder token."""
         text = event.text
+        note_paste(text)
         if (
             len(text.splitlines()) < PASTE_COLLAPSE_LINES
             and len(text) < PASTE_COLLAPSE_CHARS
@@ -2363,6 +2370,11 @@ class ChatInput(TextArea):
         self._pastes[label] = text
         result = self.replace(label, *self.selection)
         self.move_cursor(result.end_location)
+
+    def action_paste(self) -> None:
+        """Ctrl+V: what was copied on this screen comes without a paste event."""
+        note_paste(self.app.clipboard)
+        super().action_paste()
 
     def _expand_pastes(self, text: str) -> str:
         """Replace placeholder tokens still in *text* with the pasted text.
@@ -3186,19 +3198,19 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         super().__init__()
         self.urls = urls
         self.confirmation_default = confirmation_default
+        self.opened_at = TextualMessage().time
 
     def compose(self) -> ComposeResult:
         title = "Fetch URL?" if len(self.urls) == 1 else f"Fetch {len(self.urls)} URLs?"
-        body = (
-            "\n".join(self.urls)
-            if len(self.urls) == 1
-            else "\n".join(f"{i + 1}. {url}" for i, url in enumerate(self.urls))
-        )
+        shown = [display_url(url) for url in self.urls]
+        if len(shown) > 1:
+            shown = [f"{i}. {url}" for i, url in enumerate(shown, 1)]
         with Vertical(id="confirm-dialog"):
             yield Static(Text(title, style="bold"), id="confirm-title")
             yield Static(Text(self._hint()), id="confirm-help")
             with VerticalScroll(id="confirm-preview"):
-                yield Static(body)
+                # Text: brackets in an address are not markup
+                yield Static(Text("\n".join(shown)))
 
     def _hint(self) -> str:
         if self.confirmation_default:
@@ -3209,7 +3221,21 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         return {"y": self.action_confirm, "n": self.action_skip}
 
     async def on_key(self, event: events.Key) -> None:
+        early = event.time < self.opened_at + READ_DELAY
+        if (
+            early
+            and event.key == "enter"
+            and self._held is None
+            and self._sync_draft() is None
+        ):
+            # Lines pasted into a terminal that doesn't mark a paste: a blank one
+            # must not answer. The rest becomes the next message.
+            event.stop()
+            event.prevent_default()
+            return
         await self._type_into_draft(event)
+        if early and self._held is not None:
+            await self._write()  # a line "y" of such a paste is no answer, either
 
     def on_mount(self) -> None:
         cast("GptmeApp", self.app)._report_program_status("blocked", "permission")
