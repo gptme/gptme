@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..hooks.elicitation import ElicitationRequest, ElicitationResponse
     from ..logmanager import LogManager
     from ..message import Message
 
@@ -324,7 +327,7 @@ def cmd_undo(ctx: CommandContext) -> None:
             )
         # The messages are gone already: one unreadable record must not hide the rest.
         try:
-            _offer_take_back(ctx.manager.logdir, turn, keep=offered)
+            _offer_take_back(ctx.manager.logdir, turn, keep=offered, ask=ctx.ask)
         except (OSError, ValueError) as e:
             print(
                 "Could not take back all files of that turn: "
@@ -390,35 +393,43 @@ _MAX_SHOWN_DIFF_LINES = 100
 _MAX_SHOWN_DIFF_WIDTH = 500
 
 
-def _print_differences(logdir: Path, turn: str, paths: list[Path]) -> None:
-    """Show what taking ``paths`` back would lose: each file before the turn and now."""
+def _differences(logdir: Path, turn: str, paths: list[Path]) -> str:
+    """What taking ``paths`` back would lose: each file before the turn and now."""
     from ..config.trust import sanitize_for_prompt
     from ..util import file_history
 
+    out: list[str] = []
     for path in paths:
-        print(f"\n{sanitize_for_prompt(str(path))}")
+        out.append(f"\n{sanitize_for_prompt(str(path))}")
         lines = file_history.diff_lines(logdir, turn, path)
         if lines is None:
-            print("  cannot be shown (not text, too large, or not readable)")
+            out.append("  cannot be shown (not text, too large, or not readable)")
         elif not lines:
-            print("  the same lines (an empty file, or only line endings differ)")
+            out.append("  the same lines (an empty file, or only line endings differ)")
         else:
             for line in lines[:_MAX_SHOWN_DIFF_LINES]:
                 # A tab would be shown as \x09; the first character is the diff's own.
                 shown = sanitize_for_prompt(line[:1] + line[1:].expandtabs(4))
                 cut = " ..." if len(shown) > _MAX_SHOWN_DIFF_WIDTH else ""
-                print(f"  {shown[:_MAX_SHOWN_DIFF_WIDTH]}{cut}")
+                out.append(f"  {shown[:_MAX_SHOWN_DIFF_WIDTH]}{cut}")
             if len(lines) > _MAX_SHOWN_DIFF_LINES:
-                print(f"  ... {len(lines) - _MAX_SHOWN_DIFF_LINES} more line(s)")
-    print()
+                out.append(f"  ... {len(lines) - _MAX_SHOWN_DIFF_LINES} more line(s)")
+    return "\n".join(out)
 
 
-def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> None:
+def _offer_take_back(
+    logdir: Path,
+    turn: str,
+    keep: tuple[str, ...] = (),
+    ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None,
+) -> None:
     """Name the files a turn changed and, with somebody at the keyboard, offer them back.
 
     ``keep`` are the turns this undo still offers; making room must not drop them.
+    ``ask`` shows a question in a dialog instead of in the terminal.
     """
     from ..config.trust import can_prompt, sanitize_for_prompt
+    from ..hooks.elicitation import ElicitationRequest
     from ..util import file_history
     from ..util.interrupt import interruptible
 
@@ -426,39 +437,66 @@ def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> Non
         # The model chose the name: no escape sequence or line break of its own.
         return sanitize_for_prompt(str(path))
 
+    def agrees_in_dialog(question: str, details: str) -> bool:
+        assert ask is not None
+        try:
+            answer = ask(
+                ElicitationRequest(
+                    "confirmation", question, default=False, description=details
+                )
+            )
+        except KeyboardInterrupt:
+            return False  # as Ctrl-C at the question in the terminal
+        return not answer.cancelled and answer.value == "yes"
+
     found = file_history.changes(logdir, turn)
     if found is None:
         return
-    print(f"That turn changed {len(found.paths)} file(s):")
+    listing = [f"That turn changed {len(found.paths)} file(s):"]
     for path in found.changed + found.created:
         mark = " (changed since)" if path in found.changed_since else ""
         verb = "created" if path in found.created else "changed"
-        print(f"  {verb} {shown(path)}{mark}")
-    for path in found.not_kept:
-        print(f"  changed {shown(path)} (too large, its earlier version was not kept)")
+        listing.append(f"  {verb} {shown(path)}{mark}")
+    listing += [
+        f"  changed {shown(path)} (too large, its earlier version was not kept)"
+        for path in found.not_kept
+    ]
+    print("\n".join(listing))
     if not found.changed and not found.created:
         return  # nothing to offer: no earlier version was kept
     # A server started from a terminal has a tty too, but nobody in the web UI
     # can answer there, and the command would hang.
-    if not can_prompt():
+    if ask is None and not can_prompt():
         print("Files were not taken back, because there is no terminal to ask in.")
         return
-    question = "Take the files back too? [y/N/d = show differences]"
-    while (answer := _answer(question)) in ("d", "diff"):
-        try:
-            with interruptible():  # comparing two large files can take long
-                _print_differences(logdir, turn, found.changed + found.created)
-        except KeyboardInterrupt:
-            print("\nStopped showing the differences.")
-    if answer not in ("y", "yes"):
-        return
+    offered = found.changed + found.created
+    if ask is not None:
+        # The dialog scrolls, so the differences are in it from the start.
+        details = "\n".join([*listing, _differences(logdir, turn, offered)])
+        if not agrees_in_dialog("Take the files back too?", details):
+            print("The files stay as they are.")
+            return
+    else:
+        question = "Take the files back too? [y/N/d = show differences]"
+        while (answer := _answer(question)) in ("d", "diff"):
+            try:
+                with interruptible():  # comparing two large files can take long
+                    print(_differences(logdir, turn, offered) + "\n")
+            except KeyboardInterrupt:
+                print("\nStopped showing the differences.")
+        if answer not in ("y", "yes"):
+            return
     done = file_history.take_back(logdir, turn, keep=keep)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")
     for path in done.failed:
         print(f"  could not write back {shown(path)}; it was left as it is")
     if done.changed_since:
-        names = ", ".join(shown(p) for p in done.changed_since)
-        if _agrees(f"Changed since: {names}. Overwrite? [y/N]"):
+        names = [shown(p) for p in done.changed_since]
+        if (
+            agrees_in_dialog("Overwrite files changed since?", "\n".join(names))
+            if ask is not None
+            else _agrees(f"Changed since: {', '.join(names)}. Overwrite? [y/N]")
+        ):
             forced = file_history.take_back(logdir, turn, force=True, keep=keep)
             print(f"Took back {len(forced.changed) + len(forced.created)} more.")
             for path in forced.failed:

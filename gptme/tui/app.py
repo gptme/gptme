@@ -5836,7 +5836,12 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager, from_user=from_user)
+                        return execute_cmd(
+                            msg,
+                            self.manager,
+                            from_user=from_user,
+                            ask=self._tui_elicit_hook,
+                        )
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
