@@ -74,8 +74,8 @@ tools stay changed unless you take them back when asked.
 
 If the undone turns changed files with gptme's own file tools (save, append,
 patch, patch_many, morph, hashline edit), ``/undo`` names them and offers to take
-them back too (answer ``d`` to see the differences first); without a terminal it
-only names them. Files go back only with a
+them back too (answer ``d`` to see the differences first; the TUI's dialog shows
+them at once); without a terminal it only names them. Files go back only with a
 whole turn: a plain ``/undo`` that removes only its last message says which
 ``/undo N`` takes all of it back. A file you changed since is not overwritten
 unless you say so, and a file gptme created is removed. Commands and MCP tools
