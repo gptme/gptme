@@ -1,5 +1,7 @@
 """OpenRouter's "Provider returned error" is shown with what the host behind it said."""
 
+import json
+
 import httpx2
 import openai
 import pytest
@@ -70,6 +72,47 @@ def test_nothing_to_add(metadata: object) -> None:
 def test_a_long_reason_is_cut() -> None:
     shown = _shown(_error({"raw": "x" * 5000}))
     assert len(shown) < 500
+
+
+@pytest.mark.parametrize("container", ["list", "dict"])
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+def test_deep_metadata_keeps_the_provider_error(
+    container: str, encoded: bool, stream: bool
+) -> None:
+    raw: object = {"message": "host failed"}
+    for _ in range(600):
+        raw = [raw] if container == "list" else {"detail": raw}
+    metadata = {"raw": json.dumps(raw) if encoded else raw, "provider_name": "Host"}
+    if stream:
+        error = openai.APIError(
+            "Provider returned error",
+            request=httpx2.Request("POST", "https://openrouter.ai/api/v1"),
+            body={"message": "Provider returned error", "metadata": metadata},
+        )
+    else:
+        error = _error(metadata, status=500)
+    shown = _shown(error)
+    assert "Provider returned error" in shown
+    assert len(shown) < 500
+    # A bare APIError in a stream has no retryable HTTP status.
+    assert is_transient_provider_error(error) is (not stream)
+
+
+@pytest.mark.parametrize("container", ["list", "dict"])
+def test_deep_body_keeps_the_bare_status_error(container: str) -> None:
+    body: object = {"message": "host failed"}
+    for _ in range(600):
+        body = [body] if container == "list" else {"detail": body}
+    error = openai.APIStatusError(
+        "Error code: 500",
+        response=httpx2.Response(
+            500, request=httpx2.Request("POST", "https://openrouter.ai/api/v1")
+        ),
+        body=body,
+    )
+    assert _shown(error) == "Error code: 500"
+    assert is_transient_provider_error(error)
 
 
 def test_a_remote_host_out_of_memory_is_retried() -> None:

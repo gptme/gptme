@@ -647,12 +647,15 @@ def describe_connection_failure(error: BaseException) -> str | None:
     return text
 
 
-def _reason_in_body(body: object) -> str | None:
+def _reason_in_body(body: object, *, _depth: int = 0) -> str | None:
     """The provider's sentence in an error body, whatever shape it comes in.
 
     OpenAI's ``{"message": ...}``, a list of those (Gemini), a plain string
     (LM Studio), ``{"detail": ...}`` (FastAPI). HTML pages are no reason.
     """
+    # Error formatting must not replace the original failure with a stack overflow.
+    if _depth >= 20:
+        return None
     if isinstance(body, str):
         text = " ".join(body.split())
         if not text or text.startswith("<"):
@@ -665,7 +668,12 @@ def _reason_in_body(body: object) -> str | None:
     else:
         return None
     return next(
-        (reason for value in values if (reason := _reason_in_body(value))), None
+        (
+            reason
+            for value in values
+            if (reason := _reason_in_body(value, _depth=_depth + 1))
+        ),
+        None,
     )
 
 
