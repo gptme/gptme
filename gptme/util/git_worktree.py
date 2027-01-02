@@ -4,9 +4,12 @@ Creates temporary git worktrees so subagents can work on isolated copies
 of the repository without interfering with the parent's working directory.
 """
 
+import hashlib
 import logging
+import os
 import re
 import shutil
+import stat
 import subprocess
 import uuid
 from pathlib import Path
@@ -129,6 +132,180 @@ def _submodules_have_files(worktree_path: Path) -> bool:
     )
 
 
+# git-lfs keeps a pointer like this in the index, and the file's content in the
+# worktree. Pointers are at most 1024 bytes (git-lfs docs/spec.md).
+_LFS_POINTER_MAX = 1024
+_LFS_VERSION = b"version https://git-lfs.github.com/spec/v1"
+
+
+def _lfs_pointer(blob: bytes) -> tuple[str, int] | None:
+    """Return the sha256 and size a git-lfs pointer names, None for other blobs."""
+    if not blob.endswith(b"\n"):
+        return None
+    lines = blob[:-1].split(b"\n")
+    if lines[0] != _LFS_VERSION:
+        return None
+    fields = dict(line.partition(b" ")[::2] for line in lines[1:])
+    oid = re.fullmatch(rb"sha256:([0-9a-f]{64})", fields.get(b"oid", b""))
+    size = re.fullmatch(rb"[0-9]+", fields.get(b"size", b""))
+    if oid is None or size is None:
+        return None
+    return oid.group(1).decode(), int(size.group(0))
+
+
+def _matches_lfs_pointer(path: Path, mode: str, pointer: tuple[str, int]) -> bool:
+    oid, size = pointer
+    try:
+        st = path.lstat()
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_size != size
+            or bool(st.st_mode & stat.S_IXUSR) != (mode == "100755")
+        ):
+            return False
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            while chunk := f.read(1 << 20):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == oid
+
+
+def _paths_still_filtered_by_lfs(worktree_path: Path, names: set[str]) -> set[str]:
+    """Return the names whose working-tree attributes still set ``filter=lfs``.
+
+    ``git lfs untrack`` and an edit of ``.gitattributes`` drop that attribute
+    while the worktree file still matches the old pointer. The file is then a
+    real change, and the next commit has to store its bytes.
+    """
+    if not names:
+        return set()
+    out = subprocess.run(
+        [
+            *git_inspect_cmd(worktree_path),
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+        ],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        input="\0".join(sorted(names)) + "\0",
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=True,
+        timeout=30,
+    ).stdout
+    parts = out.split("\0")
+    return {parts[i] for i in range(0, len(parts) - 2, 3) if parts[i + 2] == "lfs"}
+
+
+def _unchanged_lfs_files(worktree_path: Path, names: list[str]) -> set[str]:
+    """Return those of *names* whose file is the content their index pointer names.
+
+    ``git status`` runs with every filter off (see :func:`git_inspect_cmd`). When
+    it can't tell a file is unchanged from its stat data, for example when the
+    file was checked out in the same second the index was written, it compares
+    the file with the index blob. For git-lfs that blob is a pointer, so each
+    such file looks modified. Instead of running the filter, this checks the
+    file's size and sha256 against the pointer. A path counts only while its
+    attributes still set ``filter=lfs``; otherwise the bytes are a real change.
+    """
+
+    def git(*args: str, stdin: bytes | None = None) -> bytes:
+        return subprocess.run(
+            [*git_inspect_cmd(), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            input=stdin,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        ).stdout
+
+    wanted = set(names)
+    index: dict[str, tuple[str, str]] = {}  # name: (mode, blob)
+    for entry in os.fsdecode(git("ls-files", "--stage", "-z")).split("\0"):
+        info, _, name = entry.partition("\t")
+        mode, blob, stage = (info.split(" ") + ["", "", ""])[:3]
+        if name in wanted and stage == "0" and mode in ("100644", "100755"):
+            index[name] = (mode, blob)
+    if not index:
+        return set()
+    blobs = sorted({blob for _, blob in index.values()})
+    small = []
+    for line in git("cat-file", "--batch-check", stdin="\n".join(blobs).encode())[
+        :-1
+    ].split(b"\n"):
+        blob, kind, size = (line.decode().split(" ") + ["", ""])[:3]
+        if kind == "blob" and size.isdigit() and int(size) <= _LFS_POINTER_MAX:
+            small.append(blob)
+    if not small:
+        return set()
+    out = git("cat-file", "--batch", stdin="\n".join(small).encode())
+    pointers: dict[str, tuple[str, int]] = {}
+    while out:
+        header, _, out = out.partition(b"\n")
+        blob, _, size = header.decode().split(" ")
+        content, out = out[: int(size)], out[int(size) + 1 :]
+        if pointer := _lfs_pointer(content):
+            pointers[blob] = pointer
+    matched = {
+        name
+        for name, (mode, blob) in index.items()
+        if blob in pointers
+        and _matches_lfs_pointer(worktree_path / name, mode, pointers[blob])
+    }
+    return matched & _paths_still_filtered_by_lfs(worktree_path, matched)
+
+
+def _status_entries(worktree_path: Path) -> list[str]:
+    """Return ``git status -z`` entries (``XY path``) for uncommitted files.
+
+    Leaves out a git-lfs file that only looks modified because the filters are
+    off (see :func:`_unchanged_lfs_files`). Raises when git fails.
+    """
+    status = subprocess.run(
+        [
+            *git_inspect_cmd(worktree_path),
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+        env=git_inspect_env(),
+        cwd=worktree_path,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+        check=False,
+        timeout=10,
+    )
+    if status.returncode != 0:
+        raise subprocess.CalledProcessError(status.returncode, status.args)
+    entries = [entry for entry in status.stdout.split("\0") if entry]
+    modified = [entry[3:] for entry in entries if entry[1:2] == "M"]
+    if not modified:
+        return entries
+    try:
+        unchanged = _unchanged_lfs_files(worktree_path, modified)
+    except (subprocess.SubprocessError, OSError, UnicodeError, ValueError) as e:
+        logger.debug(f"Could not compare git-lfs files in {worktree_path}: {e}")
+        unchanged = set()  # count them as changed: nothing is lost
+    result = []
+    for entry in entries:
+        if entry[3:] in unchanged and entry[1:2] == "M":
+            if entry[0] == " ":
+                continue
+            entry = f"{entry[0]}  {entry[3:]}"  # only the staged change is real
+        result.append(entry)
+    return result
+
+
 def has_uncommitted_changes(worktree_path: Path) -> bool:
     """Return True if the worktree has staged/unstaged/untracked files.
 
@@ -138,25 +315,10 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
     in a submodule: git is not allowed to look in there (see git_inspect_cmd).
     """
     try:
-        result = subprocess.run(
-            [
-                *git_inspect_cmd(worktree_path),
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignore-submodules=dirty",
-            ],
-            env=git_inspect_env(),
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if result.returncode != 0 or result.stdout:
+        if _status_entries(worktree_path):
             return True
         return _submodules_have_files(worktree_path)
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+    except (subprocess.SubprocessError, OSError):
         return True
 
 
@@ -309,26 +471,32 @@ def commit_leftovers(worktree_path: Path) -> bool:
         # Committing would complete the operation the subagent left unfinished.
         if unfinished_operation(worktree_path):
             return False
-        status = git(
-            "status",
-            "--porcelain",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-        )
-        entries = [entry for entry in status.split("\0") if entry]
-        # An unfinished merge: `git add` would call its conflicts resolved.
-        if any("U" in entry[:2] or entry[:2] in ("AA", "DD") for entry in entries):
+
+        def names_of(status: list[str]) -> str:
+            return "".join(f"{entry[3:]}\0" for entry in status)
+
+        def blocked(status: list[str]) -> bool:
+            # An unfinished merge: `git add` would call its conflicts resolved.
+            # A nested repository: a commit would name it and leave its files out.
+            # A filter such as git-lfs: filters are off, so the file would be
+            # stored whole.
+            if any(
+                "U" in entry[:2] or entry[:2] in ("AA", "DD") or entry.endswith("/")
+                for entry in status
+            ):
+                return True
+            payload = names_of(status)
+            if not payload:
+                return False
+            attributes = git("check-attr", "-z", "--stdin", "filter", stdin=payload)
+            return bool(set(attributes.split("\0")[2::3]) - {"unspecified", "unset"})
+
+        entries = _status_entries(worktree_path)
+        if blocked(entries):
             return False
-        # Another repository: a commit would name it and leave its files out.
-        if any(entry.endswith("/") for entry in entries):
-            return False
-        names = "".join(f"{entry[3:]}\0" for entry in entries)
-        # Filters are off, so a git-lfs file would be committed whole.
-        attributes = git("check-attr", "-z", "--stdin", "filter", stdin=names)
-        if set(attributes.split("\0")[2::3]) - {"unspecified", "unset"}:
-            return False
+        names = names_of(entries)
+        if not names:
+            return not has_uncommitted_changes(worktree_path)
         # Save the existing index before restaging: a partially staged file may
         # contain a version that no longer exists in the working tree.
         if git("diff", "--cached", "--name-only", "-z"):
@@ -340,7 +508,23 @@ def commit_leftovers(worktree_path: Path) -> bool:
                 "-m",
                 _SAVED_STAGED,
             )
-        git("add", "-A")
+            # That commit can remove a path (`git rm`). Adding the old list
+            # then fails, and anything still uncommitted is left in the folder.
+            entries = _status_entries(worktree_path)
+            if blocked(entries):
+                return False
+            names = names_of(entries)
+        # Only these names: `git add -A` would also stage a git-lfs file that
+        # merely looks modified, whole, as the filters are off.
+        if names:
+            git(
+                "--literal-pathspecs",
+                "add",
+                "-A",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                stdin=names,
+            )
         if git("diff", "--cached", "--name-only", "-z"):
             git(
                 "commit",
