@@ -114,7 +114,7 @@ def flow(request, client, monkeypatch, tmp_path):  # noqa: F811
         # The URL is published just before the callback port opens.
         _wait_until(lambda: not port_is_free())
         requests.get(
-            f"http://127.0.0.1:{port}/auth/callback",
+            f"http://127.0.0.1:{port}{mod.OAUTH_CALLBACK_PATH}",
             params={"code": "c", "state": state},
             timeout=5,
         )
@@ -337,7 +337,7 @@ def test_terminal_sign_in_without_cancel_is_unchanged(provider, monkeypatch):
         def visit():
             time.sleep(0.3)
             requests.get(
-                f"http://127.0.0.1:{port}/auth/callback",
+                f"http://127.0.0.1:{port}{mod.OAUTH_CALLBACK_PATH}",
                 params={"code": "c", "state": state},
                 timeout=5,
             )

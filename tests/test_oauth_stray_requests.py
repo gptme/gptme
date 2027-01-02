@@ -80,6 +80,13 @@ def _provider(**answer: object) -> Mock:
     return Mock(return_value=response)
 
 
+def test_grok_registered_redirect_uri() -> None:
+    """A working local round trip alone does not mean xAI accepts the URI."""
+    from gptme.llm import llm_grok_subscription as grok
+
+    assert grok.oauth_callback_url() == "http://127.0.0.1:56121/callback"
+
+
 @pytest.mark.slow  # real callback server
 def test_grok_sign_in(port):
     from gptme.llm import llm_grok_subscription as grok
@@ -95,7 +102,9 @@ def test_grok_sign_in(port):
             timeout=20, on_url_ready=browser, defer_save=lambda save: None
         )
     assert auth.access_token == "tok"
-    assert post.call_args.kwargs["data"]["code"] == "real"
+    data = post.call_args.kwargs["data"]
+    assert data["code"] == "real"
+    assert data["redirect_uri"] == f"http://127.0.0.1:{port}/callback"
     assert finish() == [404, 400, 400, 400, 400, 200]
 
 
@@ -118,7 +127,9 @@ def test_grok_sign_in_from_the_command_line(port):
     ):
         result = CliRunner().invoke(main, ["grok-subscription"])
     assert result.exit_code == 0, result.output
-    assert post.call_args.kwargs["data"]["code"] == "real"
+    data = post.call_args.kwargs["data"]
+    assert data["code"] == "real"
+    assert data["redirect_uri"] == f"http://127.0.0.1:{port}/callback"
     save.assert_called_once()
 
 

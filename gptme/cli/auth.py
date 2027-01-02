@@ -617,6 +617,7 @@ def auth_grok_subscription(no_browser: bool):
         _load_grok_cli_tokens,
         _save_tokens,
         callback_handler,
+        oauth_callback_url,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -658,7 +659,7 @@ def auth_grok_subscription(no_browser: bool):
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
 
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
