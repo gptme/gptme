@@ -873,13 +873,12 @@ def _docx_number_paragraphs(
             continue
         # Lists with the same rules count on, unless one says where it starts.
         count = counts.setdefault(abstract, {})
-        if level in starts and (num_id, level) not in started:
-            started.add((num_id, level))
-            count[level] = starts[level]
-        elif level in count:
+        first = level in starts and (num_id, level) not in started
+        if level in count and not first:
             count[level] += 1
         else:
-            count[level] = rule.start
+            started.add((num_id, level))
+            count[level] = starts.get(level, rule.start)
         for n in [n for n in count if n > level]:
             restart = levels[n].restart if n in levels else None
             if restart is None or level < restart:

@@ -153,6 +153,19 @@ def test_lists_count_on_or_start_again(tmp_path):
     ]
 
 
+def test_level_with_its_own_start_begins_there_each_time(tmp_path):
+    start = '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride>'
+    path = _word(
+        tmp_path / "n.docx",
+        "".join(_p("x", 1, level) for level in (0, 1, 1, 0, 1)),
+        numbering=_abstract(
+            0, _level(0, "decimal", "%1."), _level(1, "decimal", "%1.%2")
+        )
+        + _num(1, 0, start),
+    )
+    assert _lines(path) == ["1. x", "1.5 x", "1.6 x", "2. x", "2.5 x"]
+
+
 @pytest.mark.parametrize(
     ("fmt", "start", "shown"),
     [
