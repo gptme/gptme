@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-
-from tests.conftest import _check_anthropic_quota_exhausted
+from conftest import _check_anthropic_quota_exhausted
 
 ROOT = Path(__file__).resolve().parent.parent
 
