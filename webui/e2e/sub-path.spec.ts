@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { existsSync, statSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
 import { buildApp } from './build-app';
 
@@ -17,7 +19,11 @@ test.beforeAll(() => {
   const { config, workerIndex } = test.info();
   const webui = path.dirname(config.configFile!);
   dist = path.join(webui, 'node_modules/.cache', `dist-subpath-${workerIndex}`);
-  buildApp(webui, dist, { VITE_BASE_PATH: '/chat/' });
+  buildApp(webui, dist, {
+    VITE_BASE_PATH: '/chat/',
+    VITE_HOME_URL: '/',
+    VITE_HOME_LABEL: 'Dashboard',
+  });
 });
 
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -93,4 +99,50 @@ test('@dev-only sub-path fresh install keeps the mount point when discovery fail
   await expect
     .poll(() => savedServers(page))
     .toEqual([expect.objectContaining({ baseUrl: `${origin}/chat` })]);
+});
+
+test('@dev-only the page can be installed from under the mount, behind a login', async ({
+  page,
+  context,
+}) => {
+  // A real server, because intercepted requests don't show which ones carry the login.
+  const server = createServer((request, response) => {
+    if (!request.headers.cookie?.includes('login=yes')) {
+      response.writeHead(401).end();
+      return;
+    }
+    const { pathname } = new URL(request.url!, 'http://localhost');
+    const file = path.join(dist, pathname.slice('/chat/'.length));
+    const isAsset = existsSync(file) && statSync(file).isFile();
+    response.end(readFileSync(isAsset ? file : path.join(dist, 'index.html')));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
+    await context.addCookies([{ name: 'login', value: 'yes', url: origin }]);
+    await page.goto(`${origin}/chat/`);
+
+    const cdp = await context.newCDPSession(page);
+    const { url, errors, manifest, data } = await cdp.send('Page.getAppManifest');
+    expect(errors).toEqual([]);
+    // A refused manifest is no error to Chromium: it reports defaults without this data.
+    expect(JSON.parse(data ?? 'null')).toMatchObject({ name: 'gptme', display: 'standalone' });
+    expect(url).toBe(`${origin}/chat/manifest.webmanifest`);
+    expect(manifest).toMatchObject({ startUrl: `${origin}/chat/`, scope: `${origin}/chat/` });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('@dev-only a phone finds the way back to the surrounding site', async ({ page }) => {
+  const origin = 'http://localhost:5799';
+  const outsideMount = await serveUnderSubPath(page, origin);
+  await page.setViewportSize({ width: 412, height: 839 });
+  await page.goto(`${origin}/chat/history`);
+
+  await page.getByRole('button', { name: 'More' }).click();
+  await page.getByRole('link', { name: 'Dashboard' }).click();
+  await expect(page).toHaveURL(`${origin}/`);
+  expect(outsideMount).toContain('/');
 });

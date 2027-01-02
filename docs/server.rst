@@ -446,6 +446,10 @@ nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
         proxy_cookie_path /preview/ /chat/preview/;
     }
 
+In an installed app there is no address bar to get back to the rest of the host
+with. Build with ``VITE_HOME_URL=/`` and ``VITE_HOME_LABEL=Dashboard`` to add a
+link to it to the navigation (under *More* on a phone).
+
 **Local-only access.** If you only want the server reachable from the host
 itself (for example, behind a VPN or an SSH tunnel), skip the proxy entirely and
 keep the default loopback bind — open an SSH tunnel from your client with

@@ -1,5 +1,6 @@
-import { Settings, Search, ChevronRight, ChevronLeft } from 'lucide-react';
+import { House, Settings, Search, ChevronRight, ChevronLeft } from 'lucide-react';
 import { getNavItems, type NavSection } from './navItems';
+import { homeLabel, homeUrl } from '@/utils/viteEnv';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -184,8 +185,33 @@ export const SidebarIcons: FC<Props> = ({ tasks }) => {
       {/* Spacer */}
       <div className="flex-1" />
 
-      {/* Settings */}
+      {/* Settings, and the way back to the site this UI is mounted in */}
       <div className="flex-shrink-0 p-1">
+        {homeUrl && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  asChild
+                  variant="ghost"
+                  className="h-8 w-full min-w-0 justify-start gap-2 px-2"
+                >
+                  <a href={homeUrl} aria-label={homeLabel}>
+                    <House className="h-4 w-4 flex-shrink-0" />
+                    <span
+                      className={`min-w-0 flex-1 truncate text-left text-sm transition-opacity duration-150 ${
+                        isExpanded ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    >
+                      {homeLabel}
+                    </span>
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              {!isExpanded && <TooltipContent side="right">{homeLabel}</TooltipContent>}
+            </Tooltip>
+          </TooltipProvider>
+        )}
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
