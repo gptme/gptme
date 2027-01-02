@@ -760,7 +760,12 @@ another profile: its instructions go, and so do the tools it brought. A list you
 typed with <code class="docutils literal notranslate"><span class="pre">--tools</span></code> stays, even one identical to the profile’s. A change you
 made to the profile’s list (<code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+todo</span></code> or <code class="docutils literal notranslate"><span class="pre">-chats</span></code>) applies to the
 default tools from then on. Conversations saved by older versions don’t record
-where their tools came from and keep them.</p>
+where their tools came from and keep them. So do conversations whose tools no
+longer match the profile (it was edited, a tool file it names is gone, or
+<code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span></code> changed the list): gptme warns and keeps them, and you choose
+others with an explicit list such as <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">shell,read,save,patch</span></code>.
+An older gptme (checked with 0.41.3) resumes these conversations too: it warns
+that it ignores <code class="docutils literal notranslate"><span class="pre">profile_tool_spec</span></code> in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code> and keeps the saved tools.</p>
 <p>Resuming with <code class="docutils literal notranslate"><span class="pre">-w</span></code> or <code class="docutils literal notranslate"><span class="pre">--agent-path</span></code> moves the conversation to that
 workspace or agent, and the model gets its instructions (<code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> and the
 rest of the project or agent context). The previous workspace’s context is
