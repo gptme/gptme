@@ -1299,21 +1299,43 @@ def test_provider_text_is_shown_without_the_key(
     assert text.format(key="[REDACTED]") in message
 
 
+@pytest.mark.parametrize("status", [400, 401, 404, 500])
+@pytest.mark.parametrize("key", ["x", "ab", "abc"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "key%3D{key}",
+        "token={key}suffix",
+        "gpt-4o-mini requires more system memory than is available: key%3D{key}",
+    ],
+)
+def test_short_sent_credentials_are_removed_from_provider_errors(
+    saved_model: Path, status: int, key: str, text: str
+) -> None:
+    from gptme.llm.credential_errors import describe_provider_failure
+    from gptme.llm.sent_keys import SENT_KEYS_ATTR
+
+    error = _refused("openai/gpt-4o-mini", text.format(key=key), status)
+    setattr(error, SENT_KEYS_ATTR, [key])
+    message = describe_provider_failure(error)
+    assert text.format(key=key) not in message
+    assert text.format(key="[REDACTED]").replace(key, "[REDACTED]") in message
+
+
 @pytest.mark.parametrize(
     ("text", "key", "shown"),
     [
-        # Local servers often get a made-up key, which ordinary words contain.
-        ("context exceeded", "x", "context exceeded"),
+        # Configured credentials are hidden even inside ordinary words.
+        ("context exceeded", "x", "conte[REDACTED]t e[REDACTED]ceeded"),
         ("bad key: x.", "x", "bad key: [REDACTED]."),
-        # Anything longer may be a password and is taken out wherever it is.
+        ("key%3Dabc", "abc", "key%3D[REDACTED]"),
+        # Key length does not establish whether it is a password.
         ("invalid key_hunter2", "hunter2", "invalid key_[REDACTED]"),
         ("key%3Dletmein", "letmein", "key%3D[REDACTED]"),
         (repr("key:\n123456"), "123456", repr("key:\n[REDACTED]")),
     ],
 )
-def test_short_keys_are_removed_without_garbling(
-    text: str, key: str, shown: str
-) -> None:
+def test_keys_are_removed_regardless_of_length(text: str, key: str, shown: str) -> None:
     from gptme.llm.credential_errors import redact_keys
 
     assert redact_keys(text, [key]) == shown

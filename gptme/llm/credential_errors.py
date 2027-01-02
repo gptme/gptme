@@ -237,7 +237,6 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
 # Too short to be a secret: a made-up key for a local server, such as "x".
-_MADE_UP_KEY = 3
 
 
 def _spellings(key: str) -> set[str]:
@@ -269,11 +268,6 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
-        if len(key) <= _MADE_UP_KEY:
-            # Ordinary words contain it, so only where it stands alone.
-            alone = rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])"
-            text = re.sub(alone, "[REDACTED]", text)
-            continue
         text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
