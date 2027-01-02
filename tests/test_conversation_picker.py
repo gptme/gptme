@@ -149,6 +149,23 @@ def test_typing_into_the_menu(keys, index, text, monkeypatch):
     assert run_menu(keys) == (index, text)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
+@pytest.mark.parametrize("question", [b"Okay", b"[draft] mail"])
+def test_esc_and_then_a_question(question, monkeypatch):
+    """After Esc, the first two letters of "Okay" were taken for a key like F1."""
+    import time
+
+    _, stdin = os.openpty()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
+
+    def keys():
+        yield ESC
+        time.sleep(0.05)
+        yield from question
+
+    assert run_menu(keys()) == (-1, chr(question[0]))
+
+
 PASTE = [ESC, *b"[200~"]
 
 
@@ -241,7 +258,7 @@ def run_menu(keys) -> tuple[object, str]:
     picker = pick.Picker(["new", "old 1", "old 2"], quit_keys=typed)
     screen = Mock()
     screen.getmaxyx.return_value = (24, 80)
-    screen.getch.side_effect = list(keys)
+    screen.getch.side_effect = iter(keys)
 
     index = picker.run_loop(screen, pick.Position(0, 0))[1]
     return index, typed.text

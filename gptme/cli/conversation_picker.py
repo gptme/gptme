@@ -7,6 +7,7 @@ import importlib
 import os
 import re
 import sys
+import time
 from collections.abc import Container
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -67,15 +68,20 @@ class _TypedQuestion(Container[int]):
         self._decoder = codecs.getincrementaldecoder("utf-8")("ignore")
         self._escape = ""  # a key the menu doesn't know, such as ESC [ 1 ; 5 A,
         # as far as it has arrived
+        self._escape_at = 0.0
 
     def __contains__(self, key: object) -> bool:
         if not isinstance(key, int):
             return False
         if not 32 <= key < 256 or key == 127:  # arrows, Enter, Backspace
             self._escape = "\x1b" if key == 27 else ""
+            self._escape_at = time.monotonic()
             self.text = ""
             return False
-        if self._escape == "\x1b" and chr(key) in "[O":
+        # The rest of such a key comes at once. After a pause it is the Esc key,
+        # and then text: "Okay, ..."
+        at_once = time.monotonic() - self._escape_at < 0.03
+        if self._escape == "\x1b" and chr(key) in "[O" and at_once:
             self._escape += chr(key)
             return False
         if len(self._escape) > 1:
@@ -160,6 +166,19 @@ def _new_logdir() -> Path:
     return get_logdir("random")
 
 
+def _shorten_esc_delay() -> None:
+    """Let the menu see the Esc key after 0.1 seconds.
+
+    By default it waits a second for the rest of a longer key, and then hands
+    over Esc and what was typed since in one go, as if they belonged together.
+    """
+    import curses
+
+    # not every build of Python has it
+    if set_escdelay := getattr(curses, "set_escdelay", None):
+        set_escdelay(100)
+
+
 def _pick(limit: int, typed: _TypedQuestion | None) -> Path | None:
     """Show the menu. None means a new conversation."""
     from ..logmanager import get_user_conversations
@@ -211,6 +230,7 @@ def _pick(limit: int, typed: _TypedQuestion | None) -> Path | None:
     else:
         if typed is not None:
             print(PASTE_ON, end="", flush=True)
+            _shorten_esc_delay()
         try:
             _, index = pick(options, title, quit_keys=typed)
         finally:
