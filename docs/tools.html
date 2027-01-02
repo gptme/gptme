@@ -803,13 +803,27 @@ gptme<span class="w"> </span>--tools<span class="w"> </span>none<span class="w">
 gptme<span class="w"> </span>--tools<span class="w"> </span>read-only<span class="w"> </span><span class="s2">"summarise this repo"</span>
 </pre></div>
 </div>
-<p>Relative selections (<code class="docutils literal notranslate"><span class="pre">+tool</span></code> / <code class="docutils literal notranslate"><span class="pre">-tool</span></code>) are stored as that expression and
-re-resolved against the current default toolset when the conversation is
-resumed — so a tool that later becomes a default is included, and <code class="docutils literal notranslate"><span class="pre">-watch</span></code>
-keeps excluding watch. Custom tool-file paths in a relative selector are stored
-absolute so resume does not depend on the later cwd. An exact list, <code class="docutils literal notranslate"><span class="pre">none</span></code>,
-or a named preset is a frozen boundary. <code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span></code> replaces a stored
-selector with the resolved names.</p>
+<p>If <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> is set, <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+tool</span></code> and <code class="docutils literal notranslate"><span class="pre">--tools=-tool</span></code> start from
+that list, not from the defaults. With <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span> <span class="pre">=</span> <span class="pre">&quot;read,save&quot;</span></code>,
+<code class="docutils literal notranslate"><span class="pre">--tools=-save</span></code> leaves only <code class="docutils literal notranslate"><span class="pre">read</span></code>. An exact list such as <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">shell</span></code>
+replaces the setting. The resulting list is stored as an exact list, unless
+<code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> is relative itself. In that case the two selections are
+composed and stored as one relative expression: <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST=-shell</span></code> with
+<code class="docutils literal notranslate"><span class="pre">--tools=+save</span></code> saves <code class="docutils literal notranslate"><span class="pre">-shell,+save</span></code>. On resume this excludes <code class="docutils literal notranslate"><span class="pre">shell</span></code> from
+the current defaults and adds <code class="docutils literal notranslate"><span class="pre">save</span></code>, even without the setting or flag.
+<code class="docutils literal notranslate"><span class="pre">--tools=-complete</span></code> on an exact list keeps <code class="docutils literal notranslate"><span class="pre">complete</span></code> out of that run only;
+a later non-interactive resume adds it back. Agent
+profiles supply their own starting list; their relative selectors, and relative
+<code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_ALLOWLIST</span></code> values, do not compose with <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code>.
+Exclusions that cannot be established without loading a configured
+pattern, hint, or custom tool file are refused: use exact tool names instead.</p>
+<p>Otherwise, relative selections (<code class="docutils literal notranslate"><span class="pre">+tool</span></code> / <code class="docutils literal notranslate"><span class="pre">-tool</span></code>) are stored as that
+expression and re-resolved against the current default toolset when the
+conversation is resumed — so a tool that later becomes a default is included,
+and <code class="docutils literal notranslate"><span class="pre">-watch</span></code> keeps excluding watch. Custom tool-file paths in a relative
+selector are stored absolute so resume does not depend on the later cwd. An
+exact list, <code class="docutils literal notranslate"><span class="pre">none</span></code>, or a named preset is a frozen boundary. <code class="docutils literal notranslate"><span class="pre">/tools</span> <span class="pre">load</span></code>
+replaces a stored selector with the resolved names.</p>
 <p><code class="docutils literal notranslate"><span class="pre">gptme-server</span> <span class="pre">serve</span> <span class="pre">--tools</span></code> takes the same syntax. There the result is also the
 limit for every conversation: a client can pick from these tools, but not add
 others. MCP tools are not among the defaults that <code class="docutils literal notranslate"><span class="pre">+name</span></code> and <code class="docutils literal notranslate"><span class="pre">-name</span></code> start
