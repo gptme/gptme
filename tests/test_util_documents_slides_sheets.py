@@ -284,6 +284,48 @@ def test_damaged_comments_do_not_lose_the_file(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("damaged", "kept"),
+    [
+        ("comments1", "B2 (7): Bo: Newer"),
+        ("threadedComments/t1", "A1: Ann: Older"),
+    ],
+)
+def test_one_damaged_comment_format_leaves_the_other(
+    tmp_path: Path, damaged: str, kept: str
+) -> None:
+    parts = {
+        "xl/workbook.xml": f'<workbook {_S} xmlns:r="{_OFFICE}"><sheets>'
+        '<sheet name="Budget" r:id="r1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": _rels(("x/worksheet", "worksheets/s.xml")),
+        "xl/worksheets/s.xml": f"<worksheet {_S}><sheetData><row>"
+        '<c r="B2"><v>7</v></c></row></sheetData></worksheet>',
+        "xl/worksheets/_rels/s.xml.rels": _rels(
+            (f"{_OFFICE}/comments", "../comments1.xml"),
+            (
+                f"{_MS}/2017/10/relationships/threadedComment",
+                "../threadedComments/t1.xml",
+            ),
+        ),
+        "xl/comments1.xml": f"<comments {_S}><authors><author>Ann</author></authors>"
+        '<commentList><comment ref="A1" authorId="0"><text><t>Older</t></text>'
+        "</comment></commentList></comments>",
+        "xl/threadedComments/t1.xml": "<ThreadedComments>"
+        '<threadedComment ref="B2" personId="{P}"><text>Newer</text></threadedComment>'
+        "</ThreadedComments>",
+        "xl/persons/person.xml": '<personList><person id="{P}" displayName="Bo"/>'
+        "</personList>",
+    }
+    path = _zip(tmp_path / "b.xlsx", {**parts, f"xl/{damaged}.xml": "<broken"})
+    assert [line for line in document_to_text(path).text.splitlines() if line] == [
+        "## Sheet 1 of 1: Budget",
+        "[Some comments of this sheet could not be read]",
+        "|  | 7 |",
+        "[Comments]",
+        kept,
+    ]
+
+
 def test_damaged_worksheet_relationships_do_not_lose_cells(tmp_path: Path) -> None:
     path = _zip(
         tmp_path / "b.xlsx",
@@ -316,6 +358,24 @@ def test_damaged_and_newer_charts_say_so(tmp_path):
         "[A chart could not be read]",
         "[A chart of a kind that cannot be read]",
     ]
+
+
+def test_chart_too_large_to_show_counts_as_truncated(tmp_path, monkeypatch):
+    monkeypatch.setattr("gptme.util.documents.MAX_CELLS", 2)
+    path = _deck(
+        tmp_path / "d.pptx",
+        '<c:chart r:id="r1"/><a:p><a:r><a:t>After</a:t></a:r></a:p>',
+        _rels((f"{_OFFICE}/chart", "../charts/chart1.xml")),
+        **{"charts/chart1": _chart(_points("val", "1", "2", "3", code="0"))},
+    )
+    doc = document_to_text(path)
+    assert doc.text.splitlines()[1:] == [
+        "Sales",
+        "[Chart]",
+        "[... the data of this chart is too large to show]",
+        "After",
+    ]
+    assert doc.truncated
 
 
 def test_hidden_slide_and_its_comments(tmp_path):

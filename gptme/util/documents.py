@@ -14,6 +14,7 @@ the model can repeat to the user.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import logging
 import posixpath
 import re
@@ -224,6 +225,7 @@ class _Out:
         self.parts: list[str] = []
         self.chars = 0
         self.truncated = False
+        self.omitted = False  # a part was too large to show, the rest goes on
         self.scale = scale  # 10 for a tenth of the size limit
 
     def add_row(self, cells: list[str]) -> bool:
@@ -1096,9 +1098,12 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                     people.update(_office_people(r, "xl/persons/", "displayName"))
                 except Exception:
                     out.add("[The comment authors could not be read]\n")
-            comments = _xlsx_comments(r, parts, people or {})
+            comments, damaged = _xlsx_comments(r, parts, people or {})
         except Exception:  # as for SmartArt: the cells are still worth reading
-            out.add("[The comments of this sheet could not be read]\n")
+            damaged = True
+        if damaged:
+            which = "Some" if comments else "The"
+            out.add(f"[{which} comments of this sheet could not be read]\n")
         commented: dict[str, str] = {}
         for row in r.xml(target).iter():
             if _local(row.tag) != "row":
@@ -1147,16 +1152,24 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
 
 def _xlsx_comments(
     r: _ZipReader, parts: dict[str, str], people: dict[str | None, str | None]
-) -> dict[str, list[str]]:
-    """Cell -> what people wrote about it, with who wrote it."""
+) -> tuple[dict[str, list[str]], bool]:
+    """Cell -> what people wrote about it, with who wrote it. And if any was lost.
+
+    Newer comments have a part of their own, so one damaged part leaves the other.
+    """
     comments: dict[str, list[str]] = {}
-    if "threadedComment" in parts:
-        for e in r.xml(parts["threadedComment"]):
+    roots: dict[str, ET.Element] = {}
+    kinds = [kind for kind in ("threadedComment", "comments") if kind in parts]
+    for kind in kinds:
+        with contextlib.suppress(Exception):
+            roots[kind] = r.xml(parts[kind])
+    if "threadedComment" in roots:
+        for e in roots["threadedComment"]:
             text = next((c.text or "" for c in e if _local(c.tag) == "text"), "")
             said = _said(people.get(e.get("personId")), text, e.get("done") == "1")
             comments.setdefault(e.get("ref", ""), []).append(said)
-    if "comments" in parts:
-        root = r.xml(parts["comments"])
+    if "comments" in roots:
+        root = roots["comments"]
         authors = [e.text for e in root.iter() if _local(e.tag) == "author"]
         threaded = set(comments)
         for e in root.iter():
@@ -1167,7 +1180,7 @@ def _xlsx_comments(
             known = i.isdecimal() and len(i) < 9 and int(i) < len(authors)
             said = _said(authors[int(i)] if known else None, _xlsx_text(_texts(e)))
             comments.setdefault(ref, []).append(said)
-    return comments
+    return comments, len(roots) < len(kinds)
 
 
 def _office_people(
@@ -1375,6 +1388,7 @@ def _add_chart(root: ET.Element, out: _Out) -> None:
         rows = sorted({*categories, *(i for _, values in series for i in values)})
         if len(rows) * len(series) > MAX_CELLS:
             out.add("[... the data of this chart is too large to show]")
+            out.omitted = True
             continue
         out.add_row(["", *(name for name, _ in series)])
         for i in rows:
@@ -1528,7 +1542,7 @@ def _pptx(r: _ZipReader) -> DocumentText:
         if out.truncated:
             break
     summary = _n(len(slides), "slide")
-    return DocumentText(out.text(), summary, out.truncated)
+    return DocumentText(out.text(), summary, out.truncated or out.omitted)
 
 
 # --- OpenDocument ------------------------------------------------------------
