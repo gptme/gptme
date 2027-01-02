@@ -1049,6 +1049,48 @@ def _code_markup(code: str, label: str) -> str:
     return "".join(markup)
 
 
+def _split_fenced_code_blocks(
+    text: str,
+) -> list[tuple[bool, str | tuple[str, str, str, str, str, str]]]:
+    """Split text into literal prose segments and matched fenced code blocks."""
+    lines = text.splitlines(keepends=True)
+    segments: list[tuple[bool, str | tuple[str, str, str, str, str, str]]] = []
+    prose: list[str] = []
+    opener_re = re.compile(r"^([ \t]*)(`{3,})([^`\r\n]*)(\r?\n)$")
+    idx = 0
+    while idx < len(lines):
+        opener = opener_re.match(lines[idx])
+        if opener is None:
+            prose.append(lines[idx])
+            idx += 1
+            continue
+        open_ws, fence, lang, _ = opener.groups()
+        closer_re = re.compile(rf"^([ \t]*)(`{{{len(fence)},}})[ \t]*(\r?\n|$)")
+        closer_idx = None
+        closer_match = None
+        for j in range(idx + 1, len(lines)):
+            closer_match = closer_re.match(lines[j])
+            if closer_match is not None:
+                closer_idx = j
+                break
+        if closer_idx is None or closer_match is None:
+            prose.append(lines[idx])
+            idx += 1
+            continue
+        if prose:
+            segments.append((False, "".join(prose)))
+            prose.clear()
+        close_ws, close_fence, trailing_nl = closer_match.groups()
+        body = "".join(lines[idx + 1 : closer_idx])
+        segments.append((True, (open_ws, fence, lang, body, close_ws, close_fence)))
+        if trailing_nl:
+            prose.append(trailing_nl)
+        idx = closer_idx + 1
+    if prose:
+        segments.append((False, "".join(prose)))
+    return segments
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -1188,24 +1230,35 @@ def format_msgs(
                         prefix=indent * " ",
                     )
                     continue
-                for i, block in enumerate(part.split("```")):
-                    if i % 2 == 0:
+                for is_fence, chunk in _split_fenced_code_blocks(part):
+                    if not is_fence:
+                        assert isinstance(chunk, str)
                         # Escape Rich markup in non-code-block content
-                        if highlight:
-                            block = _escape_markup_exact(block)
+                        block = _escape_markup_exact(chunk) if highlight else chunk
                         output += textwrap.indent(block, prefix=indent * " ")
                         continue
+                    assert not isinstance(chunk, str)
+                    open_ws, fence, lang, body, close_ws, close_fence = chunk
                     if highlight:
-                        lang = block.split("\n", 1)[0]
-                        content = block.split("\n", 1)[-1]
                         fmt = "underline blue"
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = _escape_markup_exact(lang + "\n")
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _code_markup(
-                            content.rstrip(), lang
+                        highlighted = _code_markup(body.rstrip(), lang)
+                        if highlighted:
+                            output += (
+                                f"{open_ws}{fence}[{fmt}]{lang_line}[/{fmt}]"
+                                f"{highlighted.rstrip()}\n{close_ws}{close_fence}"
+                            )
+                        else:
+                            output += (
+                                f"{open_ws}{fence}[{fmt}]{lang_line}[/{fmt}]"
+                                f"{close_ws}{close_fence}"
+                            )
+                    else:
+                        output += (
+                            f"{open_ws}{fence}{lang}\n{body}{close_ws}{close_fence}"
                         )
-                    output += f"```{block.rstrip()}\n```"
 
         status_emoji = ""
         if msg.role == "system":
