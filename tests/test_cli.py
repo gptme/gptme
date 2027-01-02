@@ -594,6 +594,52 @@ def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
             os.close(fd)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize(
+    ("stdin", "stdout", "options", "told"),
+    [
+        ("terminal", "file", [], True),
+        ("terminal", "file", ["-n"], False),
+        ("terminal", "terminal", [], False),
+        ("terminal", "pipe", [], False),  # `| tee out.txt` shows the questions
+        ("null", "file", [], False),  # runs without asking
+    ],
+)
+def test_says_when_questions_go_into_a_file(tmp_path, stdin, stdout, options, told):
+    """`gptme '...' > out.txt` used to wait for an answer without a word."""
+    controller, terminal = os.openpty()
+    read_fd, write_fd = os.pipe()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "PYTEST_CURRENT_TEST" and not k.startswith("GPTME_")
+    }
+    # Ends right after the notice, before gptme needs a provider.
+    args = [*options, "--new", "--resume", "hello"]
+    try:
+        with (
+            open(os.devnull, "rb") as null,
+            open(tmp_path / "out.txt", "wb") as out_file,
+        ):
+            fds = {"terminal": terminal, "null": null.fileno()}
+            outs = {"terminal": terminal, "pipe": write_fd, "file": out_file.fileno()}
+            result = subprocess.run(
+                [sys.executable, "-m", "gptme", *args],
+                stdin=fds[stdin],
+                stdout=outs[stdout],
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                timeout=60,
+                check=False,
+            )
+    finally:
+        for fd in (controller, terminal, read_fd, write_fd):
+            os.close(fd)
+    assert "cannot be combined" in result.stderr
+    assert ("so do its questions" in result.stderr) is told
+
+
 @pytest.mark.parametrize(
     ("at_a_terminal", "options", "typed"),
     [
