@@ -181,6 +181,28 @@ async def test_editing_pasted_newline_uses_its_visible_cell(tmp_path):
     assert [response.value for response in answers] == ["abcd"]
 
 
+@pytest.mark.asyncio
+async def test_editing_after_an_invisible_control_character(tmp_path):
+    # Rich drops \x0c from the drawn text, so its index is not a cell index.
+    app = _app(tmp_path)
+    async with app.run_test() as pilot:
+        answers: list = []
+        screen = ElicitScreen(ElicitationRequest(type="text", prompt="Value?"))
+        app.push_screen(screen, answers.append)
+        await pilot.pause()
+        field = screen.query_one("#elicit-input", Input)
+        field.post_message(events.Paste("a\x0cbc"))
+        await pilot.pause()
+        assert field._value.plain == "abc"
+        assert field._position_to_cell(3) == 2
+        assert field._cell_offset_to_index(2) == 3
+        assert field._cell_offset_to_index(1) == 2
+        field.cursor_position = field._cell_offset_to_index(2)
+        await pilot.press("X", "enter")
+        await pilot.pause()
+    assert [response.value for response in answers] == ["a\x0cbXc"]
+
+
 def _with_piped_stdin(code: str, piped: str) -> str:
     import fcntl
     import pty

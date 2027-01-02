@@ -36,7 +36,7 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from rich.cells import get_character_cell_size
 from rich.console import Console as RichConsole
-from rich.control import Control
+from rich.control import STRIP_CONTROL_CODES, Control
 from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
@@ -3142,17 +3142,37 @@ class AnswerInput(Input):
             text.plain = text.plain.replace("\n", "\N{SYMBOL FOR NEWLINE}")
         return text
 
+    def _cell_widths(self) -> list[int]:
+        """Displayed width of each character of the value, by value index.
+
+        Rich drops some control characters from the drawn text, so indexes into
+        `_value.plain` are not indexes into `value`: count from the value.
+        """
+        widths: list[int] = []
+        cell = 0
+        for char in self.value:
+            if self.password:
+                width = 1
+            elif char == "\t":
+                width = 4 - cell % 4
+            elif char == "\n":
+                width = get_character_cell_size("\N{SYMBOL FOR NEWLINE}")
+            elif ord(char) in STRIP_CONTROL_CODES:
+                width = 0
+            else:
+                width = get_character_cell_size(char)
+            widths.append(width)
+            cell += width
+        return widths
+
     def _position_to_cell(self, position: int) -> int:
-        text = self._value[:position]
-        text.expand_tabs(4)
-        return text.cell_len
+        return sum(self._cell_widths()[:position])
 
     def _cell_offset_to_index(self, offset: int) -> int:
         # Mouse selection must count the displayed newline sign, too.
         offset += self.scroll_offset.x
         cell = 0
-        for index, char in enumerate(self._value.plain):
-            width = 4 - cell % 4 if char == "\t" else get_character_cell_size(char)
+        for index, width in enumerate(self._cell_widths()):
             if cell <= offset < cell + width:
                 return index
             cell += width
