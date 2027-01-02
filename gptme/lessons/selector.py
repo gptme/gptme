@@ -112,53 +112,8 @@ def is_protected_lesson(
     return (
         is_guard(lesson, configured_guards())
         or lesson.metadata.always_apply
-        or str(lesson.metadata.priority or "").lower() == "critical"
+        or (lesson.metadata.priority or "").lower() == "critical"
     )
-
-
-def budget_order(
-    matches: list[MatchResult], is_guard: Callable[[Lesson, set[str]], bool]
-) -> list[MatchResult]:
-    """Order matches by what a lesson budget must cut last.
-
-    The user's guards first, then critical lessons, then always-apply rules, then
-    the rest by score. A cloned repository can hold any number of always-apply or
-    critical rules, so those never go before the user's own guards.
-    """
-    guards = configured_guards()
-
-    def rank(lesson: Lesson) -> int:
-        if is_guard(lesson, guards):
-            return 0
-        if lesson.metadata.always_apply:
-            return 2
-        return 1 if str(lesson.metadata.priority or "").lower() == "critical" else 3
-
-    return sorted(matches, key=lambda match: rank(match.lesson))
-
-
-def cap_always_apply(
-    matches: list[MatchResult],
-    included: int,
-    max_lessons: int,
-    is_guard: Callable[[Lesson, set[str]], bool],
-) -> list[MatchResult]:
-    """Keep a quarter of the session budget free of always-apply rules.
-
-    They match every message, so a repository with enough of them would spend the
-    whole budget at once and no lesson of the user's could load afterwards.
-    ``included`` is how many of them the session already has.
-    """
-    guards = configured_guards()
-    left = max_lessons - max_lessons // 4 - included
-    kept = []
-    for match in matches:
-        if match.lesson.metadata.always_apply and not is_guard(match.lesson, guards):
-            if left <= 0:
-                continue
-            left -= 1
-        kept.append(match)
-    return kept
 
 
 def refine_matches(

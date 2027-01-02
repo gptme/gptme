@@ -28,16 +28,12 @@ Files in your project
    * - ``@file`` imports inside ``CLAUDE.md`` (such as ``@AGENTS.md``)
      - Kept as written, not resolved. ``AGENTS.md`` itself is read anyway.
      - Nothing to do for ``AGENTS.md``; for other files, copy the text in.
-   * - ``.cursor/rules/*.mdc`` with ``alwaysApply: true``
-     - In context before the first reply, in every conversation.
-     - Nothing to do.
-   * - ``.cursor/rules/*.mdc`` with ``globs``
-     - Added when the conversation mentions what the globs cover (``*.ts``
-       matches "typescript").
-     - Nothing to do.
-   * - ``.cursor/rules/*.mdc`` with neither (manual rules)
-     - Listed by path, not loaded. The assistant can read one when asked.
-     - Mention it, or set ``alwaysApply: true``.
+   * - ``.cursor/rules/*.mdc``
+     - In the prompt from the start, also rules that Cursor applies only to some
+       files. If ``gptme.toml`` lists ``files`` under ``[prompt]``, or a rule is
+       in a subfolder, it is added only when the conversation mentions what it
+       covers.
+     - Nothing to do, or add ``".cursor/rules/*.mdc"`` to your ``files`` list.
    * - ``~/.claude/skills``, ``~/.agents/skills``
      - Used as skills. See :doc:`skills`.
      - Nothing to do.
@@ -58,8 +54,7 @@ Files in your project
      - ``/mcp list``, then ``/mcp load NAME``.
    * - Project ``.mcp.json``
      - Offered only if you enabled its servers in your own Claude Code settings.
-       The start line says "not loaded" either way, because a server starts only
-       after ``/mcp load``.
+       A server starts only after ``/mcp load``.
      - Enable them there, or use ``[mcp]`` in ``gptme.toml``.
    * - Project ``.cursor/mcp.json``
      - Not used.

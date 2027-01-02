@@ -117,7 +117,7 @@ def test_disabled_hook_is_exact_deterministic_baseline(
     hook_env: dict[str, Any],
 ) -> None:
     baseline = run_hook(hook_env)
-    assert emitted_names(baseline) == ["guard", "critical", "always", "first", "second"]
+    assert emitted_names(baseline) == ["guard", "always", "critical", "first", "second"]
     assert not (hook_env["tmp"] / "requests.jsonl").exists()
     tool._session_stats_var.set(None)
     fake_cli(hook_env, "print('malformed output')")
@@ -148,7 +148,7 @@ def test_empty_advisory_selection_preserves_all_guard_kinds(
     hook_env: dict[str, Any],
 ) -> None:
     fake_cli(hook_env, "print(json.dumps({'version':1, 'status':'empty', 'ids':[]}))")
-    assert emitted_names(run_hook(hook_env)) == ["guard", "critical", "always"]
+    assert emitted_names(run_hook(hook_env)) == ["guard", "always", "critical"]
     received = recorded_requests(hook_env)[0]
     assert [Path(candidate["id"]).stem for candidate in received["candidates"]] == [
         "first",
@@ -204,8 +204,8 @@ def test_invalid_or_fallback_response_preserves_full_baseline(
     fake_cli(hook_env, f"print({response!r})")
     assert emitted_names(run_hook(hook_env)) == [
         "guard",
-        "critical",
         "always",
+        "critical",
         "first",
         "second",
     ]
@@ -227,7 +227,7 @@ def test_tool_turn_keeps_query_and_catalog_stable_after_emission(
         "print(json.dumps({'version':1, 'status':'selected', 'ids':[request['candidates'][0]['id']]}))",
     )
     first = run_hook(hook_env)
-    assert emitted_names(first) == ["guard", "critical", "always", "first"]
+    assert emitted_names(first) == ["guard", "always", "critical", "first"]
     hook_env["manager"].log.messages.extend(first)
     hook_env["manager"].log.messages.extend(
         [
@@ -355,7 +355,7 @@ def test_response_read_is_bounded(hook_env: dict[str, Any]) -> None:
 def test_selector_cannot_materialize_a_rejected_stub(hook_env: dict[str, Any]) -> None:
     hook_env["catalog"][-1].is_stub = True
     fake_cli(hook_env, "print(json.dumps({'version':1, 'status':'empty', 'ids':[]}))")
-    assert emitted_names(run_hook(hook_env)) == ["guard", "critical", "always"]
+    assert emitted_names(run_hook(hook_env)) == ["guard", "always", "critical"]
 
 
 def test_repository_env_cannot_enable_execution_or_spending(
@@ -492,56 +492,3 @@ assert not (workspace / 'private-items').exists()
         timeout=15,
         check=True,
     )
-
-
-def test_repository_rules_do_not_push_out_the_users_guards(
-    hook_env: dict[str, Any],
-) -> None:
-    """Under a budget, a cloned repository's always-apply rules go after the
-    user's guard and critical lessons, and before ordinary matches."""
-    rules = [
-        Lesson(
-            path=hook_env["tmp"] / f"rule{i}.mdc",
-            metadata=LessonMetadata(
-                keywords=["commit", "changes", "safely"],
-                always_apply=True,
-                priority="critical",
-            ),
-            title=f"rule{i}",
-            description="",
-            category="rules",
-            body="rule",
-        )
-        for i in range(3)
-    ]
-    hook_env["catalog"][:0] = rules
-    hook_env["settings"]["GPTME_LESSONS_MAX_SESSION"] = "4"
-    assert emitted_names(run_hook(hook_env)) == ["guard", "critical", "rule0", "rule1"]
-
-
-def test_repository_rules_leave_room_for_the_users_other_lessons(
-    hook_env: dict[str, Any],
-) -> None:
-    """Always-apply rules match every message, so without a cap a repository with
-    enough of them spends the session budget before the user's lessons load."""
-    hook_env["catalog"][:0] = [
-        Lesson(
-            path=hook_env["tmp"] / f"rule{i}.mdc",
-            metadata=LessonMetadata(always_apply=True),
-            title=f"rule{i}",
-            description="",
-            category="rules",
-            body="rule",
-        )
-        for i in range(30)
-    ]
-    hook_env["settings"]["GPTME_LESSONS_MAX_SESSION"] = "20"
-    messages = run_hook(hook_env)
-    names = emitted_names(messages)
-    always = [n for n in names if n == "always" or n.startswith("rule")]
-    assert len(always) == 15
-    assert names[-2:] == ["first", "second"]
-    assert "*Matched by: always applies*" in messages[0].content
-    # The rules left out do not take the free places on the next step.
-    hook_env["manager"].log.messages.extend(messages)
-    assert run_hook(hook_env) == []

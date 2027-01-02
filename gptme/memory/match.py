@@ -116,7 +116,11 @@ def lesson_candidates(
 def _lesson_search_dirs(
     lesson_dirs: Iterable[Path], include_default: bool
 ) -> list[Path]:
-    """Existing lesson dirs, resolved so differently spelled aliases collapse."""
+    """Existing lesson dirs, where differently spelled aliases collapse.
+
+    Default directories keep their spelling: the index confines a project's own
+    directories to the workspace by path, and a resolved link would escape that.
+    """
     from ..config import get_config, get_project_config
     from ..lessons.index import LessonIndex
     from ..util.workspace import current_workspace
@@ -135,8 +139,13 @@ def _lesson_search_dirs(
         finally:
             if loaded_here:
                 config.project = None
-    dirs.extend(Path(d).expanduser() for d in lesson_dirs)
-    return [d for d in dict.fromkeys(d.resolve() for d in dirs) if d.is_dir()]
+    by_target: dict[Path, Path] = {}
+    for d in dirs:
+        by_target.setdefault(d.resolve(), d)
+    for given in lesson_dirs:
+        target = Path(given).expanduser().resolve()
+        by_target[target] = target
+    return [d for d in by_target.values() if d.is_dir()]
 
 
 def _reduce_to_triggers(dirs: list[Path]) -> list[Lesson]:

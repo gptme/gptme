@@ -542,7 +542,9 @@ class LessonIndex:
             workspace / ".claude" / "skills",
             workspace / ".agents" / "skills",
         ):
-            if project_skills_dir.exists() and project_skills_dir not in dirs:
+            # os.path: an unreadable .claude must not raise and cost the user
+            # every other lesson.
+            if os.path.isdir(project_skills_dir) and project_skills_dir not in dirs:
                 dirs.append(project_skills_dir)
 
         # Cursor rules directory (.cursor/)

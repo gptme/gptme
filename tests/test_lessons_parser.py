@@ -715,6 +715,12 @@ class TestTranslateCursorMetadata:
         # Should add high-frequency keywords
         assert "code" in metadata.keywords or "development" in metadata.keywords
 
+    def test_cursor_metadata_with_quoted_false_always_apply(self):
+        """Quoted in YAML, "false" is a string and must not count as true."""
+        metadata = _translate_cursor_metadata({"alwaysApply": "false"})
+        assert metadata.always_apply is False
+        assert metadata.keywords == []
+
     def test_cursor_metadata_with_triggers(self):
         """Test translating Cursor metadata with triggers."""
         frontmatter = {
