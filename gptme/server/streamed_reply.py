@@ -25,9 +25,18 @@ class StreamedReply:
     model: str
     tool_format: ToolFormat
     chunks: list[str] = field(default_factory=list)
+    # The attempt that sent ``chunks`` broke off. They stay until the next one has
+    # text, so that a stop during the wait can still save them.
+    superseded: bool = False
     # The worker's context: request threads do not have its tools loaded, and
     # without them a cut-off tool call looks like plain text.
     context: Context = field(default_factory=copy_context, repr=False)
+
+    def add(self, text: str) -> None:
+        if self.superseded:
+            self.chunks.clear()
+            self.superseded = False
+        self.chunks.append(text)
 
 
 def interrupted_event(conversation_id: str) -> InterruptedEvent:

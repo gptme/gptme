@@ -2660,7 +2660,7 @@ def step(
                 with session.step_lock:
                     if not retry_allowed():
                         return
-                    streamed.chunks.append(text)
+                    streamed.add(text)
                     SessionManager.add_event(
                         conversation_id, {"type": "generation_progress", "token": text}
                     )
@@ -2803,6 +2803,10 @@ def step(
                         )
 
                 except Exception as error:
+                    # The end that no client got yet: a stop before the retry saves it.
+                    if sse_token_batch:
+                        with session.step_lock:
+                            streamed.add("".join(sse_token_batch))
                     mark_llm_reply_origin(error, output_emitted=bool(output))
                     tag_provider(error, model_meta.full)
                     raise
@@ -2857,9 +2861,9 @@ def step(
             with session.step_lock:
                 if not retry_allowed():
                     return
-                # Clients drop the half reply now, so a stop must not save it.
+                # Clients blank the half reply now. A stop sends them its saved copy.
                 if session.streamed_reply is not None:
-                    session.streamed_reply.chunks.clear()
+                    session.streamed_reply.superseded = True
                 SessionManager.add_event(
                     conversation_id,
                     {

@@ -123,6 +123,76 @@ def test_stop_keeps_shown_text(
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("attempts", "stop_in", "saved"),
+    [
+        # The end of the text is shorter than a batch, so no client had it.
+        ([STORY + "It sank"], "wait", STORY + "It sank"),
+        ([STORY, "", ""], "wait", STORY.strip()),
+        ([""], "wait", None),
+        ([STORY, ""], "next attempt", STORY.strip()),
+        ([STORY, "A new story.\n"], "next attempt", "A new story."),
+    ],
+)
+def test_stop_around_a_retry_keeps_the_latest_text(
+    setup_conversation, auth_headers, monkeypatch, attempts, stop_in, saved
+):
+    """Each attempt breaks off. The user stops in the wait after the last one, or
+    while the last one is still open."""
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    ready, release = threading.Event(), threading.Event()
+    left = list(attempts)
+
+    def stream(messages, model, *args, **kwargs):
+        text = left.pop(0)
+
+        def gen():
+            if text:
+                yield text
+            if stop_in == "next attempt" and not left:
+                ready.set()
+                release.wait(30)
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def post(path: str, **body) -> None:
+        requests.post(
+            url + path, json=body, headers=auth_headers, timeout=10
+        ).raise_for_status()
+
+    def wait(*args) -> bool:
+        if not left:
+            ready.set()
+            release.wait(30)
+        return False
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "5")
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", wait)
+    monkeypatch.setattr("gptme.server.session_step._stream", stream)
+    post("", role="user", content="a story")
+    post("/step", session_id=session_id, model="openai/gpt-4o-mini")
+    assert ready.wait(20)
+    try:
+        post("/interrupt", session_id=session_id)
+    finally:
+        release.set()
+
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    events = [cast("dict", e) for e in session.events]
+    assert any(e["type"] == "generation_retry" for e in events)
+    message = next(e for e in events if e["type"] == "interrupted").get("message")
+    expected = saved and saved + INTERRUPTED_SUFFIX
+    assert (message["content"] if message else None) == expected
+    log = requests.get(url, headers=auth_headers, timeout=10).json()["log"]
+    asked = next(i for i, m in enumerate(log) if m["content"] == "a story")
+    replies = [m["content"] for m in log[asked:] if m["role"] == "assistant"]
+    assert replies == ([expected] if expected else [])
+
+
+@pytest.mark.timeout(60)
 def test_nothing_is_sent_after_a_stop(setup_conversation, auth_headers, monkeypatch):
     """The provider has sent its last text but has not closed the stream yet."""
     port, conversation_id, session_id = setup_conversation
