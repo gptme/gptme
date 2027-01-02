@@ -38,10 +38,26 @@ _TRAILING_THINK_CLOSE_RE = re.compile(
     r"(?:</think(?:ing)?(?:\s+redacted)?>\s*)*", re.IGNORECASE
 )
 _THINK_OPEN_RE = re.compile(r"<think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(r"</think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
 
 
 def _has_think_block(content: str) -> bool:
     return bool(_THINK_OPEN_RE.search(content))
+
+
+def _execution_allowed(content: str, pos: int) -> bool:
+    last_open = max(
+        (m.end() for m in _THINK_OPEN_RE.finditer(content) if m.end() <= pos),
+        default=-1,
+    )
+    last_close = max(
+        (m.end() for m in _THINK_CLOSE_RE.finditer(content) if m.end() <= pos),
+        default=-1,
+    )
+    if last_open > last_close:
+        return True  # inside the reasoning block
+    # After reasoning: only a pure tool-call turn, no visible prose before it.
+    return last_close != -1 and content[last_close:pos].strip() == ""
 
 
 def _parse_invokes(text: str) -> list[tuple[str, dict[str, Any]]]:
@@ -143,10 +159,14 @@ def normalize_dsml_tool_calls(
     if not existing:
         tail = content[entries[-1][0][1] :]
         last_span = entries[-1][0]
-        # Require a reasoning block: DeepSeek emits DSML either at the end of
-        # reasoning or in the content section that follows it, and a reply with
-        # no reasoning at all is more likely to be quoting the format.
-        if has_think and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
+        # Require a reasoning block and either trailing reasoning or a pure
+        # content-section call (no visible prose before it). A reply with no
+        # reasoning at all is more likely to be quoting the format.
+        if (
+            has_think
+            and _execution_allowed(content, last_span[0])
+            and _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip())
+        ):
             trailing.append(entries[-1])
             prev_start = last_span[0]
             for entry in reversed(entries[:-1]):

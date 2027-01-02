@@ -285,3 +285,11 @@ def test_normalize_dsml_preserves_blank_lines_elsewhere():
     block = _block("shell", _param("command", "echo hi", "true"))
     out = normalize_dsml_tool_calls(code + "\n" + block, "tool")
     assert "def a():\n    pass\n\n\ndef b():" in out
+
+
+def test_normalize_dsml_visible_example_after_reasoning_not_executed():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"<think>\nexplain the format\n</think>\n\nHere is the format:\n{block}\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out
