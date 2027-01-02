@@ -392,6 +392,9 @@ _STRUCK = (
     'style:text-line-through-style="solid"/></style:style>'
     '<style:style style:name="Older" style:family="paragraph" '
     'style:parent-style-name="Old"/>'
+    '<style:style style:name="NoLine" style:family="text"><style:text-properties '
+    'style:text-line-through-type="single" style:text-line-through-style="none"/>'
+    "</style:style>"
 )
 
 
