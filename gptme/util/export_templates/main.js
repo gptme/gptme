@@ -37,7 +37,7 @@ marked.use({
         // The first closing tag that isn't quoted in code ends it, or else the first.
         const tag = `</${open[1]}>`;
         const next = new RegExp(
-          `^ {0,3}(\`{3}|~{3})[^]*?^ {0,3}\\1|\`[^\`\\n]*\`|${tag}`,
+          `^ {0,3}(\`{3,}|~{3,})[^]*?^ {0,3}\\1|\`[^\`\\n]*\`|${tag}`,
           "gm"
         );
         next.lastIndex = open[0].length;
@@ -46,9 +46,10 @@ marked.use({
         const end = close ? close.index : src.indexOf(tag);
         if (end < 0) return undefined;
         const { state } = this.lexer;
+        const { inThinking } = state;
         state.inThinking = true;
         const tokens = this.lexer.blockTokens(src.slice(open[0].length, end).trim());
-        state.inThinking = false;
+        state.inThinking = inThinking;
         return { type: "thinking", raw: src.slice(0, end + tag.length), tokens };
       },
       renderer(token) {
@@ -59,12 +60,19 @@ marked.use({
   ],
   tokenizer: {
     html(src) {
+      const { state } = this.lexer;
       // A stray </details> in there would end the section early.
-      if (this.lexer.state.inThinking) return undefined;
+      if (state.inThinking) return undefined;
       const raw = /^ {0,3}(?:<details>\s*<summary>[^<]*<\/summary>|<\/details>)/i.exec(
         src
       )?.[0];
-      return raw && { type: "html", block: true, pre: false, raw, text: raw };
+      if (!raw) return undefined;
+      // Without a section that it closes, the browser would drop it.
+      const open = state.openDetails || 0;
+      if (/<summary>/i.test(raw)) state.openDetails = open + 1;
+      else if (open) state.openDetails = open - 1;
+      else return undefined;
+      return { type: "html", block: true, pre: false, raw, text: raw };
     },
     tag() {
       return undefined;

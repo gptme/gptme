@@ -120,6 +120,8 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "say <details> in a sentence, then the rest",
         "say <think>so</think> in a sentence",
         "I <think>so</think> too",
+        "Close it with\n</details>\nat the end",
+        "<details open>\n<summary>Log</summary>\n\nbody\n</details>",
     ]
     sections = [
         "<think>\nplan with <path>\n</think>\nthe answer",
@@ -128,6 +130,8 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "<think>\nplan with <path> in ``` fences\n</think>\nthe answer\n```py\nx\n```",
         "<think>\n```\nplan with <path>\n</think>\nthe answer\n```py\nx\n```",
         "<think>\n</details>\nplan with <path>\n</think>\nthe answer",
+        "<think>\n````md\n```\n</think>\n```\n````\nplan with <path>\n</think>\nthe answer",
+        "<thinking>\n<think>\nx\n</think>\n</details>\nplan with <path>\n</thinking>\nthe answer",
         "Sure.\n<thinking>plan with <path></thinking> the answer",
         "<details>\n<summary>Log</summary>\n\n**plan** with <path>\n\n</details>\n\nthe answer",
     ]
@@ -147,7 +151,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
     shown = [" ".join((m.text_content() or "").split()) for m in messages]
     for text, got in zip(plain, shown[: len(plain)], strict=True):
         assert " ".join(text.split()) in got
-    assert messages[len(plain) - 1].locator("p").count() == 1
+    assert messages[plain.index("I <think>so</think> too")].locator("p").count() == 1
     for i in range(len(plain), len(plain) + len(sections)):
         # A code block with a language is a section of its own.
         section = messages[i].locator("details").first
