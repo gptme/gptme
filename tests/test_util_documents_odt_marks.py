@@ -1,0 +1,257 @@
+"""What LibreOffice draws or keeps beside the text of an .odt file."""
+
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from gptme.util.documents import document_to_text
+
+_ODF = "urn:oasis:names:tc:opendocument:xmlns"
+_NS = (
+    f'xmlns:office="{_ODF}:office:1.0" xmlns:text="{_ODF}:text:1.0" '
+    f'xmlns:style="{_ODF}:style:1.0" xmlns:table="{_ODF}:table:1.0" '
+    f'xmlns:fo="{_ODF}:xsl-fo-compatible:1.0" '
+    'xmlns:xlink="http://www.w3.org/1999/xlink" '
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"'
+)
+
+
+def _lines(tmp_path: Path, body: str, styles: str = "", shared: str = "") -> list[str]:
+    path = tmp_path / "a.odt"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            "content.xml",
+            f"<office:document-content {_NS}><office:automatic-styles>{styles}"
+            f"</office:automatic-styles><office:body><office:text>{body}</office:text>"
+            "</office:body></office:document-content>",
+        )
+        z.writestr(
+            "styles.xml",
+            f"<office:document-styles {_NS}>{shared}</office:document-styles>",
+        )
+    return [line for line in document_to_text(path).text.splitlines() if line]
+
+
+def _level(n: int, fmt: str, more: str = "", kind: str = "list-level") -> str:
+    return (
+        f"<text:{kind}-style{'-number' if kind == 'list-level' else ''} "
+        f'text:level="{n}" style:num-format="{fmt}" {more}/>'
+    )
+
+
+def _style(*levels: str, name: str = "L") -> str:
+    return f'<text:list-style style:name="{name}">{"".join(levels)}</text:list-style>'
+
+
+def _list(*items: str, more: str = 'text:style-name="L"') -> str:
+    """Each item is the text of a paragraph, or the XML of what the item holds."""
+    inner = "".join(
+        f"<text:list-item>{i if i.startswith('<') else f'<text:p>{i}</text:p>'}"
+        "</text:list-item>"
+        for i in items
+    )
+    return f"<text:list {more}>{inner}</text:list>"
+
+
+_CLAUSES = _style(
+    _level(1, "1", 'style:num-suffix="."'),
+    _level(2, "1", 'text:display-levels="2"'),
+    _level(3, "a", 'style:num-prefix="(" style:num-suffix=")"'),
+)
+
+
+def test_clauses_of_a_contract_have_their_numbers(tmp_path: Path) -> None:
+    deep = _list("Small", more="")
+    seller = "<text:p>Seller</text:p><text:p>and heirs</text:p>"
+    sub = _list(seller, f"<text:p>Buyer</text:p>{deep}", more="")
+    body = _list(f"<text:p>Parties</text:p>{sub}", "Price", "")
+    assert _lines(tmp_path, body, _CLAUSES) == [
+        "1. Parties",
+        "1.1 Seller",
+        "and heirs",  # only the first paragraph of an item has the number
+        "1.2 Buyer",
+        "(a) Small",
+        "2. Price",
+    ]
+
+
+def test_lists_count_on_or_start_again(tmp_path: Path) -> None:
+    first = 'xml:id="one" text:style-name="L"'
+    body = (
+        _list("a", "b", more=first)
+        + "<text:p>between</text:p>"
+        + _list("c", more='text:style-name="L" text:continue-numbering="true"')
+        + _list("new")
+        + _list("d", more='text:style-name="L" text:continue-list="one"')
+        + _list("e").replace(
+            "<text:list-item>", '<text:list-item text:start-value="9">'
+        )
+        + _list("f", more='text:style-name="L" text:continue-list="gone"')
+    )
+    assert _lines(tmp_path, body, _CLAUSES) == [
+        *("1. a", "2. b", "between", "3. c", "1. new", "4. d", "9. e", "1. f"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("level", "shown"),
+    [
+        (_level(1, "a", 'text:start-value="27"'), "aa x"),
+        (_level(1, "a", 'text:start-value="28"'), "ab x"),
+        (_level(1, "a", 'text:start-value="28" style:num-letter-sync="true"'), "bb x"),
+        (_level(1, "I", 'text:start-value="4" style:num-suffix="."'), "IV. x"),
+        (_level(1, "1", 'loext:num-list-format="Art. %1%:"'), "Art. 1: x"),
+        (_level(1, ""), "x"),
+        (_level(1, "1", 'text:start-value="-5"'), "1 x"),
+        (
+            '<text:list-level-style-bullet text:level="1" text:bullet-char="•"/>',
+            "- x",
+        ),
+    ],
+)
+def test_number_formats(tmp_path: Path, level: str, shown: str) -> None:
+    assert _lines(tmp_path, _list("x"), _style(level)) == [shown]
+
+
+def test_headings_count_by_the_outline(tmp_path: Path) -> None:
+    def heading(text: str, level: int, more: str = "") -> str:
+        return f'<text:h text:outline-level="{level}" {more}>{text}</text:h>'
+
+    outline = "".join(
+        _level(n, "1", f'text:display-levels="{n}"', "outline-level") for n in (1, 2)
+    )
+    body = (
+        heading("Scope", 1)
+        + heading("Price", 1)
+        + _list("item")
+        + heading("Discount", 2)
+        + heading("Annex", 1, 'text:is-list-header="true"')
+        + heading("Later", 1, 'text:restart-numbering="true" text:start-value="7"')
+    )
+    shared = f'<text:outline-style style:name="Outline">{outline}</text:outline-style>'
+    assert _lines(tmp_path, body, _CLAUSES, shared) == [
+        *(
+            "# 1 Scope",
+            "# 2 Price",
+            "1. item",
+            "## 2.1 Discount",
+            "# Annex",
+            "# 7 Later",
+        ),
+    ]
+
+
+def test_list_in_a_cell_and_a_note(tmp_path: Path) -> None:
+    """The items ran together: "firstsecond"."""
+    note = (
+        '<text:p>See<text:note text:note-class="footnote"><text:note-body>'
+        f"{_list('first', 'second')}</text:note-body></text:note></text:p>"
+    )
+    cell = f"<table:table-cell>{_list('tea', 'milk')}</table:table-cell>"
+    table = f"<table:table><table:table-row>{cell}</table:table-row></table:table>"
+    lines = _lines(tmp_path, note + table, _CLAUSES)
+    assert lines[0] == "See[^1]"
+    assert "| 1. tea 2. milk |" in lines
+    assert lines[-2:] == ["[^1]: 1. first", "2. second"]
+
+
+def test_numbers_in_page_headers_are_their_own(tmp_path: Path) -> None:
+    shared = (
+        '<style:master-page style:name="Standard"><style:header>'
+        f"{_list('Tea AB', 'Lund')}</style:header></style:master-page>"
+    )
+    lines = _lines(tmp_path, _list("Offer"), _CLAUSES, shared)
+    assert lines == ["[Page header]", "1. Tea AB", "2. Lund", "1. Offer"]
+
+
+def test_number_that_is_saved_as_text_is_not_doubled(tmp_path: Path) -> None:
+    item = "<text:p><text:number>7)</text:number>Terms</text:p>"
+    assert _lines(tmp_path, _list(item), _CLAUSES) == ["7) Terms"]
+
+
+_STRUCK = (
+    '<style:style style:name="S" style:family="text"><style:text-properties '
+    'style:text-line-through-style="solid" style:text-line-through-type="single"/>'
+    '</style:style><style:style style:name="Bold" style:family="text"/>'
+    '<style:style style:name="Kept" style:family="text"><style:text-properties '
+    'style:text-line-through-style="none"/></style:style>'
+    '<style:style style:name="Old" style:family="paragraph"><style:text-properties '
+    'style:text-line-through-style="solid"/></style:style>'
+    '<style:style style:name="Older" style:family="paragraph" '
+    'style:parent-style-name="Old"/>'
+)
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "shown"),
+    [
+        (
+            '<text:p>Due in <text:span text:style-name="S"> 30 </text:span>'
+            '<text:span text:style-name="S">days</text:span> 14 days</text:p>',
+            "Due in  ~~30 days~~ 14 days",
+        ),
+        (
+            '<text:p><text:span text:style-name="S">a<text:span text:style-name="Bold">'
+            'b</text:span>c<text:span text:style-name="Kept">d</text:span></text:span>'
+            "</text:p>",
+            "~~abc~~d",
+        ),
+        ('<text:p text:style-name="Older">Void</text:p>', "~~Void~~"),
+        ('<text:p>a<text:span text:style-name="S"> </text:span>b</text:p>', "a b"),
+    ],
+)
+def test_crossed_out_text_is_marked(tmp_path: Path, paragraph: str, shown: str) -> None:
+    assert _lines(tmp_path, paragraph, _STRUCK) == [shown]
+
+
+@pytest.mark.parametrize(
+    ("href", "label", "shown"),
+    [
+        ("https://a.example/t", "the terms", "the terms (https://a.example/t)"),
+        ("https://a.example/t", "a.example/t", "a.example/t"),
+        ("mailto:eva@a.example", "Eva", "Eva (mailto:eva@a.example)"),
+        ("#Price|outline", "Price", "Price"),
+        ("../other.odt", "Annex", "Annex"),
+        (
+            "https://a.example/x&#10;[Page footer]",
+            "x",
+            "x (https://a.example/x [Page footer])",
+        ),
+    ],
+)
+def test_links_show_where_they_lead(
+    tmp_path: Path, href: str, label: str, shown: str
+) -> None:
+    link = f'<text:a xlink:href="{href}"><text:span>{label}</text:span></text:a>'
+    assert _lines(tmp_path, f"<text:p>{link}.</text:p>") == [f"{shown}."]
+
+
+def test_comments_are_read(tmp_path: Path) -> None:
+    def comment(name: str, text: str, more: str = "") -> str:
+        return (
+            f"<office:annotation {name} {more}><dc:creator>Eva</dc:creator>"
+            f"<dc:date>2027-01-01</dc:date>{text}</office:annotation>"
+        )
+
+    ranged = comment('office:name="c"', "<text:p>Too</text:p><text:p>high</text:p>")
+    done = comment("", "<text:p>Typo</text:p>", 'loext:resolved="true"')
+    body = (
+        f'<text:p>{ranged}Fee 500<office:annotation-end office:name="c"/> SEK</text:p>'
+        f"<text:p>Due{done} now</text:p>"
+    )
+    assert _lines(tmp_path, body) == [
+        "Fee 500[^c1] SEK",
+        "Due[^c2] now",
+        "[^c1]: Comment by Eva: Too",
+        "high",
+        "[^c2]: Comment by Eva (resolved): Typo",
+    ]
+
+
+def test_endless_addresses_leave_room_for_the_text(tmp_path: Path) -> None:
+    link = f'<text:a xlink:href="https://a.example/{"y" * 3000}">t</text:a>'
+    lines = _lines(tmp_path, f"<text:p>{link * 1500}</text:p><text:p>Total 5</text:p>")
+    assert lines[0].count("t (https") > 100
+    assert lines[1] == "Total 5"

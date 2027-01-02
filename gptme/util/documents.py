@@ -47,6 +47,12 @@ from .docx_numbers import (
     _one_line,
 )
 from .images import on_white
+from .odt_marks import (
+    odt_mark_links,
+    odt_mark_struck,
+    odt_numberer,
+    odt_take_comments,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -800,6 +806,15 @@ def _docx_shows_address(shown: str, target: str) -> bool:
     return _bare_address(target) in map(_bare_address, (shown, *words))
 
 
+def _address_behind(shown: str, target: str) -> str:
+    """What to write behind the text of a link, nothing if the text has the address."""
+    if _docx_shows_address(shown, target):
+        return ""
+    if len(target) > MAX_LINK_CHARS:
+        target = target[:MAX_LINK_CHARS] + "..."
+    return f" ({target})"
+
+
 def _docx_mark_links(elements: list[ET.Element], targets: dict[str, str]) -> None:
     """Write the address behind the text of each link that does not show it."""
     room = MAX_CHARS  # one long address can be used by any number of links
@@ -809,14 +824,13 @@ def _docx_mark_links(elements: list[ET.Element], targets: dict[str, str]) -> Non
         target = targets.get(_attr(link, "id") or "", "")
         texts = [e for e in _docx_live(link) if _local(e.tag) == "t" and e.text]
         shown = "".join(e.text or "" for e in texts).strip()
-        if not shown or not target or _docx_shows_address(shown, target):
+        if not shown or not target:
             continue
-        if len(target) > MAX_LINK_CHARS:
-            target = target[:MAX_LINK_CHARS] + "..."
-        room -= len(target)
+        address = _address_behind(shown, target)
+        room -= len(address)
         if room < 0:  # the addresses alone already fill the output
             return
-        texts[-1].text = f"{texts[-1].text} ({target})"
+        texts[-1].text = f"{texts[-1].text}{address}"
 
 
 # Marks between two runs that do not interrupt the text.
@@ -1736,8 +1750,9 @@ def _odf_text(el: ET.Element) -> str:
             parts.append(_odf_form_field(child))
         elif tag != "annotation":  # a comment is not part of the value
             text = _odf_text(child)
-            # Paragraphs of a cell stay apart.
-            parts.append("\n" + text if tag == "p" and any(parts) else text)
+            # Paragraphs of a cell stay apart, and so do the items of a list in it.
+            block = tag in ("p", "h", "list", "list-item", "list-header")
+            parts.append("\n" + text if block and any(parts) else text)
         parts.append(child.tail or "")
     return "".join(parts)
 
@@ -1820,12 +1835,9 @@ def _odf_first_style(root: ET.Element) -> tuple[str, str | None] | None:
 
 
 def _odf_headers_footers(
-    r: _ZipReader, root: ET.Element
+    shared: ET.Element, root: ET.Element, number: Callable[[ET.Element], None]
 ) -> tuple[list[ET.Element], list[ET.Element]]:
     """The page headers and footers of a text document, each text once."""
-    if not r.has("styles.xml"):
-        return [], []
-    shared = r.xml("styles.xml")
     masters = {
         _attr(el, "name"): el for el in shared.iter() if _local(el.tag) == "master-page"
     }
@@ -1874,10 +1886,11 @@ def _odf_headers_footers(
             where = _local(part.tag).split("-")[0]
             if where not in found or _attr(part, "display") == "false":
                 continue
+            number(part)
             text = _odf_text(part).strip()
-            number = any(_local(e.tag) == "page-number" for e in part.iter())
+            paged = any(_local(e.tag) == "page-number" for e in part.iter())
             key = f"{where}:{text}"
-            if key in seen or not text or (number and _is_page_number(text)):
+            if key in seen or not text or (paged and _is_page_number(text)):
                 continue
             seen.add(key)
             found[where].append(part)
@@ -1960,8 +1973,17 @@ def _odf(r: _ZipReader) -> DocumentText:
     header_lines: list[str] = []
     footer_lines: list[str] = []
     if any(_local(el.tag) == "text" for body in root for el in body):
-        notes = _odf_take_notes(root)
-        headers, footers = _odf_headers_footers(r, root)
+        none = ET.Element("styles")
+        shared = r.xml("styles.xml") if r.has("styles.xml") else none
+        number = odt_numberer(shared, root)
+        for part in (root, shared):
+            odt_mark_struck(part, shared, root)
+            # After the strikes: the address is ours, not part of the crossed-out text.
+            odt_mark_links(part, _address_behind, MAX_CHARS // 2)
+        number(root)
+        comments = odt_take_comments(root, _odf_text)
+        notes = _odf_take_notes(root) + comments
+        headers, footers = _odf_headers_footers(shared, root, number)
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:

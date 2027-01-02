@@ -1,0 +1,330 @@
+"""What LibreOffice draws or keeps beside the words of a text document (.odt).
+
+List numbers, crossed-out text, the addresses of links and comments are not part of
+the paragraphs in the file. The functions here write them into the paragraphs.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, TypeAlias
+
+from .docx_numbers import _attr, _docx_count, _local, _one_line
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+    from xml.etree import ElementTree as ET
+
+_MAX_LEVEL = 10  # of a list, as in LibreOffice
+_MAX_STYLE_CHAIN = 64
+_FORMATS = {
+    "1": "decimal",
+    "a": "lowerLetter",
+    "A": "upperLetter",
+    "i": "lowerRoman",
+    "I": "upperRoman",
+    "": "none",
+}
+
+
+@dataclass
+class _Level:
+    fmt: str = "none"
+    label: str = ""  # "%1%.%2%)", with the number of each level between two "%"
+    start: int = 1
+    sync: bool = False  # after z comes aa and then bb, not ab
+    bullet: bool = False
+
+
+# How far a list has counted, on each of its levels.
+_Count: TypeAlias = "dict[int, int]"
+
+
+def _number(el: ET.Element, name: str, default: int, cap: int = 10**6) -> int:
+    value = _attr(el, name) or ""
+    return min(int(value), cap) if re.fullmatch(r"[0-9]{1,9}", value) else default
+
+
+def _levels(style: ET.Element) -> dict[int, _Level]:
+    levels = {}
+    for el in style:
+        kind = _local(el.tag)
+        if not kind.startswith(("list-level-style-", "outline-level-style")):
+            continue
+        n = _number(el, "level", 1, _MAX_LEVEL)
+        level = _Level(start=_number(el, "start-value", 1))
+        if kind in ("list-level-style-bullet", "list-level-style-image"):
+            level.bullet = _attr(el, "bullet-char") != ""
+        else:
+            level.fmt = _FORMATS.get(_attr(el, "num-format") or "", "decimal")
+            level.sync = _attr(el, "num-letter-sync") == "true"
+            # Newer files have the whole label; older ones say how many of the levels
+            # above to show as well.
+            label = _attr(el, "num-list-format")
+            if label is None:
+                above = _number(el, "display-levels", 1, n)
+                label = ".".join(f"%{i}%" for i in range(n - above + 1, n + 1))
+                prefix, suffix = _attr(el, "num-prefix"), _attr(el, "num-suffix")
+                label = f"{prefix or ''}{label}{suffix or ''}"
+            level.label = _one_line(label[:200])
+        levels[n] = level
+    return levels
+
+
+def _shown(n: int, level: _Level) -> str:
+    if level.fmt.endswith("Letter") and not level.sync and 0 < n <= 10**6:
+        text = ""
+        while n:
+            n, letter = divmod(n - 1, 26)
+            text = chr(ord("a") + letter) + text
+        return text.upper() if level.fmt == "upperLetter" else text
+    return _docx_count(n, level.fmt)
+
+
+def _label(n: int, levels: dict[int, _Level], count: _Count) -> str:
+    level = levels[n]
+    if level.fmt == "none":
+        return ""
+
+    def value(match: re.Match[str]) -> str:
+        i = int(match[1])
+        above = levels.get(i, _Level())
+        return _shown(count.get(i, above.start), above)
+
+    label = re.sub(r"%([0-9]{1,2})%", value, level.label)
+    return label.strip()[:200]
+
+
+def odt_numberer(
+    *parts: ET.Element,
+) -> Callable[[ET.Element], None]:
+    """What counts the numbered paragraphs and headings below an element.
+
+    Writes the number in front of each text, or "- " for a bullet. ``parts`` are the
+    roots of the files that define the styles. Each call starts to count anew.
+    """
+    lists: dict[str | None, dict[int, _Level]] = {}
+    outline: dict[int, _Level] = {}
+    of_paragraph: dict[str | None, str | None] = {}
+    for part in parts:
+        for el in part.iter():
+            kind = _local(el.tag)
+            if kind == "list-style":
+                lists[_attr(el, "name")] = _levels(el)
+            elif kind == "outline-style":
+                outline = _levels(el)
+            elif kind == "style" and _attr(el, "family") == "paragraph":
+                of_paragraph[_attr(el, "name")] = _attr(el, "list-style-name")
+
+    def draw(p: ET.Element, n: int, levels: dict[int, _Level], count: _Count) -> None:
+        if n not in levels or not any(text.strip() for text in p.itertext()):
+            return
+        if levels[n].bullet:
+            label = "  " * (n - 1) + "-"
+        else:
+            label = _label(n, levels, count)
+        # Some programs save the number as text too, for readers that can't count.
+        saved = next((e for e in p if _local(e.tag) == "number"), None)
+        if saved is not None:
+            label = (saved.text or "").strip() or label
+            saved.text = ""
+        if label:
+            p.text = f"{label} {p.text or ''}"
+
+    def step(
+        n: int, levels: dict[int, _Level], count: _Count, start: int | None
+    ) -> None:
+        if start is not None:
+            count[n] = start
+        elif n in count:
+            count[n] += 1
+        else:
+            count[n] = levels[n].start if n in levels else 1
+        for deeper in [i for i in count if i > n]:
+            del count[deeper]
+
+    def number(root: ET.Element) -> None:
+        by_id: dict[str, _Count] = {}
+        last: dict[str | None, _Count] = {}
+        headings: _Count = {}
+
+        def in_list(el: ET.Element, n: int, style: str | None, count: _Count) -> None:
+            for item in el:
+                if _local(item.tag) not in ("list-item", "list-header"):
+                    continue
+                counted = _local(item.tag) == "list-header"
+                for child in item:
+                    kind = _local(child.tag)
+                    if kind == "list":
+                        own = _attr(child, "style-name") or style
+                        in_list(child, min(n + 1, _MAX_LEVEL), own, count)
+                        continue
+                    if kind in ("p", "h") and not counted:
+                        # Only the first paragraph of an item has the number.
+                        counted = True
+                        name = style or of_paragraph.get(_attr(child, "style-name"))
+                        levels = lists.get(name, {})
+                        start = _number(item, "start-value", -1)
+                        step(n, levels, count, start if start >= 0 else None)
+                        draw(child, n, levels, count)
+                    visit(child)
+
+        def visit(el: ET.Element) -> None:
+            for child in el:
+                kind = _local(child.tag)
+                if kind == "list":
+                    style = _attr(child, "style-name")
+                    goes_on = _attr(child, "continue-list")
+                    if goes_on is not None:
+                        count = by_id.get(goes_on, {})
+                    elif _attr(child, "continue-numbering") == "true":
+                        count = last.get(style, {})
+                    else:
+                        count = {}
+                    last[style] = count
+                    if name := _attr(child, "id"):
+                        by_id[name] = count
+                    in_list(child, 1, style, count)
+                    continue
+                if kind == "h" and _attr(child, "is-list-header") != "true":
+                    n = _number(child, "outline-level", 1, _MAX_LEVEL)
+                    start = None
+                    if _attr(child, "restart-numbering") == "true":
+                        start = _number(child, "start-value", 1)
+                    step(n, outline, headings, start)
+                    draw(child, n, outline, headings)
+                visit(child)
+
+        visit(root)
+
+    return number
+
+
+def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
+    """Put ``~~`` around text that is crossed out but still in the document."""
+    lines: dict[tuple[str | None, str | None], tuple[bool | None, str | None]] = {}
+    for part in parts:
+        for el in part.iter():
+            if _local(el.tag) != "style":
+                continue
+            struck = None
+            for props in el:
+                if _local(props.tag) == "text-properties":
+                    for name in ("text-line-through-type", "text-line-through-style"):
+                        if (value := _attr(props, name)) is not None:
+                            struck = value != "none"
+                            break
+            key = (_attr(el, "family"), _attr(el, "name"))
+            lines[key] = (struck, _attr(el, "parent-style-name"))
+    if not any(struck for struck, _ in lines.values()):
+        return
+
+    def is_struck(family: str, name: str | None, default: bool) -> bool:
+        for _ in range(_MAX_STYLE_CHAIN):
+            struck, name = lines.get((family, name), (None, None))
+            if struck is not None:
+                return struck
+            if name is None:
+                break
+        return default
+
+    def texts(el: ET.Element, struck: bool) -> Iterator[tuple[ET.Element, str, bool]]:
+        """Each piece of text of a paragraph: where it is kept, and if it is struck."""
+        yield el, "text", struck
+        for child in el:
+            kind = _local(child.tag)
+            inner = struck
+            if kind == "span":
+                inner = is_struck("text", _attr(child, "style-name"), struck)
+            # A note or a text box has paragraphs of its own.
+            if kind not in ("note", "annotation", "frame", "number", "p", "h"):
+                yield from texts(child, inner)
+            yield child, "tail", struck
+
+    for p in [e for e in root.iter() if _local(e.tag) in ("p", "h")]:
+        group: list[tuple[ET.Element, str]] = []
+        own = is_struck("paragraph", _attr(p, "style-name"), False)
+        pieces: list[tuple[ET.Element, str, bool]] = [*texts(p, own)]
+        for el, place, struck in pieces:
+            text = getattr(el, place) or ""
+            if struck and text.strip():
+                group.append((el, place))
+            elif group and text and not struck:
+                _strike(group)
+                group = []
+        if group:
+            _strike(group)
+
+
+def _strike(group: list[tuple[ET.Element, str]]) -> None:
+    """Spaces stay outside: "~~ 30 days~~" is not crossed out in Markdown."""
+    el, place = group[0]
+    text = getattr(el, place)
+    start = len(text) - len(text.lstrip())
+    setattr(el, place, f"{text[:start]}~~{text[start:]}")
+    el, place = group[-1]
+    text = getattr(el, place)
+    end = len(text.rstrip())
+    setattr(el, place, f"{text[:end]}~~{text[end:]}")
+
+
+def _words(el: ET.Element) -> Iterator[str]:
+    """The text of an element, without the notes and comments that stand in it."""
+    yield el.text or ""
+    for child in el:
+        if _local(child.tag) not in ("note", "annotation"):
+            yield from _words(child)
+        yield child.tail or ""
+
+
+def odt_mark_links(
+    root: ET.Element, behind: Callable[[str, str], str], room: int
+) -> None:
+    """Write the address behind the text of each link that does not show it."""
+    for link in root.iter():
+        if _local(link.tag) != "a":
+            continue
+        target = _one_line(_attr(link, "href") or "")
+        shown = "".join(_words(link)).strip()
+        # "#Chapter 2" and "../other.odt" lead to a place, not to an address.
+        if not shown or not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", target):
+            continue
+        address = behind(shown, target)
+        room -= len(address)
+        if room < 0:  # the addresses alone already fill the output
+            return
+        if len(link):
+            link[-1].tail = (link[-1].tail or "") + address
+        else:
+            link.text = (link.text or "") + address
+
+
+def odt_take_comments(
+    root: ET.Element, text_of: Callable[[ET.Element], str]
+) -> list[str]:
+    """Move the comments out of the text, and leave a mark where each one ends."""
+    ends = {
+        _attr(e, "name"): e for e in root.iter() if _local(e.tag) == "annotation-end"
+    }
+    comments: list[str] = []
+    for el in [e for e in root.iter() if _local(e.tag) == "annotation"]:
+        said: Iterable[ET.Element] = [e for e in el if _local(e.tag) in ("p", "list")]
+        text = "\n".join(text_of(e) for e in said).strip()
+        author = next((e.text for e in el if _local(e.tag) == "creator"), None)
+        mark = f"[^c{len(comments) + 1}]"
+        label = f"{mark}: Comment by {_one_line(author or 'unknown')[:200]}"
+        if _attr(el, "resolved") == "true":
+            label += " (resolved)"
+        comments.append(f"{label}: {text}")
+        end = ends.get(_attr(el, "name")) if _attr(el, "name") else None
+        tail = el.tail
+        el.clear()
+        el.tail = tail
+        # No longer a comment, so that its mark counts as text of the paragraph.
+        el.tag = "span"
+        if end is None:
+            el.text = mark
+        else:
+            end.text = (end.text or "") + mark
+    return comments
