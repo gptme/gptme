@@ -532,7 +532,7 @@ Models are pass-through: ``gptme/<model>`` proxies to the corresponding backend 
     gptme-auth login               # Login via Device Flow (opens browser)
     gptme-auth login --no-browser  # Print URL instead of opening browser
     gptme-auth status              # Show current login status
-    gptme-auth logout              # Remove stored credentials
+    gptme-auth logout              # End the sign-in and remove it from this computer
 
 .. _local-providers:
 
