@@ -78,3 +78,43 @@ def test_native_screenshot_uses_coordinate_space(
         assert NativeComputerTransport().screenshot(*size) == path
     with Image.open(path) as image:
         assert image.size == (size if all(size) else (1280, 360))
+
+
+@pytest.mark.parametrize(
+    ("desktop", "expected"),
+    [
+        ((1080, 1920), (768, 1366)),  # a rotated monitor
+        ((1920, 2160), (966, 1086)),  # two monitors, one above the other
+        ((1080, 3840), (441, 1568)),  # limited by its height
+        ((600, 800), (600, 800)),  # small enough already
+        ((1920, 1080), (1366, 768)),
+        ((3840, 1080), (1366, 768)),
+        ((1000, 1000), (1024, 768)),
+    ],
+)
+def test_portrait_desktop_keeps_its_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: tuple[int, int],
+    expected: tuple[int, int],
+) -> None:
+    """Squashed into a landscape image, small text on a tall screen is unreadable."""
+    monkeypatch.delenv("WIDTH", raising=False)
+    monkeypatch.delenv("HEIGHT", raising=False)
+    with patch.object(c, "_get_display_resolution", return_value=desktop):
+        assert c._get_api_resolution() == expected
+
+
+def test_mouse_uses_the_same_size_as_the_portrait_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bottom right corner of the screenshot is that of the screen."""
+    monkeypatch.delenv("WIDTH", raising=False)
+    monkeypatch.delenv("HEIGHT", raising=False)
+    monkeypatch.delenv("GPTME_COMPUTER_TRANSPORT", raising=False)
+    with (
+        patch.object(c, "IS_MACOS", False),
+        patch.object(c, "_get_display_resolution", return_value=(1080, 1920)),
+        patch.object(c, "_run_xdotool") as xdotool,
+    ):
+        c.computer("mouse_move", coordinate=(768, 1366))
+    assert "1080 1920" in xdotool.call_args_list[0].args[0]

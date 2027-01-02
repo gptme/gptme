@@ -114,7 +114,7 @@ def _borrow_rank(wanted: str, known: str) -> tuple:
     zeros would make the oldest id look nearest.
 
     Across a major gap the minor term is ignored, so the newest release of the
-    nearest major wins (grok-5 borrows grok-4.6, not grok-4). The same major
+    nearest major wins (grok-5 borrows grok-4.7, not grok-4). The same major
     still uses component distance, so gpt-6 stays on gpt-6-sol.
     """
     if _is_unpinned(wanted):

@@ -88,9 +88,9 @@ def test_afplay_volume_args(tmp_path):
         patch.object(
             _sound_cmd.shutil, "which", side_effect=lambda c: c == "afplay" or None
         ),
-        patch.object(_sound_cmd.subprocess, "run") as run,
+        patch.object(_sound_cmd, "_run_player") as run,
     ):
-        run.return_value.returncode = 0
+        run.return_value = (0, b"")
         assert _sound_cmd.play_with_system_command_blocking(wav, 0.7)
     assert run.call_args.args[0] == ["afplay", "-v", "0.7", str(wav)]
 
@@ -119,9 +119,9 @@ def test_afplay_full_volume_has_no_volume_arg(tmp_path):
         patch.object(
             _sound_cmd.shutil, "which", side_effect=lambda c: c == "afplay" or None
         ),
-        patch.object(_sound_cmd.subprocess, "run") as run,
+        patch.object(_sound_cmd, "_run_player") as run,
     ):
-        run.return_value.returncode = 0
+        run.return_value = (0, b"")
         assert _sound_cmd.play_with_system_command_blocking(wav, 1.0)
     assert run.call_args.args[0] == ["afplay", str(wav)]
 
@@ -132,10 +132,9 @@ def test_falls_through_to_next_player_on_failure(tmp_path):
     wav = tmp_path / "x.wav"
     with (
         patch.object(_sound_cmd.shutil, "which", return_value="/usr/bin/x"),
-        patch.object(_sound_cmd.subprocess, "run") as run,
+        patch.object(_sound_cmd, "_run_player") as run,
     ):
-        failed, ok = MagicMock(returncode=1, stderr=b""), MagicMock(returncode=0)
-        run.side_effect = [failed, ok]
+        run.side_effect = [(1, b""), (0, b"")]
         assert _sound_cmd.play_with_system_command_blocking(wav, 1.0)
     assert [c.args[0][0] for c in run.call_args_list] == ["afplay", "paplay"]
 

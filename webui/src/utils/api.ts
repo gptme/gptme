@@ -1908,7 +1908,7 @@ export class ApiClient {
       onToolComplete?: (toolId: string, durationMs: number, success: boolean) => void;
       onElicitPending?: (elicitation: PendingElicitation) => void;
       onInterrupted: (message?: Message) => void;
-      onError: (error: string) => void;
+      onError: (error: string, message?: Message) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
       onConversationDeleted?: () => void;
       onConnected?: () => void;
@@ -2302,7 +2302,7 @@ export class ApiClient {
 
           case 'error':
             console.error(`[ApiClient] Error event:`, data);
-            callbacks.onError(data.error);
+            callbacks.onError(data.error, data.message);
             break;
 
           case 'ping':

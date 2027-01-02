@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from ..constants import CONTENT_SIZE_WARN_THRESHOLD
 from .output_storage import save_large_output
+from .screen_text import shorten_for_screen
 from .tokens import len_tokens
 
 if TYPE_CHECKING:
@@ -20,20 +21,13 @@ if TYPE_CHECKING:
 # don't count it. Tables padded with spaces come to 30 characters per token.
 _MAX_CHARS_PER_TOKEN = 128
 
-# Above this many lines, the terminal shows only the first and last few of the input.
-_ECHO_LINES = 40
-_ECHO_LINES_EACH_END = 10
-# One line of JSON can fill as many rows as a whole log.
-_ECHO_LINE_CHARS = 500
-
 
 def fit_piped_input(
     prompt_msgs: list[Message], piped_input: str | None, logdir: Path, model: ModelMeta
 ) -> list[Message]:
     """Shorten ``piped_input`` in the first prompt if the model has no room for it.
 
-    The terminal shows only its first and last lines, and the start of long ones: the whole log of a build,
-    printed back, would push the answer to it far down the screen.
+    The terminal shows only its first and last lines, and the start of long ones.
     """
     if not piped_input or not prompt_msgs:
         return prompt_msgs
@@ -43,24 +37,10 @@ def fit_piped_input(
         return prompt_msgs
     short = shorten_piped_input(piped_input, logdir, model.context, model.model)
     first = prompt_msgs[0].replace(content=f"{before}{short}{after}")
-    lines = piped_input.rstrip("\n").split("\n")
-    shown_lines = lines
-    if len(lines) > _ECHO_LINES:
-        n = _ECHO_LINES_EACH_END
-        note = f"[{len(lines) - 2 * n:,} of {len(lines):,} lines not shown here]"
-        shown_lines = [*lines[:n], "", note, "", *lines[-n:]]
-    shown_lines = [_clip_line(line) for line in shown_lines]
-    if shown_lines != lines:
-        shown = "\n".join(shown_lines)
+    shown = shorten_for_screen(piped_input)
+    if shown != piped_input:
         first = first.replace(terminal_display_content=f"{before}{shown}{after}")
     return [first, *prompt_msgs[1:]]
-
-
-def _clip_line(line: str) -> str:
-    left_out = len(line) - _ECHO_LINE_CHARS
-    if left_out <= 0:
-        return line
-    return f"{line[:_ECHO_LINE_CHARS]}... [{left_out:,} more characters not shown here]"
 
 
 def shorten_piped_input(text: str, logdir: Path, context: int, model: str) -> str:

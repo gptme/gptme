@@ -50,6 +50,7 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+from .utils import encodable_messages
 
 if TYPE_CHECKING:
     from .recovery import EmptyStreamError as EmptyStreamError
@@ -128,7 +129,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
-    "grok-subscription": "grok-subscription/grok-4.6",
+    "grok-subscription": "grok-subscription/grok-4.7",
     "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }
@@ -738,6 +739,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -913,6 +915,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -1376,6 +1379,15 @@ def _reply_stream(
             _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR,
             bool(output) and (display_enabled or emit_active),
         )
+        from ._degeneration import DegenerationDetected
+        from .partial_reply import attach_partial_reply, partial_reply
+
+        # Only for a failed reply, not for a fault in our own code. Degenerate
+        # text is not worth keeping, and could derail the next reply.
+        if is_llm_reply_error(exc) and not isinstance(exc, DegenerationDetected):
+            attach_partial_reply(
+                exc, partial_reply(output, get_tool_format(), stream.metadata)
+            )
         raise
     except KeyboardInterrupt as interrupt:
         from .partial_reply import attach_partial_reply, partial_reply
@@ -1508,7 +1520,15 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, metadata = _chat_complete(messages, model.full, None)
+    try:
+        summary, metadata = _chat_complete(messages, model.full, None)
+    except Exception as e:
+        from .credential_errors import tag_provider  # fmt: skip
+
+        # As reply() does, so that describe_provider_failure() can explain it.
+        mark_llm_reply_origin(e)
+        tag_provider(e, model.full)
+        raise
     if metadata and metadata.get("incomplete"):
         raise RuntimeError(
             "Summarization was cut off at the output token limit; retry with "

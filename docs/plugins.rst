@@ -204,8 +204,8 @@ Create ``tools/__init__.py`` and gptme will import ``my_plugin.tools`` as a pack
    # my_plugin/tools/__init__.py
    from gptme.tools.base import ToolSpec
 
-   tool1 = ToolSpec(...)
-   tool2 = ToolSpec(...)
+   tool1 = ToolSpec(name="tool1", desc="What tool1 does")
+   tool2 = ToolSpec(name="tool2", desc="What tool2 does")
 
 Option 2: Individual Tool Files
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

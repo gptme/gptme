@@ -16,10 +16,10 @@ Scenarios, each a fresh process with temporary state and no credentials:
     busy                typing during tool output, then during a streamed answer
                         from a local stub
     scroll-*            externally paced wheel events in expanded tool-heavy
-                        history, idle/streaming with statusline off/on (report-only)
+                        history, idle/streaming with statusline off/on
 
 The delay includes the terminal round trip. ``--max-delay-ms`` fails a scenario only
-when a second try is over the limit too. ``--stall`` stops the TUI process while
+when a second try is over the limit too, or a scroll can't be measured twice. ``--stall`` stops the TUI process while
 typing goes on, to check that the benchmark sees a freeze.
 
     python scripts/bench_tui_typing.py --output tui-typing.json
@@ -73,6 +73,8 @@ class Scenario:
     statusline: str | None = None
     busy: bool = False
     scroll: bool = False
+    realistic: bool = False
+    markdown_reply: bool = False
 
 
 SCENARIOS = {
@@ -81,6 +83,10 @@ SCENARIOS = {
     "statusline-slow": Scenario("cat >/dev/null; sleep 1; echo ok"),
     "statusline-timeout": Scenario("sleep 600"),
     "busy": Scenario("cat >/dev/null; echo ok", busy=True),
+    "busy-realistic": Scenario("cat >/dev/null; echo ok", busy=True, realistic=True),
+    "busy-realistic-markdown": Scenario(
+        "cat >/dev/null; echo ok", busy=True, realistic=True, markdown_reply=True
+    ),
     "scroll-idle": Scenario(scroll=True),
     "scroll-statusline": Scenario("cat >/dev/null; echo ok", scroll=True),
     "scroll-busy": Scenario(busy=True, scroll=True),
@@ -90,9 +96,98 @@ SCENARIOS = {
 }
 
 
+def _realistic_generators(seed: int = 1):
+    rng = random.Random(seed)
+    words = [
+        "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(2, 10)))
+        for _ in range(4000)
+    ]
+
+    def prose(n: int) -> str:
+        return " ".join(rng.choices(words, k=max(1, n // 7)))
+
+    def code(n: int) -> str:
+        out: list[str] = []
+        while sum(len(x) for x in out) < n:
+            out.append(
+                f"def {rng.choice(words)}({rng.choice(words)}, {rng.choice(words)}=None):\n"
+                f'    """{prose(60)}"""\n'
+                f"    for {rng.choice(words)} in range({rng.randint(1, 99)}):\n"
+                f"        if {rng.choice(words)} == '{rng.choice(words)}':\n"
+                f"            return [{rng.choice(words)} for _ in {rng.choice(words)}]\n"
+            )
+        return "\n".join(out)
+
+    def md(n: int) -> str:
+        out: list[str] = []
+        while sum(len(x) for x in out) < n:
+            out.append(
+                f"## {prose(30)}\n\n{prose(300)}\n\n"
+                f"- **{rng.choice(words)}**: {prose(80)}\n"
+                f"- `{rng.choice(words)}` {prose(80)}\n\n"
+                f"| a | b |\n|---|---|\n"
+                f"| {rng.choice(words)} | {rng.choice(words)} |\n"
+            )
+        return "\n".join(out)
+
+    return words, prose, code, md
+
+
+def _realistic_tool_loop(seconds: float) -> str:
+    """A tool phase that finishes while a multi-character sample is still typed.
+
+    The second stream starts only after this command exits, and ``run``
+    requires that stream before such a sample ends. ``$SECONDS`` cannot name
+    a phase shorter than one second, so a short ``--typed`` (10 is a 1s
+    window) counts sleeps instead. A full run stays at 2s. ``--typed 1`` is
+    not this function's problem: that character is sent before the first
+    reply can return, and ``run`` does not call it a mixed load.
+    """
+    budget = seconds / 3
+    if budget >= 1:
+        bound = min(2, round(budget))
+        return (
+            f"SECONDS=0; while [ $SECONDS -lt {bound} ]; "
+            f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; done"
+        )
+    ticks = max(1, round(budget / STREAM_PACE))
+    # The increment stays a plain string: an f-string would eat the braces.
+    advance = "i=$((i + 1))"
+    return (
+        f"i=0; while [ $i -lt {ticks} ]; "
+        f"do echo {TOOL_TICK}; sleep {STREAM_PACE}; {advance}; done"
+    )
+
+
 def seed_history(
-    logdir: Path, messages: int, chars: int, *, tools: bool = False
+    logdir: Path,
+    messages: int,
+    chars: int,
+    *,
+    tools: bool = False,
+    realistic: bool = False,
 ) -> None:
+    if realistic:
+        words, prose, code, md = _realistic_generators(1)
+        log: list[Message] = []
+        for i in range(max(1, messages // 3)):
+            log += [
+                Message("user", prose(200)),
+                Message("assistant", md(1500) + "\n```shell\n" + code(600) + "\n```"),
+                Message(
+                    "system",
+                    "Ran command: `x`\n```stdout\n"
+                    + (
+                        json.dumps({w: prose(50) for w in words[:300]})
+                        if i % 10 == 0
+                        else code(5000)
+                    )
+                    + "\n```",
+                ),
+            ]
+        logdir.mkdir(parents=True)
+        Log(log).write_jsonl(logdir / "conversation.jsonl")
+        return
     rng = random.Random(0)
     words = [
         "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=rng.randint(2, 10)))
@@ -119,9 +214,17 @@ class Stub(ThreadingMixIn, LoopbackHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, seconds: float):
+    def __init__(
+        self,
+        seconds: float,
+        *,
+        realistic: bool = False,
+        markdown_reply: bool = False,
+    ):
         super().__init__(("127.0.0.1", 0), StubHandler)
         self.seconds = seconds
+        self.realistic = realistic
+        self.markdown_reply = markdown_reply
         self.streams = 0
         self.lock = threading.Lock()
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -131,6 +234,20 @@ class Stub(ThreadingMixIn, LoopbackHTTPServer):
         with self.lock:
             self.streams += 1
             number = self.streams
+        if self.realistic:
+            if number == 1:
+                loop = _realistic_tool_loop(self.seconds)
+                return [f"```shell\n{loop}\n```"], 0
+            if number == 2:
+                _, prose, _, md = _realistic_generators(1)
+                body = md(20_000) if self.markdown_reply else prose(20_000)
+                body = "word1 \n\n" + body
+                chunks = max(1, int(self.seconds * 0.8 / STREAM_PACE))
+                step = max(1, len(body) // chunks)
+                return [
+                    body[i : i + step] for i in range(0, len(body), step)
+                ], STREAM_PACE
+            return ["done"], 0
         if number == 1:
             loop = (
                 f"SECONDS=0; while [ $SECONDS -lt {round(self.seconds / 3)} ]; "
@@ -284,12 +401,17 @@ class TerminalTUI:
         self._marker_tail = data[max(end, len(data) - 128) :]
 
     def wait_until_quiet(self, seconds: float, timeout: float) -> None:
+        """Wait for a first frame, then for a pause in the output.
+
+        Terminal setup codes come long before that frame. Loading a long history
+        between the two is silent, so a pause alone does not mean it is ready.
+        """
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            if self.output and not self.read_until(time.monotonic() + seconds):
-                return
-            if not self.output:
+            if not self.frames:
                 self.read_until(end)
+            elif not self.read_until(time.monotonic() + seconds):
+                return
         raise TimeoutError("the TUI never settled")
 
     def wait_for_message(self, role: str, text: str, timeout: float) -> str:
@@ -485,13 +607,32 @@ def measure_scroll(tui: TerminalTUI, count: int, stall: float = 0) -> dict:
 
 def run(scenario: Scenario, args: argparse.Namespace) -> dict:
     typed = "".join(chr(FIRST_CHAR + i) for i in range(args.typed))
-    stub = Stub(args.typed * PACE) if scenario.busy else None
+    stub = (
+        Stub(
+            args.typed * PACE,
+            realistic=scenario.realistic,
+            markdown_reply=scenario.markdown_reply,
+        )
+        if scenario.busy
+        else None
+    )
     metrics: dict = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
-        messages = min(args.messages, 600) if scenario.scroll else args.messages
+        if scenario.scroll:
+            messages = min(args.messages, 600)
+        elif scenario.realistic:
+            # Full user/assistant/system rounds, at least one. Report this
+            # count: --messages 4 otherwise seeds 3 and the JSON says 4.
+            messages = 3 * max(1, min(args.messages, 1500) // 3)
+        else:
+            messages = args.messages
         seed_history(
-            root / "logs" / "bench", messages, args.chars, tools=scenario.scroll
+            root / "logs" / "bench",
+            messages,
+            args.chars,
+            tools=scenario.scroll,
+            realistic=scenario.realistic,
         )
         tui = TerminalTUI(root, scenario.statusline, stub, scroll=scenario.scroll)
         started = time.monotonic()
@@ -518,9 +659,15 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
                     }
                 )
             finished = time.monotonic()
-            assert stub is None or stub.streams == 2, (
-                "input occurred during another load"
-            )
+            # A one-character sample is sent as measurement starts, before the
+            # first completion can return. Showing it is the sample ending,
+            # not typing across the tool load and the answer.
+            if (
+                stub is not None
+                and stub.streams != 2
+                and (args.typed - 1) * PACE >= STREAM_PACE
+            ):
+                raise AssertionError("input occurred during another load")
             if not scenario.scroll:
                 os.write(tui.master, b"\r")
             if stub:
@@ -534,8 +681,7 @@ def run(scenario: Scenario, args: argparse.Namespace) -> dict:
         except Exception as error:
             if not scenario.scroll:
                 raise
-            # New scroll workloads are report-only, including unusable runs.
-            # Keep their traces and continue so macOS can establish a baseline.
+            # Keep the trace of an unusable run; main() decides whether it fails.
             metrics["measurement_error"] = f"{type(error).__name__}: {error}"
             finished = time.monotonic()
         finally:
@@ -666,9 +812,11 @@ def markdown(report: dict, earlier: dict | None) -> str:
         f"### Typing in gptme-tui ({report['platform']})",
         "",
         f"{report['typed']} paced inputs per scenario; typing uses "
-        f"{report['messages']} messages, scrolling uses up to 600 messages "
+        f"{report['messages']} messages, realistic busy scenarios use up to "
+        "1500 messages with Markdown, code, and tool output plus 20k plain or "
+        "Markdown streamed answers, and scrolling uses up to 600 messages "
         "with expanded tool results. Scroll progress is received viewport frames, "
-        "not average FPS. Scroll timings are report-only.",
+        "not average FPS.",
         "",
         *table(report["scenarios"]),
     ]
@@ -697,6 +845,19 @@ def markdown(report: dict, earlier: dict | None) -> str:
         lines += table(earlier["scenarios"])
     lines += ["", *(f"- **{failure}**" for failure in report["failures"])]
     return "\n".join(lines) + "\n"
+
+
+def over_limit(result: dict, limit: float) -> str | None:
+    """What a user would have waited for, or None when it stayed within the limit."""
+    if error := result.get("measurement_error"):
+        # A TUI that freezes for good leaves no measurement at all.
+        return f"could not be measured ({error})"
+    if (delay := result.get("delay_ms_max")) is not None:
+        what = "typing took up to {:.0f} ms to show"
+    else:
+        delay = result["pending_no_progress_ms_max"]
+        what = "scrolling stood still for up to {:.0f} ms"
+    return what.format(delay) if delay > limit else None
 
 
 def load_earlier(path: Path) -> dict | None:
@@ -736,16 +897,14 @@ def main() -> int:
         for name in args.scenario or SCENARIOS:
             limit = args.max_delay_ms
             result = run(SCENARIOS[name], args)
-            # Scroll is report-only until its own runner variance is measured.
-            if limit and result.get("delay_ms_max", 0) > limit:
+            if limit and over_limit(result, limit):
                 first = result
                 result = run(SCENARIOS[name], args)
-                result["first_try_delay_ms_max"] = first["delay_ms_max"]
                 result["first_try"] = first
-                if result["delay_ms_max"] > limit:
+                if problem := over_limit(result, limit):
                     failures.append(
-                        f"{name}: typing took up to {result['delay_ms_max']:.0f} ms to "
-                        f"show in both tries, over the limit of {limit:.0f} ms"
+                        f"{name}: {problem}; both tries failed the limit of "
+                        f"{limit:.0f} ms"
                     )
             results[name] = result
             print(

@@ -1,14 +1,16 @@
-"""Stop in the web UI keeps the text that the reply had so far."""
+"""Stop in the web UI, or a provider error, keeps the text that the reply had so far."""
 
 import threading
 import time
 from typing import TYPE_CHECKING, cast
 
+import httpx
 import pytest
 import requests
 
 from gptme import llm
 from gptme.constants import INTERRUPTED_SUFFIX
+from gptme.llm._degeneration import DegenerationDetected
 
 pytest.importorskip("flask")
 
@@ -159,3 +161,121 @@ def test_nothing_is_sent_after_a_stop(setup_conversation, auth_headers, monkeypa
     types = [e["type"] for e in session.events]
     assert "generation_progress" in types
     assert "generation_progress" not in types[types.index("interrupted") :]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("shown", "error", "saved"),
+    [
+        # Shorter than a batch at the end: kept too, although no client got it yet.
+        (STORY + "It sank", None, STORY + "It sank" + INTERRUPTED_SUFFIX),
+        (STORY + "\n```shell\ntouch never", None, STORY.strip() + INTERRUPTED_SUFFIX),
+        ("", None, None),
+        (STORY, DegenerationDetected("host", 0.95), None),
+        (STORY, ValueError("a bug of ours"), None),
+    ],
+)
+def test_provider_error_keeps_shown_text(
+    setup_conversation, auth_headers, monkeypatch, shown, error, saved
+):
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    prompts: list[list[tuple[str, str]]] = []
+
+    def stream(messages, model, *args, **kwargs):
+        prompts.append([(m.role, m.content) for m in messages])
+
+        def gen():
+            if len(prompts) > 1:
+                yield "Second reply."
+                return {"model": model}
+            if shown:
+                yield shown
+            raise error or httpx.RemoteProtocolError("peer closed connection")
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def step() -> None:
+        requests.post(
+            url + "/step",
+            json={"session_id": session_id, "model": "openai/gpt-4o-mini"},
+            headers=auth_headers,
+            timeout=10,
+        )
+
+    def wait_for(kind: str) -> dict:
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        deadline = time.monotonic() + 20
+        while True:
+            found = [e for e in session.events if e["type"] == kind]
+            if found and not session.generating:
+                return cast("dict", found[0])
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    def replies() -> list[str]:
+        log = requests.get(url, headers=auth_headers, timeout=10).json()["log"]
+        return [m["content"] for m in log if m["role"] == "assistant"]
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "1")
+    monkeypatch.setattr("gptme.server.session_step._stream", stream)
+    requests.post(
+        url,
+        json={"role": "user", "content": "a story"},
+        headers=auth_headers,
+        timeout=10,
+    ).raise_for_status()
+    before = replies()
+    step()
+    event = wait_for("error")
+
+    assert replies() == before + ([saved] if saved else [])
+    message = event.get("message")
+    assert (message["content"] if message else None) == saved
+
+    # Retry goes on without a new prompt. Some models refuse a history that ends
+    # with their own reply.
+    step()
+    wait_for("generation_complete")
+    assert prompts[1][-1][0] != "assistant"
+    assert (("assistant", saved) in prompts[1]) == bool(saved)
+
+
+@pytest.mark.timeout(60)
+def test_error_is_saved_when_the_text_cannot_be(
+    setup_conversation, auth_headers, monkeypatch
+):
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+
+    def stream(messages, model, *args, **kwargs):
+        def gen():
+            yield STORY
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "1")
+    monkeypatch.setattr("gptme.server.session_step._stream", stream)
+    monkeypatch.setattr("gptme.server.session_step.save_broken_off_reply", broken)
+    for path, body in (
+        ("", {"role": "user", "content": "a story"}),
+        ("/step", {"session_id": session_id, "model": "openai/gpt-4o-mini"}),
+    ):
+        requests.post(
+            url + path, json=body, headers=auth_headers, timeout=10
+        ).raise_for_status()
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    deadline = time.monotonic() + 20
+    while not any(e["type"] == "error" for e in session.events):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    log = requests.get(url, headers=auth_headers, timeout=10).json()["log"]
+    assert log[-1]["role"] == "system"
+    assert log[-1]["content"].startswith("Error: ")

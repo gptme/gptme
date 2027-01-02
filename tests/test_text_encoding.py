@@ -10,6 +10,7 @@ import pytest
 from gptme.cli.piped_input import read_stdin
 from gptme.message import Message
 from gptme.tools.read import execute_read
+from gptme.util import text_encoding
 from gptme.util.context import (
     _include_paths,
     _parse_prompt_files,
@@ -32,6 +33,32 @@ BANK = "Empfänger;Betrag\r\nBäckerei Größenwahn;-7,40 €\r\nCafé Köln;-12
         # The last byte could also be the first of a longer UTF-8 character.
         ("Name;Ort\r\nJosé".encode("cp1252"), "cp1252"),
         ("CAFÉ".encode("cp1252"), "cp1252"),
+        # A letter and a closing quote can be one character in UTF-8.
+        ("Er schrieb „Gruß“ und ‚Spaß‘ – mehr nicht.\n".encode("cp1252"), "cp1252"),
+        ("«\u00a0C’est mangé\u00a0», dit Zoé…\n".encode("cp1252"), "cp1252"),
+        ("„GROß“\n".encode("cp1252"), "cp1252"),
+        ("Il dit « oui » au “GRAND CAFÉ”.\n".encode("cp1252"), "cp1252"),
+        ("Il dit «\u00a0CAFÉ\u00a0».\n".encode("cp1252"), "cp1252"),
+        ("Ouvert en «\u00a0ÉTÉ\u00a0» seulement\n".encode("cp1252"), "cp1252"),
+        ("Il dit “CAFÉ…” et sort.\n".encode("cp1252"), "cp1252"),
+        ("Notiz;«\u00a0mangé\u00a0»\r\n".encode("cp1252"), "cp1252"),
+        ("12,Paris,«\u00a0été\u00a0»,3\r\n".encode("cp1252"), "cp1252"),
+        ('"«\u00a0c’est mangé\u00a0», dit-il"\r\n'.encode("cp1252"), "cp1252"),
+        ("«\u00a02 cafés, un thé\u00a0»\r\n".encode("cp1252"), "cp1252"),
+        ("Elle a dit «\u00a0c’est mangé\u00a0» hier.\n".encode("cp1252"), "cp1252"),
+        # Quotations in quotations.
+        *(
+            (f"Au marché : {line}\n".encode("cp1252"), "cp1252")
+            for line in (
+                "«\u00a0Il a crié “GRAND CAFÉ” cet été\u00a0»",
+                "«\u00a0“CAFÉ” cet été\u00a0»",
+                "«\u00a0“CAFÉ” dit-il\u00a0»",
+                "«\u00a0C’est “été”\u00a0!\u00a0»",
+                "«\u00a0Il dit “été”\u00a0»",
+                "«Il dit “été”»",
+                "«\u00a0Un “café…”, un “thé…” et ‹\u00a0l’été\u00a0›, au marché\u00a0»",
+            )
+        ),
     ],
 )
 def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
@@ -61,6 +88,75 @@ def test_reads_text_in_another_encoding(data: bytes, codec: str) -> None:
 )
 def test_leaves_everything_else_alone(data: bytes) -> None:
     assert guess_text(data) is None
+
+
+def test_looks_through_deeply_nested_quotations_only_a_few_times(monkeypatch) -> None:
+    passes = 0
+
+    class Counting:
+        def subn(self, *args):
+            nonlocal passes
+            passes += 1
+            return quotation.subn(*args)
+
+    quotation = text_encoding._QUOTATION
+    monkeypatch.setattr(text_encoding, "_QUOTATION", Counting())
+
+    line = "«oui (“oui (" * 100 + "oui" + " café…” café\u00a0»" * 100
+    guess_text(line.encode("cp1252"))
+
+    assert 1 < passes < 10
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "«\u00a0été\u00a0»",
+        "sœur",
+        "Constanța",
+        "Nguyễn",
+        "SƠN",
+        "są",
+        "привет",
+        # Directly after a capital, where Windows-1252 has "É’" and the like.
+        "SŒUR",
+        "SĄ",
+        "Są",
+        "AБ",
+        "VΔ",
+        "Aב",
+        "Dǒng",
+        "LǓ",
+        "Oț",
+        "Kɔfi",
+        "Kɔ",
+        "X\u0305",  # a Roman number with a line above it
+        "XX\u0305",
+        "ΑΒΓ",
+        "Oʻzbekiston",
+        "SKɔ",
+        # Chinese and Japanese directly after a small letter, where it has "é »".
+        "a充",
+        "ok无",
+        "ok八",
+        "a頻",
+    ],
+)
+def test_one_word_shows_that_a_damaged_file_is_utf8(word: str) -> None:
+    # Without the plain words, the file would be refused for having too few of them.
+    text = f"Some plain words around {word}\n"
+    assert guess_text(text.encode() + b"\xe9\n") is None
+    assert guess_text(b"Some plain words around it\n\xe9\n") is not None
+    # An opening quote from Windows-1252 can be what damaged it.
+    assert guess_text(text.encode() + b"\x93Hi\n") is None
+    assert guess_text(b"\x93Hi\r\n" + text.encode()) is None
+    assert guess_text(text.encode().rstrip() + b" \x93Hi\n") is None
+    assert guess_text(b"\x93Hi\x94 " + text.encode()) is None
+
+
+def test_an_open_quotation_does_not_hide_vietnamese() -> None:
+    line = b"Some plain words \xab\xa0Hi " + "Quốc and more\n".encode()
+    assert guess_text(line) is None
 
 
 def test_a_character_cut_by_the_limit_is_no_error() -> None:

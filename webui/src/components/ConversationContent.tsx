@@ -12,7 +12,7 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
-import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import { startsTurn, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
 import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import { describeToolResult } from '@/utils/toolResultRows';
 import {
@@ -334,16 +334,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     expandedGroups$.set(next);
   };
 
-  // Structural key: encodes message count, logOffset, and wholesale-log revision.
+  // Structural key: encodes message count, logOffset, and log/grouping revisions.
   // The selector re-runs on every log mutation (including streaming tokens), but its
-  // VALUE (e.g. "12:0:3") changes only when messages are added/removed, the window
-  // shifts, or the log is replaced after an edit/branch switch/reload. Legend State
-  // compares by value, so downstream observers skip per-token content updates.
+  // VALUE (e.g. "12:0:3:0") changes only when messages are added/removed, the window
+  // shifts, the log is replaced, or an in-place update explicitly needs regrouping.
+  // Legend State compares by value, so observers skip per-token content updates.
   const logStructureKey$ = useObservable(() => {
     const count = conversation$?.data.log.get()?.length ?? 0;
     const offset = conversation$?.logOffset?.get() ?? 0;
     const revision = conversation$?.logRevision?.get() ?? 0;
-    return `${count}:${offset}:${revision}`;
+    const groupingRevision = conversation$?.stepGroupingRevision?.get() ?? 0;
+    return `${count}:${offset}:${revision}:${groupingRevision}`;
   });
 
   // Index of the last reply that names its model. Only this value (not the log)
@@ -1731,10 +1732,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
                   {/* What the turn before this message changed in files */}
-                  {msg$.peek()?.role === 'user' &&
-                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                  {startsTurn(fileChanges.turns, msg$.peek()) &&
                     fileChangesRow(
-                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                      turnBefore(
+                        fileChanges.turns,
+                        conversation$.data.log.peek(),
+                        index,
+                        logOffsetValue === 0
+                      )
                     )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
@@ -1798,7 +1803,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           turnBefore(
             fileChanges.turns,
             conversation$?.data.log.peek() ?? [],
-            conversation$?.data.log.peek()?.length ?? 0
+            conversation$?.data.log.peek()?.length ?? 0,
+            logOffsetValue === 0
           )
         )}
 

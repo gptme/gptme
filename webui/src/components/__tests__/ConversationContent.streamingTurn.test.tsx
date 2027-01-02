@@ -39,6 +39,7 @@ type Handlers = {
   onMessageComplete: (message: Message) => void;
   onMessageAdded: (message: Message) => void;
   onStepComplete: () => void;
+  onError: (error: string, message?: Message) => void;
   onToolPending: (id: string, tooluse: { tool: string; content: string }, auto: boolean) => void;
   onToolExecuting: (id: string) => void;
   onToolOutput: (id: string, content: string) => void;
@@ -370,6 +371,30 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     view.rerender(<ConversationContent conversationId={ID} isReadOnly />);
     expect(avatar).toHaveBeenCalled();
     avatar.mockRestore();
+  });
+
+  it('unfolds a saved broken-off reply without replacing the log window', async () => {
+    const view = await renderView();
+    const state = conversations$.get(ID)!;
+    const revision = state.logRevision.peek();
+    act(() => handlers!.onMessageStart());
+    act(() => handlers!.onToken('Once upon a time'));
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Once upon a time [INTERRUPTED]',
+      timestamp: '2026-12-07T10:00:01Z',
+    };
+    // The error row arrives before the event that replaces the streamed text.
+    act(() =>
+      handlers!.onMessageAdded({
+        role: 'system',
+        content: 'Error: Error code: 402 - Payment required',
+        timestamp: '2026-12-07T10:00:02Z',
+      })
+    );
+    act(() => handlers!.onError('Error code: 402 - Payment required', saved));
+    expect(view.getByText(saved.content)).toBeVisible();
+    expect(state.logRevision.peek()).toBe(revision);
   });
 
   it('shows no flashing tool UI for a fast auto-confirmed tool', async () => {

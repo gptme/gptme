@@ -635,7 +635,8 @@ def test_reply_that_keeps_being_cut_off_ends_in_an_error(conversation, monkeypat
 
     assert len(calls) == 2
     assert events[-1]["type"] == "error"
-    assert replies == []
+    # What the last attempt got to, once.
+    assert replies == ["Day 1: [INTERRUPTED]"]
     assert not conversation[1].generating
 
 

@@ -41,6 +41,10 @@ as dates, a presentation by slide with its speaker notes. Nothing extra needs
 installing. A scanned PDF has no text layer; gptme says so instead of sending an
 empty page. The ``read`` tool reads the same files the same way.
 
+The terminal shows only the first and last lines of a long attachment. The model
+gets all of it, up to 100,000 characters per file. Of a longer document it gets
+the beginning, and can search the rest with its tools.
+
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
@@ -121,6 +125,25 @@ prompts: ``gptme --resume "continue"`` sends a follow-up to the latest
 conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 ``gptme --resume -- my-refactor`` if you really intend the ID as prompt text.
+
+A resumed conversation keeps its system prompt. Pass ``--system`` with another
+value to replace it from then on; the earlier messages stay. The same goes for
+``--tools``: the model is told about the tools you resume with.
+``--no-workspace`` and ``--context`` also replace the project files in the prompt,
+but not what earlier messages already contain.
+``--agent-profile default`` ends
+another profile: its instructions go, and so do the tools it brought. A list you
+typed with ``--tools`` stays, even one identical to the profile's. A change you
+made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
+default tools from then on. Conversations saved by older versions don't record
+where their tools came from and keep them.
+
+Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
+workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
+rest of the project or agent context). The previous workspace's context is
+no longer sent; the earlier messages stay.
+A conversation from an older gptme, which didn't record how its prompt was made,
+keeps that prompt and shows a warning; add ``--system full`` to replace it.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.

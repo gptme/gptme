@@ -19,9 +19,11 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
+from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2025,15 +2027,55 @@ def complete_adopted_job(
         _notify_completion(job)
 
 
+# Run before the command of a job that gets a shell's variables on its stdin.
+# They replace the inherited environment, so a variable the shell has unset is
+# gone here too. Bash's own runtime variables stay with the new process. Every
+# declaration is checked individually by checked_restore; no partially restored
+# shell may run the command. The shell's IFS applies after the eval, so expansions
+# there must be quoted.
+# A job that cannot enter the foreground's directory must not run the command in
+# another checkout, so it stops and says why instead of falling back silently.
+_RESTORE_SHELL_STATE = (
+    "builtin set +vx; builtin shopt -u expand_aliases; builtin unset -f declare; "
+    "IFS= builtin read -r -d '' __gptme_state || builtin :; "
+    "builtin exec </dev/null; "
+    'builtin eval "$__gptme_state" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    "__gptme_oldpwd=$(builtin declare -p OLDPWD 2>/dev/null) || __gptme_oldpwd=; "
+    'if ! builtin cd -- "${PWD?}" 2>/dev/null; then '
+    'builtin printf "gptme: could not enter the directory of the foreground '
+    'shell (%s), so the command did not run\\n" "${PWD-}" >&2; '
+    "builtin exit 1; fi; "
+    'builtin unset OLDPWD; builtin eval "$__gptme_oldpwd" || { '
+    'builtin printf "gptme: could not restore the foreground variables, '
+    'so the command did not run\\n" >&2; builtin exit 1; }; '
+    'builtin unset "${!__gptme_@}"\n'
+)
+
+
 def start_background_job(
-    command: str, memory_limit: int | None = None
+    command: str,
+    memory_limit: int | None = None,
+    *,
+    shell_state: bytes | None = None,
 ) -> BackgroundJob:
-    """Start a command as a background job (thread-safe)."""
+    """Start a command as a background job (thread-safe).
+
+    ``shell_state`` is the output of ``declare -p`` in the shell whose variables
+    and working directory the job starts with (see ``ShellSession.variables``).
+    Without it, the job inherits those of the gptme process.
+    """
     conversation_id = _current_conversation_id()
+    if shell_state:
+        from .shell_state import checked_restore
+
+        shell_state = checked_restore(shell_state)
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
-    shell_cmd: list[str] = [bash_cmd(), "-c", command]
+    script = _RESTORE_SHELL_STATE + command if shell_state else command
+    shell_cmd: list[str] = [bash_cmd(), "-c", script]
     if _is_windows:  # pragma: no cover - Windows only
         popen_kwargs.update(process_tree_kwargs())
     else:
@@ -2048,15 +2090,21 @@ def start_background_job(
     # the pinned session workspace, never ``cwd``: binding the live cwd lets
     # ``cd /home`` widen the sandbox to the host's real /home.
     shell_cmd, env = sandbox_shell_cmd(shell_cmd)
-    process = subprocess.Popen(
-        shell_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        cwd=cwd,
-        env=env,
-        **popen_kwargs,
-    )
+    # A file without a name: `ps` shows arguments to everyone, firejail refuses
+    # long environment strings, and a pipe could block on its buffer.
+    with tempfile.TemporaryFile() if shell_state else nullcontext() as stdin:
+        if stdin is not None and shell_state:
+            stdin.write(shell_state)
+            stdin.seek(0)
+        process = subprocess.Popen(
+            shell_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
+            cwd=cwd,
+            env=env,
+            **popen_kwargs,
+        )
     if _is_windows:  # pragma: no cover - Windows only
         track_process_tree(process)
     # A subprocess subagent's parent records the group so it can force the
@@ -2122,6 +2170,30 @@ def running_job_since(conversation_id: str) -> float | None:
     with _job_lock:
         jobs = list(_background_jobs.get(conversation_id, {}).values())
     return max((job.start_time for job in jobs if job.is_running()), default=None)
+
+
+def conversations_awaiting_jobs(started_after: float, ended_after: float) -> set[str]:
+    """Conversations that an idle cleanup must keep for a background job: one that
+    runs and started after the first time, or one that ended after the second time
+    and whose result was not delivered yet, for example to a busy conversation."""
+    with _job_lock, _completion_queue.mutex:
+        queued = {id(job) for job in _completion_queue.queue}
+        undelivered = [
+            (cid, job)
+            for cid, jobs in _background_jobs.items()
+            if cid is not None
+            for job in jobs.values()
+            if not job._completion_notified or id(job) in queued
+        ]
+    return {
+        cid
+        for cid, job in undelivered
+        if (
+            job.start_time > started_after
+            if job.is_running()
+            else (job._end_time or 0) > ended_after
+        )
+    }
 
 
 def cleanup_finished_jobs() -> None:
@@ -2202,8 +2274,21 @@ def running_jobs(conversation_id: str) -> list[BackgroundJob]:
     return [job for job in jobs if job.is_running()]
 
 
-def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
-    """Say that quitting stopped these jobs.
+def take_undelivered_results(conversation_id: str) -> list[Message]:
+    """The results of finished jobs that no step has delivered yet."""
+    with _job_lock:
+        jobs = _take_completed_jobs_locked(conversation_id)
+        # As in jobs_ended_with_session: resuming waits for the user.
+        return [
+            _completion_message(job).replace(metadata={"idle_notification": True})
+            for job in jobs
+        ]
+
+
+def jobs_ended_with_session(
+    jobs: list[BackgroundJob], *, idle_cleanup: bool = False
+) -> Message:
+    """Say that quitting, or a server cleaning up a session, stopped these jobs.
 
     Whoever was told that an app "is running in the background" otherwise finds it
     gone, and neither they nor the model of the resumed conversation know why.
@@ -2214,11 +2299,17 @@ def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
         if len(command) > 200:
             command = command[:200] + " …"
         lines.append(f"- #{job.id}: {command}")
+    if idle_cleanup:
+        intro = "The server cleaned up this conversation's session, which stopped"
+        hint = "Start them again if they are still needed."
+    else:
+        intro = "The gptme session ended, which stopped"
+        hint = (
+            "To keep something running after gptme exits, start it in another terminal."
+        )
     return Message(
         "system",
-        "The gptme session ended, which stopped these background shell jobs:\n\n"
-        + "\n".join(lines)
-        + "\n\nTo keep something running after gptme exits, start it in another terminal.",
+        f"{intro} these background shell jobs:\n\n" + "\n".join(lines) + f"\n\n{hint}",
         # Resuming the conversation waits for the user instead of answering this.
         metadata={"idle_notification": True},
     )

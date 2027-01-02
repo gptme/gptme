@@ -5,9 +5,9 @@ import logging
 import os
 import re
 import socket
-import ssl
 import threading
 import time
+from builtins import ExceptionGroup
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
@@ -38,6 +38,15 @@ from gptme.dirs import get_state_dir
 from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
+from .failure import (
+    _TLS_VERIFICATION_MESSAGE,
+    _describe_http_error,
+    _http_auth_failure_message,
+    _is_tls_verification_error,
+    _www_authenticate_field,  # noqa: F401 - imported from here by the tests
+    describe_start_error,
+    leaf_errors,
+)
 from .imports import _session_workspace, needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -231,6 +240,8 @@ class _StreamableHTTPClient(httpx.AsyncClient):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._tool_status: asyncio.Future[int] | None = None
+        # The first POST failure, retained until this connection is closed.
+        self.post_error: httpx.HTTPError | None = None
 
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         # send() returns after HTTPX has finished handling auth, so an OAuth
@@ -255,7 +266,16 @@ class _StreamableHTTPClient(httpx.AsyncClient):
                 is_tool_request = (
                     isinstance(payload, dict) and payload.get("method") == "tools/call"
                 )
-        response = await super().send(request, **kwargs)
+        try:
+            response = await super().send(request, **kwargs)
+        except httpx.HTTPError as error:
+            if request.method == "POST" and self.post_error is None:
+                self.post_error = error
+            raise
+        if request.method == "POST" and response.is_error and self.post_error is None:
+            self.post_error = httpx.HTTPStatusError(
+                "", request=request, response=response
+            )
         if (
             status is not None
             and not status.done()
@@ -347,29 +367,6 @@ def _is_connection_error(error: Exception) -> bool:
     )
 
 
-def _is_tls_verification_error(error: BaseException) -> bool:
-    """True if this exception (or a nested cause) is a TLS cert verify failure."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return True
-        text = str(current).upper()
-        if "CERTIFICATE_VERIFY_FAILED" in text or "CERTIFICATE VERIFY FAILED" in text:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-_TLS_VERIFICATION_MESSAGE = (
-    "MCP HTTPS TLS verification failed: {reason}. Check the certificate's "
-    "validity and that its hostname matches the URL. If the certificate is "
-    "self-signed or issued by a private CA, set SSL_CERT_FILE to a CA bundle "
-    "that includes the issuing CA."
-)
-
-
 def _httpx_connects_directly(url: str) -> bool:
     """Whether httpx would connect to ``url`` without a proxy, per its own env rules.
 
@@ -428,43 +425,6 @@ def _diagnose_https_tls_failure(url: str) -> str | None:
         return None
 
 
-def _www_authenticate_field(header: str, field_name: str) -> str | None:
-    """Return a WWW-Authenticate parameter value, quoted or unquoted."""
-    # Consume whole quoted strings even for unrelated parameters, so a field
-    # name inside a realm/error description cannot masquerade as a parameter.
-    quoted = r'"(?:\\.|[^"\\])*"'
-    for match in re.finditer(
-        rf"(?:^|[\s,]){re.escape(field_name)}\s*=\s*"
-        rf'(?:({quoted})|([^\s,"]+))|{quoted}',
-        header,
-        re.IGNORECASE,
-    ):
-        if match.group(1) is not None:
-            return re.sub(r"\\(.)", r"\1", match.group(1)[1:-1])
-        if match.group(2) is not None:
-            return match.group(2)
-    return None
-
-
-_HTTP_AUTH_FAILURE_MESSAGE = (
-    "MCP HTTP authentication failed ({status}): the server rejected the request "
-    "before MCP initialization. {detail}"
-)
-_HTTP_AUTH_NO_OAUTH_DETAIL = (
-    "gptme sent only the configured [mcp.servers.headers] values (for example "
-    'Authorization = "Bearer <token>") and did not run the MCP OAuth '
-    "authorization-code flow."
-)
-_HTTP_AUTH_OAUTH_FAILED_DETAIL = (
-    "gptme ran the MCP OAuth authorization-code flow for this server and the "
-    "request was still rejected; the cached token may be expired, revoked, or "
-    "issued for a different resource."
-)
-_HTTP_OAUTH_METADATA_NOTE = (
-    " The server advertised OAuth protected-resource metadata in WWW-Authenticate."
-)
-
-
 def _refused_headers_note(error: Exception, headers: dict[str, str] | None) -> str:
     """Name configured headers without assuming they are rejected credentials.
 
@@ -497,7 +457,23 @@ def _describe_oauth_error(error: Exception) -> str:
         return f"MCP OAuth failed: {error}"
     if isinstance(error, OSError):
         return f"MCP OAuth could not use its token file: {error}"
+    if isinstance(error, MCPOAuthError):
+        return f"MCP OAuth failed: {error}"
     return str(error)
+
+
+def _oauth_failure_message(
+    server_name: str | None, error: Exception, headers: dict[str, str] | None
+) -> str:
+    """Name the server that failed to sign in.
+
+    The recorded-cause paths below build the message themselves instead of
+    letting ``connect()`` wrap the exception, so they must add the server name
+    here: with several HTTP servers, an unprefixed "needs authorization" does
+    not tell the user which one to sign in to.
+    """
+    prefix = f"{server_name}: " if server_name else ""
+    return prefix + _refused_headers_note(error, headers) + _describe_oauth_error(error)
 
 
 def _diagnose_http_auth_failure(
@@ -559,19 +535,7 @@ def _diagnose_http_auth_failure(
             # Only the status and headers matter. Never buffer an error body.
     except (httpx.HTTPError, OSError):
         return None
-    if status not in (401, 403):
-        return None
-    message = _HTTP_AUTH_FAILURE_MESSAGE.format(
-        status=status,
-        detail=(
-            _HTTP_AUTH_OAUTH_FAILED_DETAIL
-            if oauth_attempted
-            else _HTTP_AUTH_NO_OAUTH_DETAIL
-        ),
-    )
-    if www_auth and _www_authenticate_field(www_auth, "resource_metadata"):
-        message += _HTTP_OAUTH_METADATA_NOTE
-    return message
+    return _http_auth_failure_message(status, www_auth, oauth_attempted)
 
 
 def content_item_text(
@@ -934,7 +898,8 @@ class MCPClient:
                     f"{scrub_error(e, self._server_name)}"
                 )
             else:
-                logger.error(
+                # The caller reports it; at error level users read it twice.
+                logger.debug(
                     f"Unexpected MCP error: {scrub_error(e, self._server_name)}"
                 )
             raise
@@ -1116,11 +1081,16 @@ class MCPClient:
         await self.stack.__aenter__()
 
         try:
-            transport = await self.stack.enter_async_context(
-                stdio_client(server_params)
-                if errlog is None
-                else stdio_client(server_params, errlog=errlog)
-            )
+            try:
+                transport = await self.stack.enter_async_context(
+                    stdio_client(server_params)
+                    if errlog is None
+                    else stdio_client(server_params, errlog=errlog)
+                )
+            except OSError as e:
+                raise RuntimeError(
+                    describe_start_error(e, server_params.command, server_params.env)
+                ) from None  # its text quotes the whole command
             read, write = transport
             self._read_stream = read
 
@@ -1272,16 +1242,14 @@ class MCPClient:
             try:
                 await self._close_stack()
             except (asyncio.CancelledError, Exception):
-                logger.debug(
-                    "MCP HTTP stack cleanup failed after cancel",
-                    exc_info=not needs_scrub(self._server_name),
-                )
+                logger.debug("MCP HTTP stack cleanup failed after cancel")
             if self._closing.is_set():
                 raise RuntimeError("MCP client is closed") from None
             if user_interrupted or self._interrupt_ops.is_set():
                 raise
             # Recover the causes we can still identify: an OAuth handler that
-            # gave up (no browser, denied consent), then TLS, then HTTP 401/403.
+            # gave up, then TLS, then the actual POST failure. Probe for auth
+            # only if the real request's error was lost.
             oauth_error = (
                 self._oauth_provider.last_error
                 if self._oauth_provider is not None
@@ -1289,12 +1257,15 @@ class MCPClient:
             )
             if oauth_error is not None:
                 raise RuntimeError(
-                    _refused_headers_note(oauth_error, headers)
-                    + _describe_oauth_error(oauth_error)
+                    _oauth_failure_message(self._server_name, oauth_error, headers)
                 ) from None
             tls_message = await asyncio.to_thread(_diagnose_https_tls_failure, url)
             if tls_message:
                 raise RuntimeError(tls_message) from None
+            failed = cast("_StreamableHTTPClient | None", self._streamable_http_client)
+            if failed is not None and failed.post_error is not None:
+                reason = _describe_http_error(failed.post_error, auth is not None)
+                raise RuntimeError(f"MCP connection failed: {reason}") from None
             auth_message = await asyncio.to_thread(
                 _diagnose_http_auth_failure, url, headers, auth is not None
             )
@@ -1307,8 +1278,43 @@ class MCPClient:
                 "endpoint speaks the expected MCP transport (streamable HTTP or "
                 "SSE), and that any required auth headers are configured."
             ) from None
-        except Exception:
-            await self._close_stack()
+        except Exception as error:
+            try:
+                await self._close_stack()
+            except Exception:
+                # The error that ended the connection is the one to report.
+                logger.debug("MCP HTTP stack cleanup failed after an error")
+            # SSE wraps its failures in an ExceptionGroup instead of cancelling
+            # the handshake like streamable HTTP, and the group's own text only
+            # counts them. Report the recorded OAuth cause first, but only if it
+            # is part of this failure: a historical handler error must not hide
+            # a new network failure.
+            oauth_error = (
+                self._oauth_provider.last_error
+                if self._oauth_provider is not None
+                else None
+            )
+            leaves = leaf_errors(error)
+            others = list(
+                dict.fromkeys(
+                    _describe_http_error(leaf, auth is not None)
+                    for leaf in leaves
+                    if leaf is not oauth_error
+                )
+            )
+            if oauth_error is not None and any(leaf is oauth_error for leaf in leaves):
+                message = _oauth_failure_message(
+                    self._server_name, oauth_error, headers
+                )
+                if others:
+                    message += f"\nThe connection also failed: {'; '.join(others)}"
+                raise RuntimeError(message) from None
+            if isinstance(error, ExceptionGroup):
+                # Keep the original in __context__ for inspection, not in the
+                # rendered diagnostic's traceback.
+                raise RuntimeError(
+                    f"MCP connection failed: {'; '.join(others)}"
+                ) from None
             raise
 
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:

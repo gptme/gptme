@@ -4700,7 +4700,7 @@ class TestRecordUsageCacheTokens:
         assert metadata["usage"]["input_tokens"] == 700
         assert metadata["usage"]["output_tokens"] == 120
         assert metadata["usage"]["cache_read_tokens"] == 200
-        assert "cache_creation_tokens" not in metadata["usage"]
+        assert metadata["usage"]["cache_creation_tokens"] == 0
 
 
 @pytest.mark.parametrize(
@@ -6683,6 +6683,38 @@ def _stream_text(
 
 
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+
+
+def test_stream_chat_completions_remembers_ids_before_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = _stream_text(
+        monkeypatch,
+        [
+            {
+                "tool_calls": [
+                    {"index": 0, "type": "function", "id": "call_a"},
+                    {"index": 1, "type": "function", "id": "call_b"},
+                ]
+            },
+            {"tool_calls": [{"index": 0, "function": {"name": "shell"}}]},
+            {"tool_calls": [{"index": 1, "function": {"name": "shell"}}]},
+            {
+                "tool_calls": [
+                    {"index": 1, "function": {"arguments": '{"command":"pwd"}'}}
+                ]
+            },
+            {
+                "tool_calls": [
+                    {"index": 0, "function": {"arguments": '{"command":"ls"}'}}
+                ]
+            },
+        ],
+        _GEMINI_MODEL,
+    )
+    assert (
+        text == '\n@shell(call_a): {"command":"ls"}\n@shell(call_b): {"command":"pwd"}'
+    )
 
 
 def test_stream_chat_completions_keeps_interleaved_arguments_with_their_call(

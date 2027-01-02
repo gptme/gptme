@@ -158,7 +158,7 @@ export interface GenerateCallbacks {
   onToken?: (token: string) => void;
   onComplete?: (message: Message) => void;
   onToolOutput?: (message: Message) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, message?: Message) => void;
 }
 
 /** A failed model request that the server is about to attempt again. */

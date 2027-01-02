@@ -70,7 +70,7 @@ new Vue({
           name: CHAT_NAME,
           messages: CHAT_DATA.length,
           modified:
-            new Date(CHAT_DATA[CHAT_DATA.length - 1].timestamp).getTime() /
+            new Date(CHAT_DATA[CHAT_DATA.length - 1]?.timestamp).getTime() /
             1000,
         },
       ];

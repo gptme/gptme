@@ -149,6 +149,9 @@ def test_waiting_approvals_return_after_restart(client, reply, tool_format, coun
         assert header.startswith("Not run")
         assert new["tooluse"] == old["tooluse"]
         assert new["auto_confirm"] is False
+    # The step ran with streaming off, and so will its continuation.
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    assert [t.stream for t in session.pending_tools.values()] == [False] * count
     # A second viewer sees the same cards, not copies.
     again = _connect(client, conversation_id)["pending_tools"]
     assert [t["tool_id"] for t in again] == [t["tool_id"] for t in before]

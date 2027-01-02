@@ -261,6 +261,11 @@ def empty_reply_ends_turn(enabled: bool = True) -> Iterator[None]:
         _empty_reply_ends_turn.reset(token)
 
 
+def empty_reply_is_final(error: EmptyStreamError) -> bool:
+    """Whether the caller accepts this empty reply as the end of the turn."""
+    return error.normal_finish and (_empty_reply_ends_turn.get() or error.empty_message)
+
+
 def get_recovery_budget() -> RecoveryBudget | None:
     """Return the current generation's shared budget, if any."""
     return _budget.get()
@@ -763,11 +768,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
         # output: replaying the same request re-bills and repeats the cut-off.
         # (native_finish_reason: gemini-4-neon 11/11 identical attempts)
         return False
-    if (
-        isinstance(error, EmptyStreamError)
-        and (_empty_reply_ends_turn.get() or error.empty_message)
-        and error.normal_finish
-    ):
+    if isinstance(error, EmptyStreamError) and empty_reply_is_final(error):
         # The caller accepts an empty reply as the model ending its turn (e.g.
         # gpt-6.1-sol after its last tool result, with no `complete` tool):
         # replaying it repeats the same empty answer up to the attempt limit.
@@ -825,6 +826,7 @@ def recover_generation(generate: Callable[[], T]) -> T:
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .partial_reply import pass_on_partial_reply
     from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
@@ -898,27 +900,33 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     f". {reason}" if reason else "",
                 )
-                callback = _notification.get()
-                if callback is not None:
-                    callback(notice)
-                # Consumer reset can itself take time; never begin a wait or a
-                # provider attempt after the monotonic budget has expired.
-                if delay >= budget.deadline - time.monotonic():
-                    raise
-                # The third argument (abort predicate) makes the wait end as
-                # soon as Stop or a subagent cancel arrives instead of
-                # sleeping out the delay.
-                if (
-                    backoff_wait(delay, generation, retry_wait_aborted)
-                    or time.monotonic() >= budget.deadline
-                ):
-                    # If the wait ended because of Stop, surface that signal
-                    # instead of the provider error so the caller cancels.
-                    check_generation_gate()
-                    if request_aborted():
-                        raise RequestAborted(
-                            "Subagent cancelled during provider retry"
-                        ) from error
+                try:
+                    callback = _notification.get()
+                    if callback is not None:
+                        callback(notice)
+                    # Consumer reset can itself take time; never begin a wait or a
+                    # provider attempt after the monotonic budget has expired.
+                    if delay >= budget.deadline - time.monotonic():
+                        raise
+                    # The third argument (abort predicate) makes the wait end as
+                    # soon as Stop or a subagent cancel arrives instead of
+                    # sleeping out the delay.
+                    if (
+                        backoff_wait(delay, generation, retry_wait_aborted)
+                        or time.monotonic() >= budget.deadline
+                    ):
+                        # If the wait ended because of Stop, surface that signal
+                        # instead of the provider error so the caller cancels.
+                        check_generation_gate()
+                        if request_aborted():
+                            raise RequestAborted(
+                                "Subagent cancelled during provider retry"
+                            ) from error
+                        raise
+                except KeyboardInterrupt as interrupt:
+                    # No newer attempt began, so the broken-off text is still
+                    # the last thing the reader saw: keep it with the stop.
+                    pass_on_partial_reply(error, interrupt)
                     raise
     finally:
         _recovering.reset(token)

@@ -2327,7 +2327,7 @@ requires-dist = [
     { name = "markdownify", marker = "extra == 'browser'", specifier = ">=1.2,<2" },
     { name = "matplotlib", marker = "extra == 'all'" },
     { name = "matplotlib", marker = "extra == 'datascience'" },
-    { name = "mcp", specifier = ">=1.28.1,<2" },
+    { name = "mcp", specifier = ">=1.30.0,<2" },
     { name = "numpy", marker = "extra == 'all'" },
     { name = "numpy", marker = "extra == 'datascience'" },
     { name = "openai", specifier = ">=3.66,<4" },

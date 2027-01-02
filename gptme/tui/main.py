@@ -39,6 +39,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
+from ..util.interrupt import ending_on_termination
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -620,10 +621,12 @@ def main(
         if is_existing
         else get_prompt(
             get_tools(),
+            prompt=(config.project.system if config.project else None) or "full",
             tool_format=config.chat.tool_format,
             interactive=True,
             model=config.chat.model,
             workspace=workspace_path,
+            agent_path=config.chat.agent,
         )
     )
 
@@ -634,11 +637,13 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
-    # A resume keeps the persisted system prompt. When -m switched the model,
-    # append a replacement prompt for the new model/tool format, as /model does.
+    # A resume keeps the persisted system prompt. When -m switched the model, or
+    # --tools names other tools, append a replacement prompt, as the CLI does.
     if is_existing:
         # init() may have reloaded the config after API key entry.
-        get_config()._cli_resume_prompt = ResumePromptArgs()
+        get_config()._cli_resume_prompt = ResumePromptArgs(
+            tools_given=tool_allowlist is not None
+        )
         append_cli_resume_prompt(
             manager, model=config.chat.model, tool_format=config.chat.tool_format
         )
@@ -654,17 +659,18 @@ def main(
         experimental_jelly_errors=experimental_jelly_errors,
         initial_prompts=group_prompt_args(prompts),
     )
-    if inline:
-        _print_history(manager)
-        # mouse=False leaves wheel scrolling to the terminal (native scrollback)
-        app.run(inline=True, inline_no_clear=True, mouse=False)
-    else:
-        app.run()
-    with _quiet_sigint_during_shutdown():
-        # SESSION_END before re-exec: _do_restart never returns
-        _finish_session(app, logdir.name)
-        print(f"Conversation saved: {logdir.name}")
-        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with ending_on_termination(app.stop_turn):
+        if inline:
+            _print_history(manager)
+            # mouse=False leaves wheel scrolling to the terminal (native scrollback)
+            app.run(inline=True, inline_no_clear=True, mouse=False)
+        else:
+            app.run()
+        with _quiet_sigint_during_shutdown():
+            # SESSION_END before re-exec: _do_restart never returns
+            _finish_session(app, logdir.name)
+            print(f"Conversation saved: {logdir.name}")
+            print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 

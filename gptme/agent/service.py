@@ -276,8 +276,23 @@ WantedBy=timers.target
                 )
                 self._undo_install(name, previous, was_disabled)
                 return False
+            if command == ("daemon-reload",) and self._is_rejected(name):
+                logger.error(
+                    "systemd can't run a script at this path: %s. A backslash, a "
+                    "quote or a tab in a folder's name does that; rename the folder.",
+                    workspace,
+                )
+                self._undo_install(name, previous, was_disabled)
+                return False
 
         return True
+
+    def _is_rejected(self, name: str) -> bool:
+        """Whether systemd refuses the service file. The timer starts all the same."""
+        shown = self._run_systemctl(
+            "show", f"gptme-agent-{name}.service", "--property=LoadState"
+        )
+        return shown.stdout.strip() == "LoadState=bad-setting"
 
     def _undo_install(
         self, name: str, previous: dict[Path, str | None], was_disabled: bool
@@ -356,7 +371,8 @@ WantedBy=timers.target
         result = self._run_systemctl(
             "show",
             f"gptme-agent-{name}.service",
-            "--property=ActiveState,SubState,MainPID,ExecMainExitTimestamp,ExecMainStatus",
+            "--property=LoadState,ActiveState,SubState,MainPID,"
+            "ExecMainExitTimestamp,ExecMainStatus",
         )
         if result.returncode != 0:
             return None
@@ -366,6 +382,9 @@ WantedBy=timers.target
             for line in result.stdout.strip().split("\n")
             if "=" in line
         )
+        # `systemctl show` succeeds for a unit that doesn't exist, too
+        if props.get("LoadState") == "not-found":
+            return None
 
         # Check timer
         timer_result = self._run_systemctl(
