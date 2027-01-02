@@ -8,6 +8,7 @@ import json
 import os
 import re
 import traceback
+from builtins import BaseExceptionGroup
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
@@ -490,3 +491,58 @@ def describe_provider_failure(error: BaseException) -> str:
         or describe_out_of_memory(error)
         or _provider_text(error)
     )
+
+
+# What Python itself writes in a traceback, also inside an exception group: an entry
+# for a line of code, or a whole heading.
+_PYTHON_TEXT = re.compile(
+    r'[ |]*  File "|[\s|+-]*(?:'
+    r"(?:Exception Group )?Traceback \(most recent call last\):"
+    r"|During handling of the above exception, another exception occurred:"
+    r"|The above exception was the direct cause of the following exception:"
+    r")[\s|]*\Z"
+)
+
+
+def traceback_without_sent_keys(error: BaseException) -> str | None:
+    """The traceback of *error* with the keys taken out, or None if it has none.
+
+    It also prints the errors that led to *error*, and each can carry its own key.
+    Python's own lines stay as they are: a made-up key such as "x" is in most of them.
+    """
+    errors: list[BaseException] = [error]
+    for e in errors:  # grows while it runs
+        linked = [e.__cause__, e.__context__]
+        if isinstance(e, BaseExceptionGroup):
+            linked += e.exceptions
+        errors += [x for x in linked if x and not any(x is seen for seen in errors)]
+
+    # The name of an error's type opens the line that carries its message, and
+    # belongs to Python too ("requests.exceptions.HTTPError: ...").
+    names = {
+        name
+        for e in errors
+        for name in (
+            type(e).__qualname__,
+            f"{type(e).__module__}.{type(e).__qualname__}",
+        )
+    }
+    type_name = re.compile(
+        rf"(?m)^([ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$))"
+    )
+
+    def without_keys(text: str) -> str:
+        for e in errors:
+            text = without_sent_key(text, getattr(e, PROVIDER_ATTR, ""), e)
+        return text
+
+    original = traceback.format_exception(error)
+    parts = list(original)
+    for i, part in enumerate(parts):
+        if not _PYTHON_TEXT.match(part):
+            # Odd indices are the type names the split keeps; the rest is message.
+            pieces = type_name.split(part)
+            parts[i] = "".join(
+                p if n % 2 else without_keys(p) for n, p in enumerate(pieces)
+            )
+    return "".join(parts) if parts != original else None

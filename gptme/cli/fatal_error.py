@@ -117,7 +117,10 @@ def _is_users_to_fix(e: BaseException) -> bool:
 
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
-    from ..llm.credential_errors import describe_missing_model
+    from ..llm.credential_errors import (
+        describe_missing_model,
+        traceback_without_sent_keys,
+    )
 
     if is_setup_error(e) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
@@ -130,7 +133,11 @@ def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
 
     logger.error("Fatal error occurred")
     if verbose:
-        logger.error(e, exc_info=e)
+        if redacted := traceback_without_sent_keys(e):
+            # The server repeated the key. As text, or the handler formats it again.
+            logger.error(redacted)
+        else:
+            logger.error(e, exc_info=e)
         if advice := describe_missing_model(e):
             logger.error(advice)
         return
