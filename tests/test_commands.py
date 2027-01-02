@@ -660,12 +660,13 @@ def test_summarize_reads_the_whole_conversation(
     assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
 
 
-def test_summarize_ends_for_a_tiny_context():
+@pytest.mark.parametrize("context", [0, 30, 100, 400])
+def test_summarize_ends_for_a_tiny_context(context):
     """Shortening stopped making progress once the marker was most of the text."""
     from gptme.llm import _summarize_whole
     from gptme.llm.models import ModelMeta
 
-    model = ModelMeta("openai", "gpt-4o-mini", context=100)
+    model = ModelMeta("openai", "gpt-4o-mini", context=context)
     with (
         patch("gptme.llm.get_default_model_summary", return_value=model),
         patch("gptme.llm._summarize_str", side_effect=lambda s: s),
