@@ -139,6 +139,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     set_workspace_cwd as set_workspace_cwd,
 )
+from . import shell_tty
 from .base import (
     Parameter,
     ToolSpec,
@@ -1314,9 +1315,7 @@ class ShellSession:
                 protected_pids=protected_pids if self.process is process else None,
                 reset_errexit=reset_errexit,
             )
-            # A TTY command uses a separate Bash; wait for this call's first
-            # persistent-shell command before consuming the reset.
-            reset_errexit = reset_errexit and self._command_needs_tty(cmd)
+            reset_errexit = False
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
@@ -1359,31 +1358,7 @@ class ShellSession:
         """Check whether one command is routed through the interactive TTY path."""
         if not self._can_use_tty():
             return False
-        # Check for sudo without -S (stdin password) or -n (non-interactive)
-        try:
-            parts = shlex.split(command)
-        except ValueError:
-            return False
-        # Find sudo in the command (may be preceded by env vars)
-        for i, part in enumerate(parts):
-            if "=" in part:
-                continue  # Skip env var assignments
-            if part == "sudo":
-                # Check if -S or -n flags are present (they disable TTY need)
-                # Also handle combined short flags like -Sn, -nS, -uS
-                remaining = parts[i + 1 :]
-                flags = [p for p in remaining if p.startswith("-")]
-                for flag in flags:
-                    if flag in ("--stdin", "--non-interactive"):
-                        return False
-                    # Check combined short flags (e.g. -Sn, -nS, -uS)
-                    if flag.startswith("-") and not flag.startswith("--"):
-                        chars = flag[1:]
-                        if "S" in chars or "n" in chars:
-                            return False
-                return True
-            break  # First non-env-var token is not sudo
-        return False
+        return shell_tty.asks_for_password(command)
 
     def _run_with_tty(
         self,
@@ -1392,11 +1367,13 @@ class ShellSession:
         timeout: float | None = None,
         *,
         trim_output: bool = True,
+        state_path: str | None = None,
     ) -> tuple[int | None, str, str]:
         """Run a command with /dev/tty as stdin for interactive password prompts (e.g. sudo).
 
         Used for commands like sudo that need a real terminal to prompt for passwords.
-        Runs as a separate subprocess in the current working directory.
+        Runs as a separate subprocess in the current working directory, with the
+        shell state saved in ``state_path``, which then holds the state afterwards.
         """
         logger.debug(f"Shell: Running with TTY stdin: {command[:200]}")
         try:
@@ -1429,6 +1406,8 @@ class ShellSession:
                     "PYTHONUNBUFFERED": "1",
                 }
             )
+            if state_path is not None:
+                command = shell_tty.with_state(command, state_path)
             shell_cmd = ["bash", "-c", command]
             if self._memory_limit is not None:
                 shell_cmd = apply_memory_limit(shell_cmd, self._memory_limit)
@@ -1646,12 +1625,12 @@ class ShellSession:
         tty = self._command_needs_tty(command)
         outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
-            # This statement runs in a separate bash, whose last argument cannot
-            # be recovered here. Clear the persistent value before running it,
-            # even if it fails or is interrupted, rather than reuse a stale path.
-            self._run_pipe("builtin : ''", output=False)
-            return self._run_with_tty(
-                command, output=output, timeout=timeout, trim_output=False
+            return self._run_with_tty_and_state(
+                command,
+                output=output,
+                timeout=timeout,
+                protected_pids=protected_pids,
+                reset_errexit=reset_errexit,
             )
         result = self._run_pipe(
             command,
@@ -1664,6 +1643,46 @@ class ShellSession:
         # Idle again: a Ctrl+C before the next statement must not kill Bash, unless
         # this was the setup of a restart inside `outer`. An interrupt skips this.
         self._statement_in_shell = outer
+        return result
+
+    def _run_with_tty_and_state(
+        self,
+        command: str,
+        *,
+        output: bool,
+        timeout: float | None,
+        protected_pids: dict[int, int | None] | None,
+        reset_errexit: bool,
+    ) -> tuple[int | None, str, str]:
+        """Run a command in a Bash with a terminal as if this shell had run it."""
+        # The last argument of this command cannot be recovered here. Clear the
+        # persistent value before running it, even if it fails or is interrupted,
+        # rather than reuse a stale path.
+        clear_last_arg = "builtin : ''"
+        with tempfile.NamedTemporaryFile(prefix="gptme-sudo-state-") as state:
+            status, _, _ = self._run_pipe(
+                f"{shell_tty.save_state(state.name)}; {clear_last_arg}",
+                output=False,
+                protected_pids=protected_pids,
+                reset_errexit=reset_errexit,
+            )
+            if not shell_tty.is_complete(state.name):
+                # With its variables empty, the command could mean something else.
+                notice = "[gptme] Not run: could not pass on the shell's variables.\n"
+                return status or -1, "", notice
+            result = self._run_with_tty(
+                command,
+                output=output,
+                timeout=timeout,
+                trim_output=False,
+                state_path=state.name,
+            )
+            if shell_tty.is_complete(state.name):
+                self._run_pipe(
+                    f"{shell_tty.load_state(state.name)}; {clear_last_arg}",
+                    output=False,
+                    reset_errexit=False,
+                )
         return result
 
     def _run_pipe(
