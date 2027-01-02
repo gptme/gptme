@@ -265,8 +265,14 @@ def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> s
     return ",".join(tools)
 
 
-def _compose_relative_tool_specs(base: str, spec: str) -> str:
+def _compose_relative_tool_specs(
+    base: str, spec: str, *, patterns_override: bool = False
+) -> str:
     """Compose two default-relative selectors, with the CLI winning conflicts.
+
+    A base exclusion yields to a CLI addition of its exact name; with
+    ``patterns_override`` also to a pattern that matches it. A profile keeps
+    refusing that pattern, so only a configured setting passes the option.
 
     In the stored single-string syntax, ``-shell,save`` excludes both names;
     only an explicit plus (``-shell,+save``) adds save. This is not the CLI
@@ -277,7 +283,8 @@ def _compose_relative_tool_specs(base: str, spec: str) -> str:
     out = [
         t
         for t in relative_spec_exclusions(base)
-        if t not in added and not any(fnmatchcase(t, a) for a in added)
+        if t not in added
+        and not (patterns_override and any(fnmatchcase(t, a) for a in added))
     ]
     out += [t for t in excluded if t not in out]
     extra = [t for t in relative_spec_additions(base) if t not in excluded]
@@ -318,7 +325,7 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
         kept += [t for t in relative_spec_additions(spec) if t not in kept]
         _reject_overlapping_profile_exclusions(kept, excluded)
         return ",".join(kept)
-    return _compose_relative_tool_specs(base, spec)
+    return _compose_relative_tool_specs(base, spec, patterns_override=True)
 
 
 def _reject_overlapping_profile_exclusions(
