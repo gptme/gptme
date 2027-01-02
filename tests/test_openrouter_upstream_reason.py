@@ -270,10 +270,14 @@ def test_control_characters_from_the_host_are_not_shown() -> None:
     assert "H: oops" in shown
 
 
-def test_a_remote_host_out_of_memory_is_retried() -> None:
+@pytest.mark.parametrize(
+    "base_url",
+    ["https://openrouter.ai/api/v1", "https://auth.gptme.ai/functions/v1/messages"],
+)
+def test_a_remote_host_out_of_memory_is_retried(base_url: str) -> None:
     """It is not the user's own model server, so not for them to fix."""
     raw = "llama runner process has terminated: signal: killed"
-    error = _error({"raw": raw, "provider_name": "Host"}, status=500)
+    error = _error({"raw": raw, "provider_name": "Host"}, status=500, base_url=base_url)
     assert raw in _shown(error)
     assert is_transient_provider_error(error)
 

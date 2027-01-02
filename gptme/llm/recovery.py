@@ -499,28 +499,17 @@ _OUT_OF_MEMORY_RE = re.compile(
 
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
-    if _openrouter_upstream_reason(getattr(error, "body", None)):
-        from ..config import get_config
-
-        request = getattr(error, "request", None)
-        url = getattr(request, "url", None)
-        if getattr(url, "host", None) == "openrouter.ai":
-            return False  # a remote host's memory, so a retry can help
-        # init() routes proxyable providers through this /messages base.
-        # Match the path too: a separate local model on the same origin
-        # still needs local OOM advice.
-        proxy_url = get_config().get_env("LLM_PROXY_URL")
-        if proxy_url:
-            proxy_url = proxy_url.rstrip("/")
-            if not proxy_url.endswith("/messages"):
-                proxy_url += "/messages"
-            if str(url).startswith(proxy_url + "/"):
-                return False
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        inner = body["error"] if isinstance(body.get("error"), dict) else body
+        metadata = inner.get("metadata")
+        # OpenRouter names the remote host here, also through a proxy or
+        # gptme.ai. That host's memory is not the user's, and a retry can help.
+        if isinstance(metadata, dict) and metadata.get("provider_name"):
+            return False
     return getattr(error, "status_code", None) == 500 and bool(
         # The text can be just the code, the reason in the body is cut when long.
-        _OUT_OF_MEMORY_RE.search(
-            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
-        )
+        _OUT_OF_MEMORY_RE.search(f"{error} {_reason_in_body(body)}")
     )
 
 
