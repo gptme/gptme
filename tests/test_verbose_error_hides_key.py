@@ -270,15 +270,73 @@ def test_checking_a_key_hides_it_only_in_the_words_of_the_provider(monkeypatch):
 
 
 @pytest.fixture
+def inherited_prefixed_proxy_key(monkeypatch, request):
+    """A proxy credential already in the environment, under either name."""
+    key_name, url_name = request.param
+    monkeypatch.setenv(key_name, "sk-inherited-proxy")
+    monkeypatch.setenv(url_name, "https://proxy.example/messages")
+
+
+@pytest.fixture
 def unsendable_openrouter_key(monkeypatch):
     """A line break in the key: requests quotes the whole header."""
     monkeypatch.setenv("OPENROUTER_API_KEY", f"{KEY}\n{KEY}")
     monkeypatch.delenv("GPTME_OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    # get_env reads GPTME_LLM_PROXY_API_KEY before LLM_PROXY_API_KEY. With a
+    # proxy URL, either name would be sent instead of the key above.
+    for name in ("LLM_PROXY_API_KEY", "LLM_PROXY_URL"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
     llm_openai.get_available_models.cache_clear()
     llm_openai.forget_catalog_failure()
     yield
     llm_openai.forget_catalog_failure()
+
+
+@pytest.fixture
+def unsendable_key_despite_inherited_proxy(
+    inherited_prefixed_proxy_key, unsendable_openrouter_key
+):
+    """The inherited proxy is set first, then the listing fixture clears it."""
+
+
+@pytest.mark.parametrize(
+    "inherited_prefixed_proxy_key",
+    [
+        ("GPTME_LLM_PROXY_API_KEY", "LLM_PROXY_URL"),
+        ("GPTME_LLM_PROXY_API_KEY", "GPTME_LLM_PROXY_URL"),
+    ],
+    indirect=True,
+)
+def test_listing_models_uses_the_broken_key_not_an_inherited_proxy(
+    monkeypatch, caplog, unsendable_key_despite_inherited_proxy
+):
+    """``get_env`` reads ``GPTME_LLM_PROXY_API_KEY`` before the bare name.
+
+    With a proxy URL, that key would be sent instead of the one with a line break.
+    """
+    seen = {}
+    real_get = requests.get
+
+    def spy(url, headers=None, timeout=None, **kwargs):
+        seen["url"] = url
+        seen["headers"] = dict(headers or {})
+        if url != "https://openrouter.ai/api/v1/models":
+            raise requests.ConnectionError(f"refused {url}")
+        return real_get(url, headers=headers, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(requests, "get", spy)
+    with (
+        caplog.at_level("ERROR", logger="gptme.llm.llm_openai"),
+        pytest.raises(requests.RequestException),
+    ):
+        llm_openai.get_available_models("openrouter")
+
+    assert seen["url"] == "https://openrouter.ai/api/v1/models"
+    assert seen["headers"]["Authorization"].startswith(f"Bearer {KEY}\n")
+    assert "sk-inherited-proxy" not in caplog.text
+    assert KEY not in caplog.text
+    assert "Failed to retrieve models" in caplog.text
 
 
 def test_listing_models_does_not_show_the_key(caplog, unsendable_openrouter_key):
