@@ -1710,6 +1710,7 @@ def test_relative_flag_on_a_resumed_conversation_ignores_the_setting(
         ("-shell", "+read", ["-shell,+read"]),
         ("-shell", "-save", ["-shell,save"]),
         ("-shell", "+shell", ["+shell"]),
+        ("+vision", "-save", ["-save,+vision"]),
         (None, "-shell", ["-shell"]),  # no list of its own: the defaults
     ],
 )
@@ -1722,7 +1723,7 @@ def test_relative_flag_on_a_resume_changes_the_conversations_tools(
     resumed = _setup(tmp_path, flag, True)
     assert resumed.chat
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == saved
-    if flag != "+shell":
+    if start != "+vision" and flag != "+shell":
         assert "shell" not in (resumed.chat.tools or [])
 
     # The next plain resume has the same tools.
@@ -1730,6 +1731,21 @@ def test_relative_flag_on_a_resume_changes_the_conversations_tools(
     again = _setup(tmp_path, None, True)
     assert again.chat
     assert set(again.chat.tools or []) == set(resumed.chat.tools or [])
+
+
+def test_relative_flags_on_two_resumes_after_a_configured_start(tmp_path, monkeypatch):
+    """Each flag changes what the last run saved; the setting only starts it."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    for flag, tools in [
+        (None, ["read", "save"]),
+        ("-save", ["read"]),
+        ("+save", ["read", "save"]),
+    ]:
+        clear_tools()
+        config = _setup(tmp_path, flag, True)
+        assert config.chat
+        assert config.chat.tools == tools
+        assert ChatConfig.from_logdir(tmp_path / "logs").tools == tools
 
 
 @pytest.mark.parametrize(
