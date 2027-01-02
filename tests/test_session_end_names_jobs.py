@@ -64,5 +64,5 @@ def test_a_server_session_adds_no_note(end_session):
 def test_a_server_closing_an_idle_conversation_adds_a_note(end_session):
     start_background_job("sleep 60")
     (note,) = end_session(server_managed=True, idle_cleanup=True)
-    assert "closed this idle conversation" in note.content
+    assert "cleaned up" in note.content
     assert "- #1: sleep 60" in note.content

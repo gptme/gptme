@@ -2270,7 +2270,7 @@ def running_jobs(conversation_id: str) -> list[BackgroundJob]:
 def jobs_ended_with_session(
     jobs: list[BackgroundJob], *, idle_cleanup: bool = False
 ) -> Message:
-    """Say that quitting, or a server closing an idle conversation, stopped these jobs.
+    """Say that quitting, or a server cleaning up a session, stopped these jobs.
 
     Whoever was told that an app "is running in the background" otherwise finds it
     gone, and neither they nor the model of the resumed conversation know why.
@@ -2282,7 +2282,7 @@ def jobs_ended_with_session(
             command = command[:200] + " …"
         lines.append(f"- #{job.id}: {command}")
     if idle_cleanup:
-        intro = "The server closed this idle conversation, which stopped"
+        intro = "The server cleaned up this conversation's session, which stopped"
         hint = "Start them again if they are still needed."
     else:
         intro = "The gptme session ended, which stopped"

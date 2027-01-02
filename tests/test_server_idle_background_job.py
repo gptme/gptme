@@ -51,7 +51,7 @@ def test_idle_cleanup_waits_for_a_running_job(idle_job, client):
     sb._purge_completion_queue({cid})
     SessionManager.clean_inactive_sessions()
     assert not SessionManager.get_sessions_for_conversation(cid)
-    assert "closed this idle conversation" not in _last_message(client, cid)
+    assert "cleaned up" not in _last_message(client, cid)
 
 
 def test_idle_cleanup_names_a_job_it_stops_after_a_day(idle_job, client):
