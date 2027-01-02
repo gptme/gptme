@@ -461,11 +461,15 @@ def commit_leftovers(worktree_path: Path) -> bool:
         ).stdout
 
     try:
-        branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
+        branch = _owned_branch(worktree_path)
         head = git("symbolic-ref", "--quiet", "HEAD").strip()
         # `git add` runs `git status` in a submodule, under its own config.
-        if head != f"refs/heads/{branch.strip()}" or _submodules_have_files(
-            worktree_path
+        # The marker's first line is the branch. A later line is the opening
+        # commit, and must not become part of the name.
+        if (
+            not branch
+            or head != f"refs/heads/{branch}"
+            or _submodules_have_files(worktree_path)
         ):
             return False
         # Committing would complete the operation the subagent left unfinished.
@@ -660,6 +664,19 @@ def create_worktree(
     return worktree_path
 
 
+def _marker_lines(worktree_path: Path) -> list[str]:
+    return (
+        _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").splitlines()
+    )
+
+
+def _owned_branch(worktree_path: Path) -> str | None:
+    """Branch gptme created, the first line of the ownership marker."""
+    lines = _marker_lines(worktree_path)
+    name = lines[0].strip() if lines else ""
+    return name or None
+
+
 def _opening_commit(worktree_path: Path) -> str | None:
     """The commit this worktree was created from, if the marker recorded one.
 
@@ -667,11 +684,7 @@ def _opening_commit(worktree_path: Path) -> str | None:
     commit was recorded has no second line.
     """
     try:
-        lines = (
-            _worktree_branch_marker(worktree_path)
-            .read_text(encoding="utf-8")
-            .splitlines()
-        )
+        lines = _marker_lines(worktree_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return None
     if len(lines) < 2 or not lines[1].strip():
@@ -830,14 +843,7 @@ def cleanup_worktree(
     # basename nor the current HEAD identifies the branch gptme created.
     branch_name: str | None = None
     try:
-        marker_lines = (
-            _worktree_branch_marker(worktree_path)
-            .read_text(encoding="utf-8")
-            .splitlines()
-        )
-        # First line only. A second line is the opening commit, not the name.
-        branch_name = marker_lines[0].strip() if marker_lines else ""
-        branch_name = branch_name or None
+        branch_name = _owned_branch(worktree_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(
             f"Worktree branch ownership unavailable; leaving branch refs alone: {e}"

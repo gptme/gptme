@@ -8,6 +8,7 @@ import pytest
 from gptme.tools.subagent.types import preserved_notice
 from gptme.util.git_worktree import (
     cleanup_worktree,
+    commit_leftovers,
     create_worktree,
     get_git_root,
     has_changes,
@@ -609,6 +610,24 @@ def test_cleanup_keeps_a_recreated_branch_when_head_reflog_is_gone(
         check=True,
     ).stdout
     assert "sub" in contained
+
+
+def test_commit_leftovers_uses_the_branch_name_above_the_opening_commit(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Uncommitted files still land on the branch when the marker has two lines."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    (wt / "left.py").write_text("x = 1\n")
+
+    assert commit_leftovers(wt) is True
+    committed = subprocess.run(
+        ["git", "show", "--format=", "--name-only", "HEAD"],
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "left.py" in committed.splitlines()
 
 
 def test_cleanup_does_not_keep_an_untouched_branch_from_another_worktree(
