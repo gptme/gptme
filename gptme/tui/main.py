@@ -708,9 +708,10 @@ def main(
             app.run()
         with _quiet_sigint_during_shutdown():
             # SESSION_END before re-exec: _do_restart never returns
-            _finish_session(app, logdir.name)
-            print(f"Conversation saved: {logdir.name}")
-            print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+            name = app.manager.logdir.name  # another one after /fork
+            _finish_session(app, name)
+            print(f"Conversation saved: {name}")
+            print(f"Resume with: gptme-tui -n {name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 
