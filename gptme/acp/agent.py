@@ -36,8 +36,8 @@ from ..hooks.guardrails import (
 )
 from ..hooks.registry import HookRegistry, get_registry, set_registry
 from ..hooks.types import emit_turn_blocked
-from ..init import init
-from ..llm.models import ModelMeta, get_default_model, set_default_model
+from ..init import init, with_context_length
+from ..llm.models import get_default_model, get_model, set_default_model
 from ..logmanager import LogManager, get_conversations
 from ..model_attestation import record_runtime_selection
 from ..profiles import is_read_only_profile
@@ -116,6 +116,8 @@ class _AcpTurn:
     completed: list[Message] = field(default_factory=list)
     # Open while the worker runs a tool, so that Stop ends the tool as well.
     tool: ToolInterrupt = field(default_factory=ToolInterrupt)
+    # While hooks run that write to the log themselves. Nobody else may write then.
+    hooks_write_log: bool = False
 
     def cancel(self) -> None:
         self.cancelled.set()
@@ -474,8 +476,6 @@ class GptmeAgent:
         self._initialized = False
         self._init_error: str | None = None
         self._model: str | None = None
-        # As initialize() resolved it, with GPTME_CONTEXT_LENGTH applied.
-        self._model_meta: ModelMeta | None = None
         self._tools: list[Any] | None = None
         # Per-session model overrides (populated from per-project gptme.toml)
         self._session_models: dict[str, str | None] = {}
@@ -525,8 +525,7 @@ class GptmeAgent:
 
     def _use_model(self, model: str) -> None:
         """Make ``model`` the default of this task, as each request runs in its own."""
-        meta = self._model_meta
-        set_default_model(meta if meta and meta.full == model else model)
+        set_default_model(with_context_length(get_model(model)))
 
     def _session_is_finishing(self, session_id: str) -> bool:
         """Whether a cancelled conversation still has a writer or cleanup owner."""
@@ -1098,7 +1097,6 @@ class GptmeAgent:
                 # `.full`, not "provider/model": custom providers resolve to
                 # provider="unknown" with the qualified name in `model`.
                 self._model = resolved.full
-                self._model_meta = resolved
             # Store tools for re-setting in other handler contexts
             self._tools = get_tools()
 
@@ -2219,12 +2217,14 @@ class GptmeAgent:
                 return None if goes_on else "end_turn"
 
             async def run_part(
-                work: Callable[[list[Message]], str | None],
+                work: Callable[[list[Message]], str | None], *, hooks: bool = False
             ) -> str | None:
                 """Run a part of the turn in the worker thread, then save its messages."""
-                response_msgs, reason = await self._await_turn(
-                    turn, loop.run_in_executor(None, ctx.run, in_turn, work), log
-                )
+                turn.hooks_write_log = hooks
+                worker = loop.run_in_executor(None, ctx.run, in_turn, work)
+                response_msgs, reason = await self._await_turn(turn, worker, log)
+                if worker.done():
+                    turn.hooks_write_log = False
                 for response_msg in response_msgs:
                     log.append(response_msg)
                 # Assistant text and tool output have been sent already, and hidden
@@ -2277,10 +2277,10 @@ class GptmeAgent:
                     if all(msg.role == "assistant" for msg in step_msgs):
                         # The last reply, most likely. Compaction can take long.
                         await send_rest()
-                    stop_reason = await run_part(run_hooks(after_step))
+                    stop_reason = await run_part(run_hooks(after_step), hooks=True)
                 if stop_reason in ("end_turn", "complete", "max_turn_requests"):
                     await send_rest()  # the checks below can take long
-                    after = await run_part(run_hooks(after_turn))
+                    after = await run_part(run_hooks(after_turn), hooks=True)
                     if after == "cancelled" or stop_reason == "end_turn":
                         stop_reason = after
 
@@ -2295,7 +2295,8 @@ class GptmeAgent:
                 )
             if turn.cancelled.is_set():
                 stop_reason = "cancelled"
-            if stop_reason == "cancelled":
+            # After a hook that outlives Stop, _await_turn adds it when that ends.
+            if stop_reason == "cancelled" and not turn.hooks_write_log:
                 log.append(_RuntimeMessage("system", INTERRUPT_CONTENT))
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason=stop_reason)
@@ -2463,7 +2464,7 @@ class GptmeAgent:
                 pending = late_msgs[len(completed) :]
                 for late_msg in pending:
                     log.append(late_msg)
-                if pending:
+                if pending or turn.hooks_write_log:
                     # A late assistant message can supersede the marker saved
                     # by prompt(). Keep CLI resume at the input prompt too.
                     from ..message import Message

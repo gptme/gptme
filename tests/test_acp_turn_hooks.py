@@ -19,6 +19,7 @@ from test_acp_stdio import agent as editor_agent
 
 from gptme.acp.agent import GptmeAgent, _import_acp
 from gptme.hooks import HookType, register_hook, unregister_hook
+from gptme.llm.models import get_default_model
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools import init_tools
@@ -185,6 +186,59 @@ def test_stop_ends_a_slow_check(chat, hook):
     assert chat.saved == ["go", "Done.", "Interrupted by user"]
 
 
+def test_hook_that_outlives_stop_leaves_the_interrupt_last(chat, hook, monkeypatch):
+    """Else reopening the chat would go on with the work by itself."""
+    monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.1)
+    started, release = threading.Event(), threading.Event()
+
+    def check(manager, **kwargs):
+        started.set()
+        while not release.is_set():
+            try:
+                release.wait(10)
+            except KeyboardInterrupt:
+                pass
+        manager.append(Message("system", "late note"))
+        yield from ()
+
+    hook(HookType.TURN_POST, check)
+    chat.replies = ["Done."]
+
+    async def scenario():
+        turn = asyncio.create_task(chat.send())
+        assert await asyncio.to_thread(started.wait, 10), "the check never ran"
+        await chat.agent.cancel(session_id="s1")
+        assert await asyncio.wait_for(turn, 5) == "cancelled"
+        assert chat.saved == ["go", "Done."]  # the hook may be writing
+        release.set()
+        async with asyncio.timeout(5):
+            while chat.agent._session_is_finishing("s1"):
+                await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert chat.saved == ["go", "Done.", "late note", "Interrupted by user"]
+
+
+@pytest.mark.parametrize("model", ["mock/echo", "openai/gpt-4o"])
+def test_context_length_applies_to_every_model(chat, monkeypatch, model):
+    """Also to one picked in the editor or set by the project."""
+    monkeypatch.setenv("GPTME_CONTEXT_LENGTH", "12000")
+    windows = []
+
+    def step(log, **kwargs):
+        used = get_default_model()
+        assert used
+        windows.append(used.context)
+        yield Message("assistant", "ok")
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", step)
+    chat.agent._session_models["s1"] = model
+
+    asyncio.run(chat.send())
+
+    assert windows == [12000]
+
+
 def test_complete_tool_is_not_an_error(chat, hook):
     """It ends the turn with an exception, which was shown as a failed turn."""
     checks = []
@@ -234,12 +288,13 @@ def test_summary_request_is_not_shown(chat, hook):
 
 @pytest.mark.slow
 @pytest.mark.timeout(60)
-def test_long_chat_is_compacted(tmp_path, monkeypatch):
+def test_long_chat_is_compacted(tmp_path):
     """The real program with a small window, as for a local model."""
-    monkeypatch.setenv("GPTME_CONTEXT_LENGTH", "12000")
 
     async def scenario():
-        async with editor_agent(tmp_path, Editor()) as conn:
+        async with editor_agent(
+            tmp_path, Editor(), GPTME_CONTEXT_LENGTH="12000"
+        ) as conn:
             session = await conn.new_session(cwd=str(tmp_path), mcp_servers=[])
             for i in range(4):
                 text = f"message {i}: " + f"word{i} " * 1500
