@@ -85,7 +85,9 @@ def save_state(path: str, *, removals: bool = False) -> str:
         "builtin printf 'builtin set --'; "
         "if [ $# -gt 0 ]; then builtin printf ' %q' \"$@\"; fi; builtin echo; "
         "builtin umask -p; "
-        "builtin declare -p; builtin declare -f; builtin shopt -p; builtin set +o; "
+        "builtin declare -p; builtin declare -f; "
+        # ``-f`` leaves out which functions are exported.
+        "builtin declare -Fx; builtin shopt -p; builtin set +o; "
         f"builtin echo '{_COMPLETE}'; }} >| {file} 2>/dev/null"
     )
 
@@ -138,8 +140,10 @@ _NAMES = (
 _REMOVALS = (
     'while IFS=" " read -r __gptme_k __gptme_n __gptme_a; do '
     'if [ "$__gptme_k" = f ]; then '
-    'builtin declare -F "$__gptme_n" >/dev/null || '
-    "builtin printf 'builtin unset -f %q\\n' \"$__gptme_n\"; "
+    'if builtin declare -F "$__gptme_n" >/dev/null; '
+    # Those that are still exported become so again with the new state.
+    "then builtin printf 'builtin export -fn %q\\n' \"$__gptme_n\"; "
+    "else builtin printf 'builtin unset -f %q\\n' \"$__gptme_n\"; fi; "
     'elif [ "$__gptme_n" != _ ] && '
     f'! {{ {_ATTRIBUTES} && [ "$__gptme_d" = "$__gptme_a" ]; }}; then '
     'case "$__gptme_a" in *n*) __gptme_k=n;; esac; '

@@ -1,8 +1,10 @@
 """``sudo`` lines run in a second Bash with a terminal, as if the shell ran them."""
 
+import _thread
 import os
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -298,6 +300,40 @@ def test_output_is_capped(
     assert 100_000 <= len(stdout) < 101_000
     assert shell.run('echo "$V"', output=False)[1] == "3"
     assert shell.get_cwd() == tmp_path.resolve()
+
+
+def test_exported_functions_reach_programs_and_come_back(shell: ShellSession) -> None:
+    shell.run("f() { echo f; }; g() { echo g; }; export -f f g", output=False)
+
+    in_line = shell.run("bash -c f && sudo true && bash -c g", output=False)[1]
+    shell.run("h() { echo h; }; export -f h; export -fn g; sudo true", output=False)
+
+    assert in_line.split() == ["f", "g"]
+    after = shell.run("bash -c f; bash -c h; g; declare -Fx", output=False)[1]
+    assert after.splitlines() == ["f", "h", "g", "declare -fx f", "declare -fx h"]
+
+
+def test_interrupt_stops_what_the_line_started(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    """In the TUI, Ctrl+C is raised in gptme's thread and the command gets no signal."""
+    line = "sh -c 'echo started; touch started; sleep 2; touch late'; sudo true"
+
+    def interrupt() -> None:
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        _thread.interrupt_main()
+
+    thread = threading.Thread(target=interrupt)
+    thread.start()
+    with pytest.raises(KeyboardInterrupt) as interrupted:
+        shell.run(line, output=False)
+    thread.join()
+    time.sleep(2.5)
+
+    assert "started" in interrupted.value.args[0][0]
+    assert not (tmp_path / "late").exists()
 
 
 def test_arguments_reach_sudo_and_come_back(shell: ShellSession) -> None:

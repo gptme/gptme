@@ -1602,10 +1602,8 @@ class ShellSession:
                         break
             except KeyboardInterrupt:
                 print()
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait()
-                finish_readers(stop=True)
+                # In the TUI, Ctrl+C reaches only this thread, not the command.
+                stop_command()
                 partial_stdout = trim_blank_lines("".join(stdout_chunks))
                 partial_stderr = trim_blank_lines("".join(stderr_chunks))
                 raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
