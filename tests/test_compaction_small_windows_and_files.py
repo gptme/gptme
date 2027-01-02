@@ -15,8 +15,7 @@ from gptme.llm.models import (
 )
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.prompts import get_prompt
-from gptme.tools import get_tools, init_tools
+from gptme.tools import init_tools
 from gptme.tools.autocompact import handlers, hook, resume
 from gptme.util.context_budget import get_context_budget, get_request_input_limit
 
@@ -42,15 +41,16 @@ def test_budget_reserves_no_more_than_the_request_limit(window):
 
 
 def _chat(tmp_path, monkeypatch, turns: int) -> tuple[list[str | None], LogManager]:
-    """Short turns on gptme's default instructions, through the real hook."""
-    init_tools()
+    """Short turns on 10k tokens of instructions, through the real hook.
+
+    That is the size of gptme's default ones. The size is fixed because theirs
+    depends on which optional tools the machine has.
+    """
+    init_tools(["shell", "save"])
     logdir = tmp_path / "log"
     logdir.mkdir()
     manager = LogManager.load(logdir, create=True, lock=False)
-    for msg in get_prompt(
-        get_tools(), prompt="full", interactive=True, model="openai/gpt-4"
-    ):
-        manager.append(msg)
+    manager.append(Message("system", "You are gptme." + " word" * 10_000))
     monkeypatch.setattr(llm, "reply", lambda *a, **kw: Message("assistant", SUMMARY))
     views = []
     for turn in range(turns):
