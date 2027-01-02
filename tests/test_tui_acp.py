@@ -164,6 +164,8 @@ async def test_acp_save(
         if key == "ctrl+c":
             await wait_for_status(app, "cancelled")
             assert not target.exists()
+            assert app._composer.text == "queued"  # handed back, not sent
+            app._composer._set_text("")
             await pilot.press("h", "i", "enter")
             await wait_for_status(app, "max_turn_requests")
             assert "Echo: hi" in transcript(app)

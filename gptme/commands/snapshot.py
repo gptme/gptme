@@ -20,9 +20,11 @@ then ``/snapshot restore <sha>`` to roll back a failed branch.
 
 from __future__ import annotations
 
+import subprocess
 from collections import Counter
 from pathlib import Path
 
+from ..checkpoint import name_list
 from ..workspace_snapshot import (
     SNAPSHOT_REF,
     Shadow,
@@ -131,6 +133,15 @@ def _print_usage() -> None:
     )
 
 
+def _print_separate_repos(shadow: Shadow) -> None:
+    repos = shadow.separate_repos()
+    if repos:
+        print(
+            "Not part of snapshots, as they are git repositories of their own: "
+            + ", ".join(repos)
+        )
+
+
 def _workspace_path(ctx: CommandContext) -> Path | None:
     workspace = getattr(ctx.manager, "workspace", None)
     if workspace is None:
@@ -188,6 +199,7 @@ def cmd_snapshot(ctx: CommandContext) -> None:
         sha = snapshot(shadow, label=label, n_msgs=n_msgs)
         if sha is not None:
             print(f"Snapshot recorded: {sha}  ({label})")
+            _print_separate_repos(shadow)
         else:
             print("snapshot: failed to record snapshot")
         return
@@ -238,9 +250,20 @@ def cmd_snapshot(ctx: CommandContext) -> None:
             return
 
         sha = args[0]
-        ok = restore(workspace_shadow, sha)
-        if ok:
+        undo = restore(workspace_shadow, sha)
+        if undo is not None:
             print(f"Restored workspace to snapshot {sha}.")
+            print(f"To undo this: /snapshot restore {undo}")
+            try:
+                removed = workspace_shadow.removed_since(undo)
+            except subprocess.CalledProcessError:
+                print("Could not tell which files that removed.")
+                removed = []
+            if removed:
+                print(
+                    f"Removed, as the snapshot has no such file: {name_list(removed)}"
+                )
+            _print_separate_repos(workspace_shadow)
         else:
             print(
                 f"snapshot: restore failed for {sha!r} "
@@ -282,7 +305,12 @@ def cmd_snapshot(ctx: CommandContext) -> None:
                 )
             print()
 
-        # Workspace diff.
+        # Workspace diff. Staged first, or git leaves new files out.
+        try:
+            workspace_shadow.stage_all()
+        except subprocess.CalledProcessError as exc:
+            print(f"snapshot: diff failed: {exc.stderr.strip()}")
+            return
         result = workspace_shadow.run("diff", sha, check=False)
         if result.returncode != 0:
             print(f"snapshot: diff failed: {result.stderr.strip() or 'unknown error'}")

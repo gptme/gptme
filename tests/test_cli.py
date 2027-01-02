@@ -603,10 +603,11 @@ def test_piped_at_a_terminal(monkeypatch, stdin, stdout, expected):
         (False, [], False),
     ],
 )
+@pytest.mark.parametrize("piped_text", ["", "context\n"])
 def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
-    monkeypatch, runner, at_a_terminal, options, typed
+    monkeypatch, runner, at_a_terminal, options, typed, piped_text
 ):
-    """Only a script loses the questions before commands."""
+    """Nonempty piped context retains confirmations even without a terminal."""
     seen: dict[str, Any] = {}
 
     def fake_chat(*args, **kwargs):
@@ -618,20 +619,66 @@ def test_empty_pipe_keeps_asking_somebody_at_a_terminal(
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
     monkeypatch.setattr("gptme.cli.main.piped_at_a_terminal", lambda: at_a_terminal)
     monkeypatch.setattr(
-        "gptme.cli.main.read_stdin", lambda wait=False: seen.update(wait=wait) or ""
+        "gptme.cli.main.read_stdin",
+        lambda wait=False: seen.update(wait=wait) or piped_text,
     )
 
     result = runner.invoke(
         cli.main,
-        ["--no-workspace", "--name", "empty-pipe", "-m", "local/test", *options, "hi"],
+        [
+            "--no-workspace",
+            "--name",
+            "empty-pipe",
+            "-m",
+            "local/test",
+            *options,
+            "summarize this",
+        ],
+        env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
+    )
+
+    if piped_text and options:
+        if "--stop-on-answer" in options:
+            assert result.exit_code == 2, result.output
+            assert "--stop-on-answer requires --non-interactive" in result.output
+        else:
+            assert result.exit_code == 1, result.output
+            assert "json is only allowed with --non-interactive" in result.output
+        assert "interactive" not in seen  # chat was not started
+        return
+
+    assert result.exit_code == 0, result.output
+    assert seen["wait"] is typed
+    interactive = typed or bool(piped_text)
+    assert seen["interactive"] is interactive
+    assert seen["no_confirm"] is not interactive
+    assert ("wrote nothing into the pipe" in result.output) is (
+        typed and not bool(piped_text)
+    )
+    # the log may wrap the line
+    said = "tools run without asking first" in " ".join(result.output.split())
+    assert said is not interactive
+
+
+def test_piped_text_without_a_terminal_declines_instead_of_waiting(monkeypatch, runner):
+    """`cat log | gptme 'fix it' | tee out` showed a question and then read its own output."""
+    seen: dict[str, Any] = {}
+
+    def fake_chat(*args, **kwargs):
+        seen.update(stdin=getattr(sys.stdin, "name", None), answer=sys.stdin.read())
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
+    monkeypatch.setattr("gptme.cli.main.read_stdin", lambda wait=False: "a log\n")
+
+    result = runner.invoke(
+        cli.main,
+        ["--no-workspace", "--name", "piped-text", "-m", "local/test", "fix it"],
         env={"OPENAI_BASE_URL": "http://127.0.0.1:9/v1"},
     )
 
     assert result.exit_code == 0, result.output
-    assert seen["wait"] is typed
-    assert seen["interactive"] is typed
-    assert seen["no_confirm"] is not typed
-    assert ("wrote nothing into the pipe" in result.output) is typed
+    assert seen == {"stdin": os.devnull, "answer": ""}
 
 
 @pytest.mark.skipif(
@@ -2027,19 +2074,8 @@ def test_command_doctor(args: list[str], runner: CliRunner):
 @pytest.mark.slow
 @pytest.mark.requires_api
 def test_command_summarize(args: list[str], runner: CliRunner, monkeypatch):
-    # tests the /summarize command
-    # Set timeout to 5 minutes to avoid Anthropic's streaming recommendation
-    # (Anthropic requires streaming for timeouts >= 10 minutes)
+    # tests the /summarize command, with the model in MODEL
     monkeypatch.setenv("LLM_API_TIMEOUT", "300")
-    # Force reinitialization of the Anthropic client to pick up the new timeout
-    from gptme.config import get_config
-    from gptme.llm import init_anthropic
-
-    config = get_config()
-    try:
-        init_anthropic(config)
-    except KeyError as e:
-        pytest.skip(f"Anthropic API key not available: {e}")
     args.append("/summarize")
     print(f"running: gptme {' '.join(args)}")
     result = runner.invoke(cli.main, args)
@@ -3328,6 +3364,128 @@ def test_read_only_agent_profile_cannot_message_peers(
     )
     assert "send_peer_message" not in functions
     assert "list_peers" in functions
+
+
+@pytest.mark.parametrize(
+    ("profile_tools", "args", "expected"),
+    [
+        ([], [], set()),
+        ([], ["--tools", "+read"], {"read"}),
+        (["read"], [], {"read"}),
+        (["read"], ["--tools", "+chats"], {"read", "chats"}),
+        (["read", "chats"], ["--tools=-chats"], {"read"}),
+        (["read"], ["--tools=-read"], set()),
+        (["read"], ["--tools", "chats"], {"chats"}),
+        (["read"], ["--tools", "none"], set()),
+        (["read-only"], ["--tools", "+todo"], {"read", "todo"}),
+        (["none"], ["--tools", "+chats"], {"chats"}),
+        (["none"], ["--tools", "+"], set()),
+    ],
+)
+def test_agent_profile_tools_are_the_base_for_tools_option(
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    profile_tools: list[str],
+    args: list[str],
+    expected: set[str],
+) -> None:
+    """An empty profile list means no tools, and +x/-x change the profile's list."""
+    from gptme.config import get_config
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=profile_tools)
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    seen: list[list[str] | None] = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        chat_config = get_config().chat
+        assert chat_config is not None
+        seen.append(chat_config.tools)
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    result = runner.invoke(
+        cli.main,
+        ["--workspace", str(tmp_path), "--agent-profile", "custom"]
+        + [*args, "--non-interactive", "hello"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    # Non-interactive runs get `complete` to end the turn
+    assert len(seen) == 1
+    assert seen[0] is not None
+    assert set(seen[0]) - {"complete"} == expected
+
+
+@pytest.mark.parametrize(
+    ("profile_tools", "spec", "expected"),
+    [
+        (["-shell"], "+watch", "-shell,+watch"),
+        (["-shell"], "+shell", "+shell"),
+        (["-shell"], "-read", "-shell,read"),
+        (["+watch"], "+todo", "+watch,todo"),
+        (["+watch"], "-shell", "-shell,+watch"),
+        (["+watch"], "-watch", "-watch"),
+        (["-shell"], None, "-shell"),
+        (["read", "ch*"], "-read", "ch*"),
+        (["read", "r*"], "-r*", "read"),
+    ],
+)
+def test_tools_option_combines_with_a_profile_relative_to_the_defaults(
+    profile_tools: list[str], spec: str | None, expected: str
+) -> None:
+    """``tools = ["-shell"]`` with ``--tools +x`` adds x instead of removing it."""
+    from gptme.tools._allowlist import apply_spec_to_profile_tools
+
+    assert apply_spec_to_profile_tools(spec, profile_tools) == expected
+
+
+@pytest.mark.parametrize(
+    ("profile_tools", "spec"),
+    [
+        (["read", "hint:read-only"], "-read"),
+        (["read", "./custom.py"], "-read"),
+        (["+read", "+hint:read-only"], "-read"),
+        (["-read"], "+hint:read-only"),
+    ],
+)
+def test_profile_exclusions_reject_selectors_requiring_discovery(
+    profile_tools: list[str], spec: str
+) -> None:
+    from gptme.tools._allowlist import apply_spec_to_profile_tools
+
+    with pytest.raises(ValueError, match="Cannot exclude read: selector"):
+        apply_spec_to_profile_tools(spec, profile_tools)
+
+
+def test_tools_option_with_a_contradictory_profile_is_a_usage_error(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=["read-only", "chats"])
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    result = runner.invoke(
+        cli.main, ["--agent-profile", "custom", "--tools", "+todo", "hello"]
+    )
+    assert result.exit_code == 2
+    assert "read-only cannot be combined with other tools" in result.output
+
+
+def test_excluding_a_tool_the_profile_does_not_name_is_an_error(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The profile's pattern would keep the tool, so don't start without saying so."""
+    from gptme.profiles import Profile
+
+    profile = Profile(name="custom", description="d", tools=["p*"])
+    monkeypatch.setattr("gptme.profiles.get_profile", lambda name: profile)
+    result = runner.invoke(
+        cli.main, ["--agent-profile", "custom", "--tools=-patch", "hello"]
+    )
+    assert result.exit_code == 2
+    assert "Cannot exclude patch: not in the profile's tools (p*)" in result.output
 
 
 def test_resumed_read_only_profile_cannot_message_peers(

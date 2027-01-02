@@ -87,8 +87,9 @@ def _replacement_prompt(
 
     The prompt choices recorded with the conversation (``--system``,
     ``--no-workspace``, ``--context-include``) carry over unless overridden.
-    ``--system`` replaces the base prompt. ``chat_config.system_prompt``, which
-    the server saves, is added to it, as when the conversation was created.
+    ``--system`` replaces the persisted HTTP base-prompt selection or workspace
+    default. ``chat_config.system_prompt``, which the server saves, is added to
+    it, as when the conversation was created.
     """
     from ..config import (  # fmt: skip
         get_config,
@@ -118,8 +119,12 @@ def _replacement_prompt(
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
-    prompt = (project_config.system if project_config else None) or "full"
-    if system_prompt:
+    prompt = (
+        chat_config.prompt
+        if chat_config.prompt is not None
+        else (project_config.system if project_config else None) or "full"
+    )
+    if system_prompt is not None:
         prompt = system_prompt
     # Carry the conversation's persisted agent profile into the replacement:
     # otherwise a runtime /model or /tools switch silently drops the profile
@@ -245,9 +250,9 @@ def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
 
 @command("models")
 def cmd_models(ctx: CommandContext) -> None:
-    """List available models."""
+    """List available models, of one provider if named."""
     ctx.manager.undo(1, quiet=True)
-    _print_available_models()
+    _print_available_models(ctx.args[0] if ctx.args else None)
 
 
 def _complete_tools(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]:
@@ -737,16 +742,16 @@ def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Messa
     )
     msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
 
-    # tools=None: no tool schemas are offered. The answer is never appended to
+    # tools=[]: this request has no tools, in any format. The answer is never appended to
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
-    # when tools=None, so opt this thread's request out of it.
+    # when there are none, so opt this thread's request out of it.
     with (
         native_web_search_disabled(),
         independent_recovery_scope(inherit_deadline=False),
     ):
         return reply(
-            msgs, model.full, stream=True, tools=None, workspace=manager.workspace
+            msgs, model.full, stream=True, tools=[], workspace=manager.workspace
         )
 
 
@@ -787,8 +792,8 @@ def cmd_btw(ctx: CommandContext) -> None:
         print(_answer_without_thinking(answer.content))
 
 
-def _print_available_models() -> None:
-    """Print all available models from all providers."""
+def _print_available_models(provider: str | None = None) -> None:
+    """Print the available models of all providers, or of ``provider``."""
     from ..llm.models import list_models  # fmt: skip
 
-    list_models(dynamic_fetch=True)
+    list_models(provider_filter=provider, dynamic_fetch=True)

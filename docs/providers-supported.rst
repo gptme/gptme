@@ -147,7 +147,7 @@ Use Grok models with an xAI API key via ``xai/<model>``. Get a key at
 .. code-block:: sh
 
     export XAI_API_KEY="your-api-key"   # or: gptme '/account setup xai'
-    gptme "hello" -m xai/grok-4.6
+    gptme "hello" -m xai/grok-4.7
 
 .. _deepseek:
 
@@ -477,13 +477,14 @@ Access tokens are automatically refreshed before expiry, and refreshed tokens ar
 
 .. code-block:: sh
 
+    gptme "hello" -m grok-subscription/grok-4.7
     gptme "hello" -m grok-subscription/grok-4.6
-    gptme "hello" -m grok-subscription/grok-4.5
 
 **Available Models:**
 
-- ``grok-4.6`` - Current frontier model (500K context, vision, reasoning)
-- ``grok-4.5`` - Previous frontier model (500K context, vision, reasoning)
+- ``grok-4.7`` - Current default (500K context, vision, reasoning)
+- ``grok-4.6`` - Previous default (500K context, vision, reasoning)
+- ``grok-4.5`` - Older model (500K context, vision, reasoning)
 
 The subscription endpoint is OpenAI-compatible and supports native function calling (``--tool-format tool``).
 
@@ -531,7 +532,7 @@ Models are pass-through: ``gptme/<model>`` proxies to the corresponding backend 
     gptme-auth login               # Login via Device Flow (opens browser)
     gptme-auth login --no-browser  # Print URL instead of opening browser
     gptme-auth status              # Show current login status
-    gptme-auth logout              # Remove stored credentials
+    gptme-auth logout              # End the sign-in and remove it from this computer
 
 .. _local-providers:
 

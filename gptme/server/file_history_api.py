@@ -56,6 +56,10 @@ class TurnFileChanges(BaseModel):
     commands: list[str] = Field(
         ..., description="Commands that may have changed files and can't be undone"
     )
+    prompt_compacted: bool = Field(
+        False,
+        description="The compacted chat begins within this turn, without its user message",
+    )
 
 
 class FileChangesResponse(BaseModel):
@@ -126,6 +130,7 @@ def _turn_changes(
         message_timestamp=timestamp,
         files=files,
         commands=file_history.commands_in_turn(manager.history_log.messages, turn),
+        prompt_compacted=False,  # the list knows
     )
 
 
@@ -137,6 +142,7 @@ def _load(conversation_id: str) -> LogManager | None:
 
 
 def _turns(manager: LogManager) -> list[tuple[str, str]]:
+    # Not ``starts_turn``: older versions kept files under a checkpoint request's id.
     return [
         (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), isoformat_with_offset(m.timestamp))
         for m in manager.history_log.messages
@@ -164,6 +170,9 @@ def list_file_changes(conversation_id: str):
             for turn, timestamp in _turns(manager)
             if (found := _turn_changes(manager, turn, timestamp, turn == wanted))
         ]
+        begins_in = file_history.turn_at_view_start(manager)
+        for found in turns:
+            found.prompt_compacted = found.turn == begins_in
         return flask.jsonify(FileChangesResponse(turns=turns).model_dump())
     except Exception as e:
         logger.exception("Error listing file changes")

@@ -26,15 +26,13 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
-import os
 import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_shard_tests import (
@@ -49,8 +47,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
 ALL = "ALL"
-TOUCH_MAP_VERSION = 1
-TOUCH_MAP_MAX_AGE_DAYS = 3
 
 #: A change to one of these can affect any test, so the PR runs all of them.
 FULL_RUN_PATHS: frozenset[str] = frozenset(
@@ -62,6 +58,7 @@ FULL_RUN_PATHS: frozenset[str] = frozenset(
         "gptme/__init__.py",
         "scripts/ci_affected_tests.py",
         "scripts/ci_shard_tests.py",
+        "scripts/pytest_shard_filter.py",
     }
 )
 FULL_RUN_BASENAMES: frozenset[str] = frozenset({"conftest.py"})
@@ -363,135 +360,6 @@ def changed_files(base_ref: str) -> list[str]:
     return [line for line in out.splitlines() if line]
 
 
-def _ls_tree_files(ref: str, cwd: Path) -> set[str]:
-    out = subprocess.run(
-        ["git", "-C", str(cwd), "ls-tree", "-r", "-z", "--name-only", ref],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return set(out.split("\0")) - {""}
-
-
-def _commit_timestamp(ref: str, cwd: Path) -> int:
-    out = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(cwd),
-            "show",
-            "-s",
-            "--format=%ct",
-            "--end-of-options",
-            f"{ref}^{{commit}}",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return int(out.strip())
-
-
-def touch_map_too_old(
-    touch_map: Any,
-    head: str,
-    cwd: Path,
-    *,
-    fallback_ref: str | None = None,
-) -> bool:
-    """Whether the map was recorded over TOUCH_MAP_MAX_AGE_DAYS before ``head``."""
-    if not isinstance(touch_map, dict):
-        return True
-    commit = touch_map.get("commit")
-    if not isinstance(commit, str) or not commit:
-        return True
-    try:
-        now = _commit_timestamp(head, cwd)
-    except (ValueError, subprocess.CalledProcessError):
-        return True
-    recorded: int | None = None
-    for ref in (commit, fallback_ref):
-        if not ref:
-            continue
-        try:
-            recorded = _commit_timestamp(ref, cwd)
-            break
-        except (ValueError, subprocess.CalledProcessError):
-            continue
-    if recorded is None:
-        return True
-    return now - recorded > TOUCH_MAP_MAX_AGE_DAYS * 86400
-
-
-def _with_parents(paths: Iterable[str]) -> set[str]:
-    found: set[str] = set()
-    for path in paths:
-        while path and path != "." and path not in found:
-            found.add(path)
-            path = os.path.dirname(path)
-    return found
-
-
-def select_from_touch_map(
-    touch_map: Any,
-    changed: Sequence[str],
-    before: set[str],
-    after: set[str],
-    tests: Sequence[str],
-) -> tuple[list[str] | None, list[str]] | None:
-    """Select tests using a recorded touch map, or return None if the map is unusable."""
-    for path in sorted(changed):
-        if (
-            path in FULL_RUN_PATHS
-            or path.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES
-            or path.startswith(".github/actions/")
-        ):
-            return None, [f"{path}: can affect every test, running all"]
-    if (
-        not isinstance(touch_map, dict)
-        or touch_map.get("version") != TOUCH_MAP_VERSION
-        or not isinstance(touch_map.get("tests"), dict)
-    ):
-        return None
-
-    changed_set = set(changed)
-    came_or_went = _with_parents(before) ^ _with_parents(after)
-    chosen: dict[str, str] = {}
-    covered: set[str] = set()
-    for test in sorted(tests):
-        touched = touch_map["tests"].get(test)
-        if touched is None:
-            chosen[test] = "not in the map"
-        elif touched == "always":
-            chosen[test] = "always runs"
-        elif isinstance(touched, dict):
-            paths = _with_parents(touched.get("touched") or ())
-            listed = set(touched.get("listed") or ())
-            listed_changes = {
-                p for p in came_or_went if (os.path.dirname(p) or ".") in listed
-            }
-            covered.update(paths & changed_set)
-            covered.update(
-                p for p in changed_set if _with_parents([p]) & listed_changes
-            )
-            if hits := sorted(paths & (changed_set | came_or_went)):
-                chosen[test] = f"touches {hits[0]}"
-            elif hits := sorted(listed_changes):
-                chosen[test] = f"lists the directory of {hits[0]}"
-        else:
-            chosen[test] = "unrecognized map entry"
-        if test in changed_set:
-            chosen.setdefault(test, "changed itself")
-    # Always/unmapped tests are not evidence that a changed file is covered.
-    for path in sorted(changed_set - covered):
-        if path.startswith(TESTED_ROOTS) and not _is_test_filename(
-            path.rsplit("/", 1)[-1]
-        ):
-            return None, [f"{path}: no test found for it, running all"]
-    reasons = [f"{t}: {chosen[t]}" for t in sorted(chosen)]
-    return sorted(chosen), reasons
-
-
 def selected_fraction(selected: Sequence[str], *, include_slow: bool = False) -> float:
     """Share of the whole suite's static weight the selection carries."""
     total = sum(
@@ -536,46 +404,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="print the selection's share of suite weight instead of paths",
     )
-    parser.add_argument(
-        "--touch-map",
-        type=Path,
-        help="optional touch-map JSON recorded from strace; falls back to static selection if unusable",
-    )
-    parser.add_argument(
-        "--touch-map-ref",
-        help="optional git ref (e.g. FETCH_HEAD) whose commit timestamp is used if the map's commit is not in a shallow clone",
-    )
     args = parser.parse_args(argv)
     if args.ran_nothing:
         return 0 if ran_nothing(args.ran_nothing) else 1
 
     try:
         changed = args.changed if args.base is None else changed_files(args.base)
-        tm_result: tuple[list[str] | None, list[str]] | None = None
-        if args.touch_map is not None and args.base is not None:
-            try:
-                touch_map = json.loads(args.touch_map.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                touch_map = None
-            if touch_map is not None and not touch_map_too_old(
-                touch_map, "HEAD", Path.cwd(), fallback_ref=args.touch_map_ref
-            ):
-                tm_result = select_from_touch_map(
-                    touch_map,
-                    changed,
-                    _ls_tree_files(args.base, Path.cwd()),
-                    _ls_tree_files("HEAD", Path.cwd()),
-                    discover_test_files(DEFAULT_ROOTS),
-                )
-            if tm_result is None:
-                print(
-                    "touch map unusable or stale; falling back to static selection",
-                    file=sys.stderr,
-                )
-        if tm_result is not None:
-            selected, reasons = tm_result
-        else:
-            selected, reasons = select(changed, Path.cwd())
+        selected, reasons = select(changed, Path.cwd())
     except Exception as exc:  # any doubt runs everything
         print(f"selection failed ({exc!r}), running all", file=sys.stderr)
         selected, reasons = None, []

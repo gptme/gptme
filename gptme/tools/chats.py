@@ -31,21 +31,60 @@ def _get_matching_messages(
     log_manager, query: str, system=False
 ) -> list[tuple[int, Message]]:
     """Get messages matching the query."""
-    if not query.strip():
-        return []
-    matching = []
+    from ..logmanager.search import matching_messages  # fmt: skip
+
     # Not .log: after a compaction, that is a summary and what came after it.
-    for i, msg in enumerate(log_manager.full_log):
-        if msg.role == "system" and not system:
-            continue
-        if not isinstance(msg.content, str):
-            logger.warning(
-                f"Skipping message with non-string content: {type(msg.content).__name__}"
-            )
-            continue
-        if query.lower() in msg.content.lower():
-            matching.append((i, msg))
-    return matching
+    return matching_messages(log_manager.full_log, query, system)
+
+
+def _load_log(log_path: Path) -> "LogManager":
+    """Open a past conversation without making it the current one."""
+    from ..logmanager import LogManager  # fmt: skip
+
+    with LogManager.preserve_current():
+        return LogManager.load(log_path, lock=False)
+
+
+def _without_visible(
+    matching: list[tuple[int, Message]], manager: "LogManager"
+) -> list[tuple[int, Message]]:
+    """Drop what the caller still has in front of it, such as its search call.
+
+    What a compaction took out of the active view stays findable.
+    """
+    visible = {
+        (msg.timestamp, msg.content)
+        for msg in manager.log
+        if isinstance(msg.content, str)
+    }
+    return [
+        (i, msg) for i, msg in matching if (msg.timestamp, msg.content) not in visible
+    ]
+
+
+def _get_word_matches(
+    words: list[str], find: Callable[[str], list[tuple[int, Message]]]
+) -> list[tuple[int, Message]]:
+    """Messages with any of the words, most words first, if ``find`` finds them all."""
+    found: dict[int, tuple[Message, set[str]]] = {}
+    for word in words:
+        matching = find(word)
+        if not matching:
+            return []
+        for i, msg in matching:
+            found.setdefault(i, (msg, set()))[1].add(word)
+    ranked = sorted(found.items(), key=lambda item: (-len(item[1][1]), item[0]))
+    return [(i, msg) for i, (msg, _) in ranked]
+
+
+def _matched_term(query: str, content: str) -> str:
+    """What to point at in a match: the phrase, or else its longest word in there."""
+    lowered = content.lower()
+    if query.lower() in lowered:
+        return query
+    return max(
+        (w for w in query.split() if w.lower() in lowered), key=len, default=query
+    )
 
 
 def _label(conv: ConversationMeta) -> str:
@@ -146,7 +185,15 @@ def _matches_context(query: str, matches: list[tuple[int, Message]]) -> str | No
         f"The search for {query!r} matched these messages"
         " (some may predate a compaction):",
         [
-            (i, msg, _matching_excerpt(msg.content, query, _SUMMARY_EXCERPT_CHARS))
+            (
+                i,
+                msg,
+                _matching_excerpt(
+                    msg.content,
+                    _matched_term(query, msg.content),
+                    _SUMMARY_EXCERPT_CHARS,
+                ),
+            )
             for i, msg in matches
         ],
     )
@@ -196,7 +243,7 @@ def list_chats(
             If True, uses an LLM to generate a comprehensive summary.
             If False, uses a simple strategy showing snippets of the first and last messages.
     """
-    from ..logmanager import LogManager, list_conversations  # fmt: skip
+    from ..logmanager import list_conversations  # fmt: skip
 
     conversations = list_conversations(max_results)
     if not conversations:
@@ -216,7 +263,7 @@ def list_chats(
 
         # Use the LLM to generate a summary if requested
         if include_summary:
-            log_manager = LogManager.load(Path(conv.path), lock=False)
+            log_manager = _load_log(Path(conv.path))
             _print_summary(log_manager, _opening_request_context(log_manager))
 
 
@@ -232,7 +279,7 @@ def search_chats(
     include_summary: bool = False,
 ) -> None:
     """
-    Search chat history by content.
+    Search chat history by content: the exact phrase, or else all of its words.
 
     Displayed message numbers are 1-based original-log positions, including
     hidden system messages. Pass them directly to read_chat(start_message=...).
@@ -275,7 +322,10 @@ def search_chats(
 
     from ..logmanager import LogManager, get_user_conversations  # fmt: skip
 
+    current = LogManager.get_current_log()
+    words = list(dict.fromkeys(query.lower().split()))
     results: list[dict] = []
+    word_results: list[dict] = []
     scan_complete = True
     scanned = 0
     timeout_note = ""
@@ -290,9 +340,30 @@ def search_chats(
             break
         scanned += 1
         log_path = Path(conv.path)
-        log_manager = LogManager.load(log_path, lock=False)
+        log_manager = _load_log(log_path)
 
-        matching_messages = _get_matching_messages(log_manager, query, system)
+        def find(text: str, manager=log_manager) -> list[tuple[int, Message]]:
+            matching = _get_matching_messages(manager, text, system)
+            if current is not None and current.logdir == manager.logdir:
+                return _without_visible(matching, current)
+            return matching
+
+        matching_messages = find(query)
+        if (
+            not matching_messages
+            and not results
+            and len(words) > 1
+            # Ranking by count needs them all, as for the exact phrase below.
+            and (sort == "count" or len(word_results) < max_results)
+            and (word_matches := _get_word_matches(words, find))
+        ):
+            word_results.append(
+                {
+                    "conversation": conv,
+                    "log_manager": log_manager,
+                    "matching_messages": word_matches,
+                }
+            )
 
         if matching_messages:
             results.append(
@@ -309,6 +380,11 @@ def search_chats(
     if timeout_note:
         print(timeout_note)
 
+    by_words = not results and bool(word_results)
+    if by_words:
+        results = word_results
+        print(f"No chat contains the exact phrase '{query}'; these have all its words.")
+
     if not results:
         print(f"No results found for query: '{query}'")
         return
@@ -318,6 +394,8 @@ def search_chats(
         print("Sorting by number of matching messages")
         results.sort(key=lambda x: len(x["matching_messages"]), reverse=True)
 
+    if by_words and sort == "date" and len(results) >= max_results:
+        scan_complete = False  # older chats with all the words were not collected
     if scan_complete:
         print(
             f"Search results for '{query}' ({len(results)} conversations, showing {min(max_results, len(results))}):"
@@ -333,7 +411,10 @@ def search_chats(
         for j, (msg_idx, msg) in enumerate(matches, 1):
             print(f"\n  Match {j} (message {msg_idx + 1}, {msg.role}):")
             match_str = _format_message_with_context(
-                msg.content, query, context_lines=context_lines, max_matches=max_matches
+                msg.content,
+                _matched_term(query, msg.content),
+                context_lines=context_lines,
+                max_matches=max_matches,
             )
             print(f"     {match_str}")
         if include_summary:
@@ -536,6 +617,17 @@ def _search_session_safely(
         return []
 
 
+def _with_mtime(paths: list[Path]) -> list[tuple[float, Path]]:
+    """Pair each session file with the time of its last change."""
+    dated = []
+    for path in paths:
+        try:
+            dated.append((path.stat().st_mtime, path))
+        except OSError:
+            continue  # deleted after the directory scan
+    return dated
+
+
 def search_external_chats(
     query: str,
     max_results: int = 5,
@@ -546,7 +638,7 @@ def search_external_chats(
 ) -> None:
     """Search external agent sessions (Cursor, Codex) for *query*.
 
-    Prints matching snippets grouped by source agent, with a ``[Cursor]``
+    Prints matching snippets, newest session first, with a ``[Cursor]``
     or ``[Codex]`` label so results are clearly distinguished from gptme
     native results.
 
@@ -562,29 +654,23 @@ def search_external_chats(
         print("Error: search query cannot be empty.", file=sys.stderr)
         return
 
-    all_results: list[dict] = []
-
+    sessions: list[tuple[float, Path, str]] = []
     if include_cursor:
-        for session_path in _discover_cursor_sessions(cursor_dir):
-            if len(all_results) >= max_results:
-                break
-            matches = _search_session_safely(
-                _search_cursor_session, session_path, query
-            )
-            if matches:
-                all_results.append(
-                    {"agent": "Cursor", "path": session_path, "matches": matches}
-                )
-
+        for mtime, path in _with_mtime(_discover_cursor_sessions(cursor_dir)):
+            sessions.append((mtime, path, "Cursor"))
     if include_codex:
-        for session_path in _discover_codex_sessions(codex_dir):
-            if len(all_results) >= max_results:
-                break
-            matches = _search_session_safely(_search_codex_session, session_path, query)
-            if matches:
-                all_results.append(
-                    {"agent": "Codex", "path": session_path, "matches": matches}
-                )
+        for mtime, path in _with_mtime(_discover_codex_sessions(codex_dir)):
+            sessions.append((mtime, path, "Codex"))
+    sessions.sort(reverse=True)
+
+    search_fns = {"Cursor": _search_cursor_session, "Codex": _search_codex_session}
+    all_results: list[dict] = []
+    for _, path, agent in sessions:
+        if len(all_results) >= max_results:
+            break
+        matches = _search_session_safely(search_fns[agent], path, query)
+        if matches:
+            all_results.append({"agent": agent, "path": path, "matches": matches})
 
     if not all_results:
         return
@@ -787,6 +873,17 @@ def read_chat(
             max_chars=max_chars,
         )
         return
+
+    def next_page(number: int) -> str:
+        args = f"start_message={number}"
+        if max_results != 5:
+            args += f", max_results={max_results}"
+        if full:
+            args += ", full=True"
+            if max_chars != 10000:
+                args += f", max_chars={max_chars}"
+        return args + (", incl_system=True" if incl_system else "")
+
     print_chat(
         id,
         max_results=max_results,
@@ -800,6 +897,8 @@ def read_chat(
             f"start_message={number}, max_results=1, full=True, "
             f"incl_system={incl_system}, content_offset={end}, max_chars={max_chars}"
         ),
+        next_page=next_page,
+        whole_text="full=True",
     )
 
 
@@ -814,9 +913,13 @@ def print_chat(
     content_offset: int,
     max_chars: int,
     continuation: Callable[[int, int], str],
+    next_page: Callable[[int], str],
+    whole_text: str,
 ) -> None:
-    """Implement read_chat; ``continuation(message, offset)`` spells the caller's
-    arguments for reading the rest of a truncated message."""
+    """Implement read_chat. The caller spells its own arguments for reading on:
+    ``continuation(message, offset)`` the rest of a truncated message,
+    ``next_page(message)`` the messages after this page, and ``whole_text`` the
+    text of messages that are shown as one short line."""
     # Argument checks shared by local conversations and other harnesses' sessions.
     if max_results < 1 or context_messages < 0:
         raise ValueError(
@@ -864,7 +967,7 @@ def print_chat(
                 f"[{ext.get('timestamp') or ''}] {ext.get('role')}: {text[:max_chars]}"
             )
         return
-    from ..logmanager import LogManager, get_conversation_by_id  # fmt: skip
+    from ..logmanager import get_conversation_by_id  # fmt: skip
 
     # Look up by id across ALL conversations. Using list_conversations() here
     # would only scan the 20 most recent, so any older conversation was reported
@@ -876,7 +979,7 @@ def print_chat(
 
     log_path = Path(conv.path)
     # Not .log: after a compaction, that is a summary and what came after it.
-    log = LogManager.load(log_path, lock=False).full_log
+    log = _load_log(log_path).full_log
     print(f"Reading conversation: {conv.name} ({conv.id})")
     messages = [
         (number, msg)
@@ -892,9 +995,12 @@ def print_chat(
     if start > len(log):
         return
     first = max(0, anchor - context_messages)
-    for number, msg in messages[first : first + max_results]:
+    page_end = first + max_results
+    shortened = False
+    for number, msg in messages[first:page_end]:
         if not full:
             line = strip_terminal_controls(msg.format(max_length=100))
+            shortened |= len(msg.content) > 100 or "\n" in msg.content.strip()
             print(f"{number}. {line}")
             continue
         end = min(len(msg.content), content_offset + max_chars)
@@ -905,6 +1011,14 @@ def print_chat(
                 f"[message {number} truncated; continue with "
                 f"{continuation(number, end)}]"
             )
+    hints = []
+    if shortened:
+        hints.append(f"messages are shortened, {whole_text} shows their whole text")
+    if rest := messages[page_end:]:
+        # Without this, the first page reads as if it were the whole chat.
+        hints.append(f"{len(rest)} more, continue with {next_page(rest[0][0])}")
+    if hints:
+        print(f"[{'; '.join(hints)}]")
 
 
 def find_empty_conversations(

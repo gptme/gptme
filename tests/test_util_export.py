@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
@@ -18,8 +19,11 @@ from gptme.util.export import (
     _fetch_cdn_resource,
     _verify_cdn_integrity,
     export_chat_to_html,
+    export_chat_to_jsonl,
+    export_chat_to_markdown,
     replace_or_fail,
 )
+from gptme.util.uri import URI
 
 CDN_STUB = "/* cdn-stub */"
 
@@ -48,9 +52,7 @@ class _ExportScripts(HTMLParser):
             self.scripts[-1] += data
 
 
-@pytest.mark.parametrize(
-    "field", ["metadata", "files", "file_hashes", "call_id", "content", "name"]
-)
+@pytest.mark.parametrize("field", ["files", "content", "name"])
 @pytest.mark.parametrize(
     "payload",
     [
@@ -63,22 +65,20 @@ class _ExportScripts(HTMLParser):
 def test_html_export_script_data_round_trip(tmp_path, field, payload):
     message = Message("user", "ordinary control")
     name = payload if field == "name" else "synthetic"
-    if field == "metadata":
-        message = replace(
-            message,
-            metadata={"voice_call": {payload: [payload, {"value": payload}]}},
-        )
-    elif field == "files":
+    if field == "files":
+        # Only the name is exported, so a "/" would cut the payload off.
+        payload = payload.replace("/", "_")
         message = replace(message, files=[tmp_path / payload])
-    elif field == "file_hashes":
-        message = replace(message, file_hashes={payload: payload})
-    elif field == "call_id":
-        message = replace(message, call_id=payload)
     elif field == "content":
         message = replace(message, content=payload)
-    expected = message.to_dict()
     # Content retains its existing rendering-layer escaping contract.
-    expected["content"] = html.escape(expected["content"], quote=False)
+    expected: dict = {
+        "role": "user",
+        "content": html.escape(message.content, quote=False),
+        "timestamp": message.timestamp.astimezone().isoformat(),
+    }
+    if field == "files":
+        expected["files"] = [payload]
     output = tmp_path / "export.html"
     with patch(CDN_PATCH, return_value=CDN_STUB):
         export_chat_to_html(name, Log([message]), output)
@@ -93,6 +93,59 @@ def test_html_export_script_data_round_trip(tmp_path, field, payload):
     assert "<" not in name_json + data_json
     assert not any(s.strip() == "window.EXPORT_SENTINEL = 1" for s in parsed.scripts)
     assert message.to_dict()["content"] == message.content
+
+
+def test_html_export_leaves_out_what_the_chat_does_not_show(tmp_path):
+    """The page is made to be passed on: nothing in its source may say more than
+    the chat did, neither hidden messages nor metadata of the visible ones."""
+    messages = [
+        Message("system", "# About User\n\nPRIVATE_PROFILE", hide=True, pinned=True),
+        Message(
+            "user",
+            "what is in this?",
+            files=[tmp_path / "PRIVATE_FOLDER" / "notes.txt"],
+            file_hashes={"PRIVATE_FOLDER/notes.txt": "abc"},
+        ),
+        Message("system", "PRIVATE_MEMORY", hide=True),
+        Message("system", "visible tool output", call_id="PRIVATE_CALL"),
+        Message(
+            "assistant", "a list", metadata={"voice_call": {"note": "PRIVATE_META"}}
+        ),
+    ]
+    output = tmp_path / "export.html"
+    with patch(CDN_PATCH, return_value=CDN_STUB):
+        export_chat_to_html("synthetic", Log(messages), output)
+    page = output.read_text(encoding="utf-8")
+    assert "PRIVATE" not in page
+    for shown in ("what is in this?", "notes.txt", "visible tool output", "a list"):
+        assert shown in page
+
+
+@pytest.mark.parametrize(
+    ("uri", "shown"),
+    [
+        ("https://host.example/a/report.pdf?X-Amz-Signature=PRIVATE", "report.pdf"),
+        ("https://host.example/report.pdf?next=/PRIVATE", "report.pdf"),
+        ("https://host.example/report.pdf#token=PRIVATE", "report.pdf"),
+        ("https://host.example/PRIVATE/album/", "album"),
+        ("https://host.example/report.pdf;jsessionid=PRIVATE", "report.pdf"),
+        ("https://host.example/a;v=PRIVATE/report.pdf", "report.pdf"),
+        ("https://host.example/;jsessionid=PRIVATE", "https link"),
+        ("https://user:PRIVATE@host.example", "https link"),
+        ("https://user:PRIVATE@host.example/?token=PRIVATE", "https link"),
+        ("data:image/png;base64,AAAA/PRIVATE", "data link"),
+        ("data:text/plain,see://x/PRIVATE", "data link"),
+    ],
+)
+def test_html_export_shows_only_the_name_of_a_linked_file(tmp_path, uri, shown):
+    """A link can carry a login, a token or the file itself."""
+    output = tmp_path / "export.html"
+    message = Message("user", "see file", files=[URI(uri)])
+    with patch(CDN_PATCH, return_value=CDN_STUB):
+        export_chat_to_html("synthetic", Log([message]), output)
+    page = output.read_text(encoding="utf-8")
+    assert "PRIVATE" not in page
+    assert f'"{shown}"' in page
 
 
 def test_html_export_declares_utf8(tmp_path):
@@ -493,3 +546,74 @@ def test_fetch_cdn_resource_cleans_failed_cache_publication(tmp_path):
         network.return_value.__enter__.return_value.read.return_value = b"// script"
         assert _fetch_cdn_resource("https://example.com/lib.js") == "// script"
     assert not list(tmp_path.iterdir())
+
+
+def test_markdown_shows_all_times_in_the_local_zone(tmp_path):
+    """The first message of a web chat has a UTC offset, later ones have none."""
+    now = datetime(2026, 7, 1, 12, 0, 0)  # noqa: DTZ001
+    # Any offset but the local one, so this also fails without the fix in UTC.
+    local_offset = now.astimezone().utcoffset()
+    assert local_offset is not None
+    other = timezone(local_offset + timedelta(hours=3))
+    msgs = [
+        Message("user", "q", timestamp=now.astimezone(other)),
+        Message("assistant", "a", timestamp=now),
+    ]
+    out = tmp_path / "o.md"
+    export_chat_to_markdown("t", Log(msgs), out)
+    heads = [line for line in out.read_text().splitlines() if line.startswith("## ")]
+    assert heads == [
+        "## User  (2026-07-01 12:00:00)",
+        "## Assistant  (2026-07-01 12:00:00)",
+    ]
+
+
+def test_exported_times_keep_their_offset(tmp_path):
+    """An exported file is read elsewhere: a time without an offset would mean
+    the reader's local time there."""
+    now = datetime(2026, 7, 1, 12, 0, 0)  # noqa: DTZ001
+    log = Log([Message("user", "q", timestamp=now)])
+    page, transcript = tmp_path / "o.html", tmp_path / "o.jsonl"
+    with patch(CDN_PATCH, return_value=CDN_STUB):
+        export_chat_to_html("t", log, page)
+    export_chat_to_jsonl(log, transcript)
+
+    parsed = _ExportScripts()
+    parsed.feed(page.read_text())
+    script = next(s for s in parsed.scripts if "window.CHAT_DATA = " in s)
+    data = script.split("window.CHAT_DATA = ", 1)[1].strip().removesuffix(";")
+    expected = now.astimezone().isoformat()
+    assert json.loads(data)[0]["timestamp"] == expected
+    assert json.loads(transcript.read_text())["timestamp"] == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "closing"),
+    [
+        ("```shell\nls", "\n```"),
+        ("~~~~ text\n~~~\n```", "\n~~~~"),
+        ("````md\n```py\nx\n```", "\n````"),
+        ("```py\n``` not a closing line", "\n```"),
+        ("```shell\nls\n```", ""),
+        ("```inline``` code", ""),
+        ("1. ```py\n   x\n   ```", ""),
+        ("<!-- note", "\n-->"),
+        ("text\n\n  <!-- note\n\n```py\nx", "\n-->"),
+        ("<PRE>\na\n\nb", "\n</pre>"),
+        ("<script>\nlet a = 1;", "\n</script>"),
+        ("<?php", "\n?>"),
+        ("<!DOCTYPE html", "\n>"),
+        ("<![CDATA[ x", "\n]]>"),
+        ("<!-- note -->", ""),
+        ("<div>\nx", ""),
+        ("say <!-- in a sentence", ""),
+        ("- <!-- in a list", ""),
+        ("plain", ""),
+    ],
+)
+def test_markdown_closes_a_block_cut_short(tmp_path, content, closing):
+    """A message that leaves a block open must not take the later ones into it."""
+    output = tmp_path / "export.md"
+    log = Log([Message("assistant", content), Message("user", "next question")])
+    export_chat_to_markdown("synthetic", log, output)
+    assert f"\n{content}{closing}\n\n## User" in output.read_text(encoding="utf-8")

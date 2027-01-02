@@ -76,7 +76,8 @@ Stop or a cancel still discard the attempt, and its tool must not run. Server
 custom streaming has a separate early-break path that doesn't read the rest.
 
 `ToolUse._iter_from_tool` requires a complete JSON boundary before parsing;
-Responses native calls are withheld until reconciliation. Neither syntactic
+Responses native calls are withheld until reconciliation. Except for the lost
+tail above, where a complete call was already seen, neither syntactic
 completeness nor natural iterator exhaustion proves provider completion.
 Chat Completions requires a non-null `finish_reason`, Anthropic requires
 `message_stop`, and Responses requires a terminal completed/done/incomplete

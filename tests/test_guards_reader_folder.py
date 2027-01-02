@@ -2,11 +2,15 @@
 
 import os
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from gptme.guards import check
+
+# Whether a folder is slow to search is another rule's question.
+_SKIP = ("wide-search",)
 
 
 @pytest.fixture
@@ -23,7 +27,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _denied(command: str) -> bool:
-    decision = check(command, cwd=Path.cwd(), env={})
+    decision = check(command, cwd=Path.cwd(), env={}, skip=_SKIP)
     assert decision.rule in ("", "secret-path"), decision
     return decision.action == "deny"
 
@@ -167,5 +171,6 @@ def test_a_relative_ripgrep_config_file_starts_at_the_command_folder(
     (home / "work" / "ripgreprc").write_text("--hidden\n", encoding="utf-8")
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", "ripgreprc")
     monkeypatch.chdir(home / "notes")
-    assert check("rg x ~", cwd=home / "work", env={}).action == "deny"
-    assert check("rg x ~", cwd=home / "notes", env={}).action != "deny"
+    decide = partial(check, "rg x ~", env={}, skip=_SKIP)
+    assert decide(cwd=home / "work").action == "deny"
+    assert decide(cwd=home / "notes").action != "deny"

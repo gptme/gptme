@@ -158,7 +158,7 @@ export interface GenerateCallbacks {
   onToken?: (token: string) => void;
   onComplete?: (message: Message) => void;
   onToolOutput?: (message: Message) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, message?: Message) => void;
 }
 
 /** A failed model request that the server is about to attempt again. */
@@ -168,4 +168,20 @@ export interface GenerationRetry {
   /** Seconds until the next attempt. */
   delay: number;
   reason: string;
+}
+
+/** A conversation found by what was said in it (GET /api/v2/search/messages). */
+export interface TextHit {
+  id: string;
+  /** Client-only identity of the server that returned this hit. */
+  serverId?: string;
+  name: string;
+  modified: number;
+  /** Absolute position in the log of the first matching message. */
+  message_index: number;
+  role: string;
+  /** The line around the match, in three parts. */
+  before: string;
+  match: string;
+  after: string;
 }

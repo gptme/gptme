@@ -21,7 +21,7 @@ from gptme.llm.models import set_default_model
 from gptme.logmanager import LogManager
 from gptme.message import Message, set_output_format
 from gptme.tools import init_tools
-from gptme.tui.app import ChatInput, GptmeApp
+from gptme.tui.app import ChatInput, GptmeApp, UserMessage
 
 SIZE = (100, 40)
 # consecutive blank rows between content: message margins are 1 row
@@ -37,7 +37,7 @@ class Frame:
     # rows from each visible chat item (message, stream, status line) to the
     # chat's bottom edge: the chat is anchored there, so a viewport resize
     # (the input box growing or shrinking) doesn't count as content moving
-    rows: dict[int, tuple[int, str]]
+    rows: dict[int | str, tuple[int, str]]
     layout: str = ""  # the chat's items and their regions, for failure output
 
 
@@ -53,8 +53,13 @@ def record_frames(app: GptmeApp) -> list[Frame]:
             chat_widget = app.query_one("#chat")
             region = chat_widget.region
             chat = lines[region.y : region.bottom]
-            rows = {
-                id(w): (region.bottom - w.region.y, type(w).__name__)
+            # A queued prompt gets a new widget when it is delivered, so a user
+            # message is known by its text (each one in these tests is different).
+            rows: dict[int | str, tuple[int, str]] = {
+                w.content if isinstance(w, UserMessage) else id(w): (
+                    region.bottom - w.region.y,
+                    type(w).__name__,
+                )
                 for w in chat_widget.children
                 if w.display and w.region.height
             }
@@ -234,7 +239,7 @@ async def test_prompt_queued_during_tool_waits_below_it_then_joins(
     """A prompt queued while a tool runs sits at the bottom, below the
     running tool, and becomes a message in place at the next step: the tool's
     output and the queue meet in the middle, nothing jumps around."""
-    from gptme.tui.app import SystemMessage, ToolPlaceholder, UserMessage
+    from gptme.tui.app import SystemMessage, ToolPlaceholder
 
     app = app_factory(steps=2)  # step 2 answers the queued prompt
     # the tool runs until the test has checked the queued prompt's place
@@ -296,6 +301,12 @@ async def test_prompt_queued_during_tool_waits_below_it_then_joins(
         assert tail[1].query(SystemMessage)
     problems = sorted(blinks(frames) + jumps(frames))
     assert not problems, describe(frames, problems)
+    # A busy computer leaves frames out: the prompt can be queued in one frame and
+    # delivered in the next one drawn.
+    for i, first in enumerate(frames):
+        for later in frames[i + 1 :]:
+            problems = jumps([first, later])
+            assert not problems, describe([first, later], problems)
 
 
 @pytest.mark.slow

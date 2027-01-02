@@ -244,22 +244,21 @@ match:
 # Test Lesson
 This is a test lesson." > ~/.config/gptme/lessons/test.md
 
-# 2. Start gptme and use keyword
-gptme "test my lesson inclusion"
-
-# 3. Check logs
-gptme --show-hidden  # Look for "Including lesson: test"
+# 2. Use a keyword, then list the hidden messages
+gptme -n "test my lesson inclusion" - '/log --hidden' | grep "# Test Lesson"
 ```
 
 ### Automated Testing
 
 ```python
 # Test lesson parsing
-from gptme.lessons import Lesson
+from pathlib import Path
 
-lesson = Lesson.from_file("test.md")
-assert "test" in lesson.keywords
-assert lesson.content.startswith("# Test Lesson")
+from gptme.lessons import parse_lesson
+
+lesson = parse_lesson(Path("test.md"))
+assert "test" in lesson.metadata.keywords
+assert lesson.title == "Test Lesson"
 ```
 
 ### Integration Testing

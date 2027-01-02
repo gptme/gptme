@@ -161,6 +161,7 @@ from .shell_background import (
     jobs_ended_with_session,
     register_background_job,
     running_jobs,
+    take_undelivered_results,
 )
 from .shell_background import (
     list_background_jobs as list_background_jobs,
@@ -329,11 +330,9 @@ Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-{_python_package_hint}Use `background: true` for long work: a separate shell inherits
-Python parent's cwd and environment, not foreground exports/variables.
-Do not rely on prior foreground `cd` for a separate background shell:
-each job must `cd` to an absolute path with `&&`, set variables and verify
-its checkout.
+{_python_package_hint}Use `background: true` for long work: a new shell with the foreground's cwd and variables
+(scalars/arrays, not readonly/nameref, Bash state, functions, aliases or options).
+Collection failure reports fallback to gptme's environment. Job changes stay there.
 Soft-timeout automatic promotion preserves the running command/state.
 Bash `&` inherits shell state. Managed jobs report exit/output automatically.
 `timeout DURATION` keeps work foreground that long.
@@ -839,6 +838,8 @@ class ShellSession:
     # Whether the current or last statement of this run() went to the persistent
     # Bash; False while it runs on the TTY path's own ``bash -c``.
     _statement_in_shell: bool = False
+    # Whether a command of the current call mentions PIPESTATUS.
+    _reads_pipestatus: bool = False
     _command_deadline: float | None = None
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -898,6 +899,18 @@ class ShellSession:
 
         # close on exit
         atexit.register(self.close)
+
+    def variables(self) -> bytes | None:
+        """Return supported user variables, or None when collection fails.
+
+        Don't call while a command runs in this shell. See shell_state for the
+        private transport, resource bounds and excluded runtime variables.
+        """
+        from .shell_state import collect_variables
+
+        if self.process.poll() is not None or _is_windows or sys.platform == "darwin":
+            return None
+        return collect_variables(self, min(1_000_000, _get_max_output_bytes() // 4))
 
     def get_cwd(self) -> Path:
         """Return the persistent shell's effective working directory."""
@@ -1290,6 +1303,7 @@ class ShellSession:
         res_stdout, res_stderr = "", ""
         self._restart_failed = False
         self._skipped_notice = None
+        self._reads_pipestatus = any("PIPESTATUS" in cmd for cmd in commands)
         reset_errexit = True
         for i, cmd in enumerate(commands):
             res_cur = self._run(
@@ -1761,7 +1775,9 @@ class ShellSession:
         restore_trap = ""
         if self._state_path:
             snapshot = _shell_state_snapshot_cmd(self._state_path) + "; "
-            snapshot_trap = _inflight_state_trap(self._state_path)
+            snapshot_trap = _inflight_state_trap(
+                self._state_path, keep_pipestatus=self._reads_pipestatus
+            )
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
@@ -1782,10 +1798,12 @@ class ShellSession:
         # The wrapper's own commands changed `$_`: give the user's command the last
         # argument of the user's previous one. On the same line as the above, because
         # `set -v` prints every line that is read after it.
-        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null\n'
-        full_command += f"{command}\n"
+        full_command += '{ builtin : "${__gptme_last_arg:-}"; } 2>/dev/null'
+        if "PIPESTATUS" in command:
+            full_command += f"; {_RESTORE_PIPESTATUS}"
+        full_command += f"\n{command}\n"
         full_command += (
-            "{ __gptme_rc=$? __gptme_last_arg=$_; "
+            '{ __gptme_rc=$? __gptme_last_arg=$_ __gptme_pipe=("${PIPESTATUS[@]}"); '
             "__gptme_trace=${-//[!vx]/}; builtin set +vx; } "
             "2>/dev/null; "
             f"{restore_trap}"
@@ -3489,6 +3507,29 @@ _FAST_BASH_BUILTINS = (
 )
 
 
+# gptme's own commands run between two lines of a script and overwrite PIPESTATUS.
+# Bash ignores assignments to it, so only a pipeline of the same length, with the
+# saved exit codes, brings it back.
+_PIPELINE = (
+    "{ case ${#__gptme_pipe[@]} in "
+    + " ".join(
+        f"{n}) "
+        + " | ".join(f"(builtin exit ${{__gptme_pipe[{i}]}})" for i in range(n))
+        + " ;;"
+        for n in range(1, 17)
+    )
+    + " esac; }"
+)
+# `$?` can differ from the pipeline's own status, as after `! false`. If it does, the
+# pipeline runs again with `!`, which leaves PIPESTATUS alone. On the left side of `||`
+# or `&&`, a failure neither ends the shell under `set -e` nor runs an ERR trap. That is
+# all the `|| :` is for: up to Bash 5.0, `!` alone doesn't stop the trap.
+_RESTORE_PIPESTATUS = (
+    f"{{ case $__gptme_rc in 0) {_PIPELINE} || ! {_PIPELINE} || : ;; "
+    f"*) {_PIPELINE} && ! {_PIPELINE} ;; esac; }} 2>/dev/null"
+)
+
+
 def _shell_state_snapshot_cmd(state_path: str) -> str:
     """Write cwd + exported env to ``state_path`` (best-effort, never fatal)."""
     quoted = shlex.quote(state_path)
@@ -3499,7 +3540,12 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     )
 
 
-def _inflight_state_trap(state_path: str) -> str:
+# Before this version (macOS has 3.2), a DEBUG trap can lose PIPESTATUS: 3.2 does not
+# put it back, and up to 5.0 a fork in the trap breaks the pipeline it runs in.
+_BASH_KEEPS_PIPESTATUS_IN_TRAPS = 501  # 5.1
+
+
+def _inflight_state_trap(state_path: str, keep_pipestatus: bool = False) -> str:
     """Install a DEBUG trap that snapshots before a command that may block.
 
     DEBUG runs *before* each simple command. Snapshotting then captures prefix
@@ -3508,6 +3554,8 @@ def _inflight_state_trap(state_path: str) -> str:
 
     The trap puts ``$_`` back. The snapshot's ``mv`` would otherwise leave the
     state file there, and ``mkdir d && mv f $_`` would move ``f`` onto it.
+
+    With ``keep_pipestatus``, a Bash whose traps lose PIPESTATUS gets no trap.
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
@@ -3517,10 +3565,13 @@ def _inflight_state_trap(state_path: str) -> str:
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
         'esac; builtin : "$__gptme_trap_arg"; } 2>/dev/null'
     )
-    return (
-        "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
-        f"trap {shlex.quote(body)} DEBUG\n"
-    )
+    install = f"trap {shlex.quote(body)} DEBUG\n"
+    if keep_pipestatus:
+        install = (
+            "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] "
+            f"< {_BASH_KEEPS_PIPESTATUS_IN_TRAPS})) || {install}"
+        )
+    return f"__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n{install}"
 
 
 def _snapshot_promoted_state(shell: ShellSession) -> str | None:
@@ -3648,7 +3699,10 @@ def close_conversation_shell(conversation_id: str) -> None:
 
 
 def _session_end_shell_cleanup(
-    manager: "LogManager", server_managed: bool = False, **kwargs
+    manager: "LogManager",
+    server_managed: bool = False,
+    idle_cleanup: bool = False,
+    **kwargs,
 ) -> "Generator[Message | StopPropagation, None, None]":
     """Close shell session for a conversation to prevent file descriptor leaks.
 
@@ -3659,10 +3713,14 @@ def _session_end_shell_cleanup(
     if conversation_id:
         close_conversation_shell(conversation_id)
         ended = running_jobs(conversation_id)
+        # The reset drops results that are still waiting for the next step.
+        results = take_undelivered_results(conversation_id) if idle_cleanup else []
         reset_background_jobs(conversation_id, all_conversations=False)
-        # On a server the last closed tab ends the session, and gptme runs on.
-        if ended and not server_managed:
-            yield jobs_ended_with_session(ended)
+        yield from results
+        # A client that ends its server session did so on purpose; an idle
+        # conversation loses its jobs without anybody asking for it.
+        if ended and (idle_cleanup or not server_managed):
+            yield jobs_ended_with_session(ended, idle_cleanup=idle_cleanup)
 
 
 def get_shell_command(
@@ -4934,8 +4992,20 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
+            state = get_shell().variables()
+            state_note = ""
+            if state is None:
+                state_note = (
+                    "The foreground shell's variables could not be passed on "
+                    "(too large, or not readable): this job has those "
+                    "gptme was started with.\n\n"
+                )
             try:
-                job = start_background_job(command, memory_limit=_get_memory_limit())
+                job = start_background_job(
+                    command,
+                    memory_limit=_get_memory_limit(),
+                    shell_state=state,
+                )
             except (OSError, RuntimeError) as exc:
                 # RuntimeError: the configured sandbox backend is unavailable.
                 yield Message("system", f"Error: Failed to start background job: {exc}")
@@ -4943,6 +5013,7 @@ def execute_shell(
             yield Message(
                 "system",
                 f"Started background shell job #{job.id}: `{command}`\n\n"
+                f"{state_note}"
                 "Its exit code and output will be reported automatically when "
                 "it finishes. It is stopped when this gptme session ends.\n\n"
                 f"{control_commands_help(job.id)}",
@@ -5184,10 +5255,9 @@ tool = ToolSpec(
             name="background",
             type="boolean",
             description=(
-                "Run the whole tool call in a separate shell with the Python "
-                "parent's cwd/environment. Do not rely on prior foreground "
-                "cd/export or shell-local variables; initialize paths and variables "
-                "in this call. Defaults to false (foreground execution)."
+                "Run the whole tool call in a separate shell that starts with the "
+                "foreground shell's cwd and variables. Defaults to false "
+                "(foreground execution)."
             ),
             required=False,
         ),

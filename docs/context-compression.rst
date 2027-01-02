@@ -23,6 +23,12 @@ can opt out through model metadata (Anthropic's native 1M models currently use
 ``context_budget = 0.9``). Explicit budgets remain clamped to the output/headroom
 ceiling so they cannot make provider requests overflow.
 
+When neither the model nor your configuration names an output limit, at most a
+quarter of a small window is reserved for the answer: a 16k window has a budget
+of about 11k. gptme's default instructions take about 10k of that, so 32k is a
+better minimum. If a conversation is still over budget after a summary, gptme
+says so and doesn't summarize it again for the next 20 messages.
+
 The trigger uses the last response's provider-reported input count (uncached
 input plus cache reads and cache writes), then adds a tokenizer estimate for
 that response and subsequent messages. This includes provider overhead such as

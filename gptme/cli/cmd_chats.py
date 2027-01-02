@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -58,7 +59,8 @@ def _ensure_tools():
     if not get_tools():
         from ..tools import init_tools
 
-        init_tools()
+        # Saved chats need no MCP server, and starting them can take seconds.
+        init_tools(include_mcp=False)
 
 
 def _conv_to_dict(conv: ConversationMeta) -> dict:
@@ -186,7 +188,9 @@ def chats_search(
     matches: int | None,
     all_agents: bool,
 ):
-    """Search conversation logs.
+    """Search conversation logs for a phrase, or else for all of its words.
+
+    With --json, only the exact phrase counts.
 
     JSON snippets center on the first literal case-insensitive match. The
     normal 200-character budget expands for longer queries or when surrounding
@@ -206,13 +210,17 @@ def chats_search(
                 "only gptme native sessions will be included.",
                 err=True,
             )
-        from ..logmanager import LogManager, get_user_conversations  # fmt: skip
-        from ..tools.chats import _get_matching_messages, _matching_excerpt  # fmt: skip
+        from ..logmanager import get_user_conversations  # fmt: skip
+        from ..tools.chats import (  # fmt: skip
+            _get_matching_messages,
+            _load_log,
+            _matching_excerpt,
+        )
 
         results = []
         for conv in get_user_conversations():
             log_path = Path(conv.path)
-            log_manager = LogManager.load(log_path, lock=False)
+            log_manager = _load_log(log_path)
             matching = _get_matching_messages(log_manager, query)
             if matching:
                 entry = _conv_to_dict(conv)
@@ -336,6 +344,16 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
+    def next_page(number: int) -> str:
+        args = f"--start {number}"
+        if limit != 20:
+            args += f" --limit {limit}"
+        if full:
+            args += " --full"
+            if max_chars != 10000:
+                args += f" --max-chars {max_chars}"
+        return args + (" --system" if system else "")
+
     from ..session_adapters import resolve
 
     try:
@@ -361,6 +379,8 @@ def chats_read(
             content_offset=content_offset,
             max_chars=max_chars,
             continuation=continuation,
+            next_page=next_page,
+            whole_text="--full",
         )
     except ValueError as e:
         raise click.UsageError(_spell_read_flags(str(e))) from e
@@ -484,7 +504,11 @@ def chats_send(
     help="Export format (default: markdown).",
 )
 @click.option(
-    "-o", "--output", type=click.Path(), default=None, help="Output file path."
+    "-o",
+    "--output",
+    type=click.Path(allow_dash=True),
+    default=None,
+    help="Output file path, or - to print the export.",
 )
 @click.option(
     "--safety-check",
@@ -543,6 +567,8 @@ def chats_export(
 
         gptme-util chats export my-conversation -f jsonl
 
+        gptme-util chats export my-conversation -f jsonl -o - | jq .content
+
         gptme-util chats export my-conversation --safety-check
 
         gptme-util chats export my-conversation --safety-json
@@ -556,9 +582,12 @@ def chats_export(
         export_chat_to_markdown,
     )
 
+    # Only the export itself may go to stdout then; the rest goes to stderr.
+    to_stdout = output == "-"
+
     logdir = get_logs_dir() / id
     if not _is_valid_id(id) or not logdir.exists():
-        click.echo(f"Chat '{id}' not found")
+        click.echo(f"Chat '{id}' not found", err=to_stdout)
         raise SystemExit(1)
 
     try:
@@ -582,25 +611,40 @@ def chats_export(
         if safety_json:
             click.echo(_json.dumps(report.to_dict(), indent=2))
             return
-        click.echo(report.to_text())
-        click.echo()
+        click.echo(report.to_text(), err=to_stdout)
+        click.echo(err=to_stdout)
         if report.flags:
-            click.echo(f"⚠  Safety flags: {', '.join(report.flags)}")
+            click.echo(f"⚠  Safety flags: {', '.join(report.flags)}", err=to_stdout)
 
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
+    def export(path: Path) -> None:
+        if fmt == "jsonl":
+            export_chat_to_jsonl(log, path)
+        elif fmt == "html":
+            export_chat_to_html(id, log, path)
+        else:
+            export_chat_to_markdown(id, log, path)
+
     try:
+        if to_stdout:
+            # Via a file, so that a failed export prints nothing and the bytes
+            # are the same as with a file name.
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp) / "export"
+                export(tmp_path)
+                data = tmp_path.read_bytes()
+            click.echo(data, nl=False)
+            return
+
         # The default JSONL filename can coincide with conversation.jsonl.
         if output_path.exists() and output_path.samefile(manager.logfile):
             raise click.ClickException("Cannot overwrite the source conversation log")
-
-        if fmt == "jsonl":
-            export_chat_to_jsonl(log, output_path)
-        elif fmt == "html":
-            export_chat_to_html(id, log, output_path)
-        else:
-            export_chat_to_markdown(id, log, output_path)
+        export(output_path)
+    except BrokenPipeError:
+        # A reader that stops early, such as head. Click exits quietly.
+        raise
     except (OSError, RuntimeError) as exc:
         # RuntimeError: the HTML export could not fetch its display assets.
         raise click.ClickException(f"Export failed: {exc}") from exc

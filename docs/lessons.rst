@@ -240,6 +240,16 @@ Control lesson behavior with these variables:
     # Keeps a long first prompt from spending the whole session budget
     export GPTME_LESSONS_MAX_PER_TURN=8
 
+    # Maximum size of the lessons added in one step and in one session, in bytes
+    # (default: unset, no limit). Lessons that do not fit are skipped, never cut
+    export GPTME_LESSONS_MAX_STEP_BYTES=8000
+    export GPTME_LESSONS_MAX_SESSION_BYTES=24000
+
+    # Match only what you write, once per message, not the agent's own messages and
+    # tool calls (default: false). Lessons with only a ``tools`` trigger are then
+    # never added
+    export GPTME_LESSONS_MATCH_USER_ONLY=true
+
     # Also match on lesson titles and descriptions, scored with BM25 (default: false)
     export GPTME_LESSONS_USE_HYBRID=true
 

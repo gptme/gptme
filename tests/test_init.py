@@ -476,7 +476,7 @@ class TestInitModelParsing:
         mock_set_default,
         dummy_model_meta,
     ):
-        """Bare grok-subscription after auth must resolve grok-4.6, not raise.
+        """Bare grok-subscription after auth must resolve grok-4.7, not raise.
 
         Regression: get_recommended_model() had no grok-subscription case, so
         `gptme` after `gptme-auth grok-subscription` failed with
@@ -494,7 +494,7 @@ class TestInitModelParsing:
         init_model(model=None, interactive=False)
 
         mock_init_llm.assert_called_once_with("grok-subscription")
-        mock_get_model.assert_called_once_with("grok-subscription/grok-4.6")
+        mock_get_model.assert_called_once_with("grok-subscription/grok-4.7")
 
     @patch("gptme.init.set_default_model")
     @patch("gptme.init.get_model")

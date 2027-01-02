@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
+from ..cli.piped_input import piped_at_a_terminal, read_stdin, say_nothing_was_piped
 from ..commands.resume_prompt import (
     ResumePromptArgs,
     append_cli_resume_prompt,
@@ -34,11 +35,13 @@ from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
 from ..util.auto_naming import generate_conversation_id
+from ..util.context import md_codeblock
 from ..util.conversation_ids import (
     conversation_id_error,
     conversation_id_lookup_error,
 )
 from ..util.install import get_extras_install_command
+from ..util.interrupt import ending_on_termination
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -355,8 +358,39 @@ class _TuiCommand(ReportLogsDirError):
         return super().parse_args(ctx, args)
 
 
+def _take_piped_input() -> str:
+    """Text piped in (``make test | gptme-tui "fix it"``), read to its end.
+
+    Textual reads keys from stdin, so stdin is the terminal again afterwards.
+    """
+    if sys.platform == "win32" or sys.stdin.isatty() or not sys.stdout.isatty():
+        return ""  # nothing piped, or no terminal to run in
+    typed = piped_at_a_terminal()
+    piped = read_stdin(wait=typed)
+    if typed and not piped:
+        say_nothing_was_piped()
+    try:
+        terminal = os.open("/dev/tty", os.O_RDWR)
+    except OSError as e:
+        raise click.ClickException(f"Cannot read keys from the terminal: {e}") from e
+    os.dup2(terminal, 0)
+    os.close(terminal)
+    return piped
+
+
+def _add_piped_input(prompts: list[str], piped: str) -> list[str]:
+    """Put piped input after the first prompt, as ``gptme`` does."""
+    if not piped:
+        return prompts
+    first, rest = prompts[:1], prompts[1:]
+    return ["\n\n".join([*first, md_codeblock("stdin", piped)]), *rest]
+
+
 def _run_acp(
-    acp: str, workspace: str | None, resume: str | None, prompts: tuple[str, ...]
+    acp: str,
+    workspace: str | None,
+    resume: str | None,
+    prompts: tuple[str, ...],
 ) -> None:
     # The agent owns model selection, tools, execution and persistence.
     # Do not initialize a second gptme session in the client.
@@ -420,7 +454,12 @@ def _run_acp(
     except OSError as e:
         raise click.ClickException(f"Cannot enter workspace: {e}") from e
     try:
-        client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
+        client_app = AcpApp(
+            command,
+            directory,
+            resume,
+            _add_piped_input(group_prompt_args(prompts), _take_piped_input()),
+        )
         client_app.run()
     finally:
         if previous is not None:
@@ -548,6 +587,8 @@ def main(
     )
     if not workspace_path.is_dir():
         raise click.UsageError(f"Workspace is not a directory: {workspace_path}")
+    # Restore terminal input before the resume picker checks for a TTY.
+    piped = _take_piped_input()
     logdir = _select_logdir(name, resume)
 
     parsed_tool_allowlist = tool_allowlist
@@ -620,10 +661,12 @@ def main(
         if is_existing
         else get_prompt(
             get_tools(),
+            prompt=(config.project.system if config.project else None) or "full",
             tool_format=config.chat.tool_format,
             interactive=True,
             model=config.chat.model,
             workspace=workspace_path,
+            agent_path=config.chat.agent,
         )
     )
 
@@ -634,11 +677,13 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
-    # A resume keeps the persisted system prompt. When -m switched the model,
-    # append a replacement prompt for the new model/tool format, as /model does.
+    # A resume keeps the persisted system prompt. When -m switched the model, or
+    # --tools names other tools, append a replacement prompt, as the CLI does.
     if is_existing:
         # init() may have reloaded the config after API key entry.
-        get_config()._cli_resume_prompt = ResumePromptArgs()
+        get_config()._cli_resume_prompt = ResumePromptArgs(
+            tools_given=tool_allowlist is not None
+        )
         append_cli_resume_prompt(
             manager, model=config.chat.model, tool_format=config.chat.tool_format
         )
@@ -652,19 +697,21 @@ def main(
         auto_confirm=no_confirm,
         inline=inline,
         experimental_jelly_errors=experimental_jelly_errors,
-        initial_prompts=group_prompt_args(prompts),
+        initial_prompts=_add_piped_input(group_prompt_args(prompts), piped),
     )
-    if inline:
-        _print_history(manager)
-        # mouse=False leaves wheel scrolling to the terminal (native scrollback)
-        app.run(inline=True, inline_no_clear=True, mouse=False)
-    else:
-        app.run()
-    with _quiet_sigint_during_shutdown():
-        # SESSION_END before re-exec: _do_restart never returns
-        _finish_session(app, logdir.name)
-        print(f"Conversation saved: {logdir.name}")
-        print(f"Resume with: gptme-tui -n {logdir.name}  (or gptme -r in the CLI)")
+    with ending_on_termination(app.stop_turn):
+        if inline:
+            _print_history(manager)
+            # mouse=False leaves wheel scrolling to the terminal (native scrollback)
+            app.run(inline=True, inline_no_clear=True, mouse=False)
+        else:
+            app.run()
+        with _quiet_sigint_during_shutdown():
+            # SESSION_END before re-exec: _do_restart never returns
+            name = app.manager.logdir.name  # another one after /fork
+            _finish_session(app, name)
+            print(f"Conversation saved: {name}")
+            print(f"Resume with: gptme-tui -n {name}  (or gptme -r in the CLI)")
     sys.exit(0)
 
 

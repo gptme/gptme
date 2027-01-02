@@ -66,6 +66,13 @@ def _string_list(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
+def _dict_list(value: object) -> list[dict[str, Any]]:
+    """A registry list field as objects; the same rules as `_string_list`."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def package_command(
     package: dict[str, Any], *, require_version: bool = False
 ) -> tuple[str, list[str]]:
@@ -513,6 +520,21 @@ class RegistryResolution:
     looked_up: bool = True  # False when approval used config/imports/overrides
 
 
+# The official registry answers a shorter search with an error.
+MIN_QUERY_LENGTH = 3
+
+
+def short_query_error(query: str) -> str | None:
+    """Why the official registry would refuse this search, or None if it won't."""
+    query = query.strip()
+    if not query or len(query) >= MIN_QUERY_LENGTH:
+        return None
+    return (
+        f"'{query}' is too short: the MCP registry needs at least "
+        f"{MIN_QUERY_LENGTH} characters to search for."
+    )
+
+
 class MCPRegistry:
     """Interface to search and discover MCP servers from registries."""
 
@@ -533,13 +555,16 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
+        if error := short_query_error(query):
+            logger.warning(error)
+            return []
         requests = _get_requests()
 
         try:
             # Use the official /v0/servers endpoint
             url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers"
             params: dict[str, str | int] = {"limit": limit}
-            if query:
+            if query := query.strip():
                 params["search"] = query
             if latest:
                 params["version"] = "latest"
@@ -557,11 +582,9 @@ class MCPRegistry:
             results = []
 
             # The API returns servers in a 'servers' array
-            servers = data.get("servers") or []
+            servers = _dict_list(data.get("servers"))
 
             for item in servers:
-                if not isinstance(item, dict):
-                    continue
                 # The actual server data is nested under a 'server' key
                 server_data = item.get("server")
                 if not isinstance(server_data, dict):
@@ -584,12 +607,8 @@ class MCPRegistry:
                     repository = str(repo_info) if repo_info else ""
 
                 # Extract package information (for installation)
-                packages = server_data.get("packages", [])
-                packages = (
-                    [package for package in packages if isinstance(package, dict)]
-                    if isinstance(packages, list)
-                    else []
-                )
+                packages = _dict_list(server_data.get("packages"))
+                remotes = _dict_list(server_data.get("remotes"))
                 command = ""
                 args: list[str] = []
                 server_url = ""
@@ -639,9 +658,7 @@ class MCPRegistry:
 
                 # Keep the package command when both installation options exist.
                 if not command:
-                    for remote in server_data.get("remotes", []) or []:
-                        if not isinstance(remote, dict):
-                            continue
+                    for remote in remotes:
                         resolved = _resolve_remote(remote, name)
                         if resolved is None:
                             continue
@@ -679,7 +696,8 @@ class MCPRegistry:
                         missing_requirements=missing_requirements,
                         required_headers=required_headers,
                         public_headers=public_headers,
-                        raw=server_data,
+                        # Adding and loading the server read these lists again.
+                        raw={**server_data, "packages": packages, "remotes": remotes},
                     )
                 )
             return results

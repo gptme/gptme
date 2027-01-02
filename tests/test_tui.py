@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -867,7 +868,8 @@ async def test_running_tool_is_shown_while_it_runs(tmp_path):
         assert len(app.query(AssistantMessage)) == 1
         (placeholder,) = app.query(ToolPlaceholder)
         text = str(placeholder._body.render())
-        assert text.startswith("Running shell · 0s") and text.endswith("  echo hello")
+        # seconds, not "0s": a busy computer can need one to get here
+        assert re.match(r"Running shell · \d+s", text) and text.endswith("  echo hello")
         assert "moves to background in" in text or "times out in" in text
         assert app.state == "running shell"
 
@@ -3798,6 +3800,42 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
         assert not isinstance(app.screen, UrlConfirmScreen)
     assert seen == [expected]
     assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("while_generating", [False, True])
+@pytest.mark.parametrize(
+    ("key", "expected"), [("enter", []), ("y", ["https://example.com/cancel"])]
+)
+async def test_enter_skips_the_links_of_a_pasted_email(
+    tmp_path, monkeypatch, key, expected, while_generating
+):
+    from gptme.tui.app import UrlConfirmScreen
+
+    answered: list[list[str] | None] = []
+    monkeypatch.setattr(
+        GptmeApp, "_send", lambda self, msg, confirmed: answered.append(confirmed)
+    )
+    monkeypatch.setattr(
+        GptmeApp,
+        "_enqueue_confirmed",
+        lambda self, text, confirmed: answered.append(confirmed),
+    )
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.generating = while_generating
+        app.query_one(
+            "#input", ChatInput
+        ).text = "Reply to this.\n\nTo cancel: https://example.com/cancel"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, UrlConfirmScreen)
+        assert "[n/enter/esc] skip" in app.screen._hint()
+        await pilot.press(key)
+        await pilot.pause()
+        app.generating = False
+    assert answered == [expected]
 
 
 @pytest.mark.asyncio

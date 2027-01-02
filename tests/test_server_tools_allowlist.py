@@ -293,6 +293,7 @@ def test_relative_selection_cannot_exceed_the_server_allowlist():
         assert _conversation_tools(client, conv_id) == ["read"]
 
 
+@pytest.mark.usefixtures("no_step_startup_wait")
 @pytest.mark.parametrize(
     ("tools", "error"),
     [

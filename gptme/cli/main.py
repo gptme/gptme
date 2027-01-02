@@ -15,18 +15,19 @@ import tempfile
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import click
 from click.core import ParameterSource
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import create_logs_dir, get_logs_dir
+from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
-from .conversation_picker import pick_log
+from .conversation_picker import pick_log as pick_log  # used by gptme-tui
+from .conversation_picker import pick_log_or_question
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
@@ -41,10 +42,19 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .logdir import (
+    _cleanup_aborted_new_logdir,
+    _format_resume_hint,
+    _has_conversation_turn,
+    _should_print_resume_hint,
+    get_logdir,
+    get_logdir_resume,
+)
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
 from .piped_input import (
     piped_at_a_terminal,
+    piped_text_left,
     read_stdin,
     say_nothing_was_piped,
 )
@@ -58,7 +68,6 @@ from .piped_input import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from types import FrameType
 
     from click.shell_completion import CompletionItem
 
@@ -874,7 +883,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
         metavar="TOOL",
         tool_allowlist_semantics=True,
     ),
-    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
+    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). If TOOL_ALLOWLIST is set, both start from it instead; on a resume, from the tools chosen for the conversation. Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )
 @click.option(
     "--agent-profile",
@@ -1047,7 +1056,23 @@ def main(
         if prompts[0] in UTIL_SUBCOMMANDS and not dispatch_suppressed:
             if util_exec := _same_env_executable("gptme-util"):
                 env = {**os.environ, "GPTME_PARENT_PROG": "gptme"}
-                sys.exit(subprocess.call([util_exec, *prompts], env=env))
+                returncode = subprocess.call([util_exec, *prompts], env=env)
+                # `cat err.log | gptme explain` ran the command and lost the log.
+                # Fail, so a script doesn't take the command's output for an
+                # answer. Only warn where a parent that shares stdin may own
+                # the text: a shell loop, or a program that reads it next.
+                left = piped_text_left() if len(prompts) == 1 else False
+                if left is not False:
+                    lost = left and returncode == 0
+                    print(
+                        f"{'Error' if lost else 'Note'}: '{prompts[0]}' is a gptme "
+                        "command, and it did not read the piped text. "
+                        f"To send it as a prompt: gptme -- {prompts[0]}",
+                        file=sys.stderr,
+                    )
+                    if lost:
+                        returncode = 2
+                sys.exit(returncode)
             else:
                 print(
                     f"Error: '{prompts[0]}' is a gptme-util subcommand but gptme-util is not installed.\n"
@@ -1126,8 +1151,10 @@ def main(
         else None
     )
 
-    # Apply agent profile if specified
-    selected_profile = None
+    # Apply agent profile if specified. profile_tool_spec: how the tools came
+    # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
+    selected_profile, profile_tool_spec = None, None
+    tools_from_profile = False
     if agent_profile:
         from ..profiles import get_profile
 
@@ -1147,7 +1174,10 @@ def main(
             ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
             and selected_profile.tools is not None
         ):
-            tool_allowlist = tuple(selected_profile.tools)
+            # An empty list allows no tools, it does not mean "use the defaults"
+            tool_allowlist = tuple(selected_profile.tools) or ("none",)
+            tools_from_profile = True
+            profile_tool_spec = ""
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
@@ -1167,6 +1197,24 @@ def main(
             tool_allowlist_str = parse_tool_specs(tool_allowlist)
         except ValueError as e:
             raise click.UsageError(str(e)) from e
+        # With a profile, +tool and -tool change the profile's list
+        if (
+            ctx.get_parameter_source("tool_allowlist") != ParameterSource.DEFAULT
+            and selected_profile
+            and selected_profile.tools is not None
+            and (tool_allowlist_str is None or tool_allowlist_str[:1] in ("+", "-"))
+        ):
+            tools_from_profile = True
+            from ..tools._allowlist import apply_spec_to_profile_tools
+
+            profile_tool_spec = tool_allowlist_str or ""
+
+            try:
+                tool_allowlist_str = apply_spec_to_profile_tools(
+                    tool_allowlist_str, selected_profile.tools
+                )
+            except ValueError as e:
+                raise click.UsageError(f"Profile '{agent_profile}': {e}") from e
     else:
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
@@ -1182,6 +1230,8 @@ def main(
     )
     tools_for_this_run = (
         ctx.get_parameter_source(tools_param) == ParameterSource.ENVIRONMENT
+        # --tools +x on top of a GPTME_AGENT_PROFILE profile
+        or (tools_from_profile and persisted_agent_profile is None)
     )
 
     if not show_version:
@@ -1252,16 +1302,23 @@ def main(
     from ..chat import chat
     from ..commands.resume_prompt import (
         ResumePromptArgs,
+        cli_resume_prompt_args,
         context_selection,
+        profile_resume_message,
         stamp_prompt_args,
         undo_unfinished_model_switch,
     )
-    from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
+    from ..config import (
+        ensure_workspace_dir,
+        get_config,
+        require_workspace_exists,
+        setup_config_from_cli,
+    )
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
     from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
-    from ..message import RUN_SCOPE, Message
+    from ..message import Message
     from ..profiles import get_profile
     from ..prompts import (
         PromptSectionStat,
@@ -1275,7 +1332,8 @@ def main(
     from ..tools.mcp_adapter import close_mcp_clients
     from ..util.context import md_codeblock
     from ..util.interrupt import (
-        CliTermination,
+        TERMINATION_CLEANUP_S,
+        ending_on_termination,
         handle_keyboard_interrupt,
         set_interruptible,
     )
@@ -1313,13 +1371,19 @@ def main(
 
             # Attempt to switch to interactive mode
             # https://github.com/prompt-toolkit/python-prompt-toolkit/issues/502#issuecomment-466591259
-            sys.stdin = sys.stdout
+            # Without a terminal there is nobody to ask, and reading from a pipe that is
+            # our own output would wait forever. End of input declines commands instead.
+            sys.stdin = (
+                sys.stdout
+                if sys.stdout.isatty()
+                else open(os.devnull, encoding="utf-8")
+            )
         else:
             # If stdin is not a tty and we have prompts provided as arguments,
             # automatically switch to non-interactive mode to avoid termios errors
             if prompts:
                 logger.info(
-                    "stdin is not a TTY and prompts provided, switching to non-interactive mode"
+                    "stdin is not a TTY and prompts provided, so tools run without asking first"
                 )
                 interactive = False
                 no_confirm = True
@@ -1408,6 +1472,9 @@ def main(
                     logdir=stats_logdir,
                     model=model,
                     tool_allowlist=tool_allowlist_str,
+                    tools_for_this_run=tools_for_this_run,
+                    tools_from_profile=tools_from_profile,
+                    profile_tool_spec=profile_tool_spec,
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
                     no_confirm=no_confirm or None,
@@ -1500,7 +1567,9 @@ def main(
         and not was_piped
         and sys.stdin.isatty()
     ):
-        logdir = pick_log()
+        logdir, question = pick_log_or_question()
+        if question:
+            prompt_msgs = [Message("user", question)]
         # the menu lists only conversations that have a file, even an empty one
         logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
@@ -1574,6 +1643,7 @@ def main(
             logdir=logdir,
             model=model,
             tool_allowlist=tool_allowlist_str,
+            profile_tool_spec=profile_tool_spec,
             tool_format=tool_format,
             prune_tool_output=prune_tool_output,
             no_confirm=no_confirm or None,
@@ -1587,11 +1657,19 @@ def main(
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
             tools_for_this_run=tools_for_this_run,
+            tools_from_profile=tools_from_profile,
             stop_on_answer=stop_on_answer,
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
     assert config.chat and config.chat.tool_format
+    # Checked before the log is opened: a start that can't work adds nothing to it.
+    try:
+        require_workspace_exists(config.chat.workspace)
+    except OSError as e:
+        raise click.ClickException(
+            f"{e}\nOr pass -w DIR to continue the conversation in another directory."
+        ) from e
     # The workspace attachments resolve against is only known now: a resumed
     # conversation brings its saved one. Group again so a name with spaces is
     # looked up there, not in the current folder.
@@ -1708,36 +1786,20 @@ def main(
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
         initial_msgs = []
-        # With -m, chat() appends a replacement prompt for the new model and tool
-        # format, from this run's prompt choices or else the recorded ones.
-        config._cli_resume_prompt = ResumePromptArgs(
-            explicit_system, *context_selection(context_include, no_workspace)
+        # chat() appends a replacement prompt for explicit choices, not ambient env.
+        config._cli_resume_prompt = cli_resume_prompt_args(
+            ctx, explicit_system, context_include, no_workspace, tools_for_this_run
         )
-        # Re-apply the profile's system prompt on resume: the persisted log has no
-        # profile message when first created without a profile (or with an older
-        # version), so the profile must still take effect for existing conversations.
-        # An explicit --agent-profile wins; otherwise fall back to the profile
-        # persisted with the conversation, so a resume or interface switch keeps
-        # the same identity without passing the flag again. ``resume_key`` makes
-        # the application idempotent across resumes without content sniffing.
-        # A profile that only GPTME_AGENT_PROFILE selected is for this run:
-        # ``run_scope`` keeps the saved message from reaching later runs.
-        if selected_profile and selected_profile.system_prompt:
-            this_run_only = (
-                bool(agent_profile)
-                and persisted_agent_profile is None
-                and agent_profile != config.chat.agent_profile
-            )
+        # Re-apply the profile on resume. The typed flag wins; otherwise the saved
+        # one, so a resume keeps the same identity. A profile selected only by
+        # GPTME_AGENT_PROFILE is for this run.
+        if selected_profile:
             resume_msgs = [
-                Message(
-                    "system",
-                    f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
-                    hide=True,
-                    pinned=True,
-                    metadata={
-                        "resume_key": "agent_profile",
-                        **({"run_scope": RUN_SCOPE} if this_run_only else {}),
-                    },
+                profile_resume_message(
+                    selected_profile,
+                    this_run_only=bool(agent_profile)
+                    and persisted_agent_profile is None
+                    and agent_profile != config.chat.agent_profile,
                 )
             ]
     else:
@@ -1772,39 +1834,32 @@ def main(
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
     signal.signal(signal.SIGINT, handle_keyboard_interrupt)
 
-    # Default SIGTERM skips Python cleanup, leaving detached shell jobs alive.
-    # Scope graceful termination to CLI chat; library/server hosts own signals.
-    def handle_sigterm(signum: int, frame: FrameType | None) -> None:
-        raise CliTermination(128 + signum)
-
-    previous_sigterm = signal.getsignal(signal.SIGTERM)
-    if previous_sigterm == signal.SIG_DFL:
-        signal.signal(signal.SIGTERM, handle_sigterm)
-
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        interrupted = chat(
-            prompt_msgs,
-            initial_msgs,
-            logdir,
-            config.chat.workspace,
-            config.chat.model,
-            config.chat.stream,
-            config.chat.no_confirm
-            if config.chat.no_confirm is not None
-            else no_confirm,
-            config.chat.interactive,
-            show_hidden,
-            config.chat.tools,
-            config.chat.tool_format,
-            output_schema_type,
-            output_format,
-            resume_msgs=resume_msgs,
-            stop_on_answer=stop_on_answer,
-            piped_input=piped_input,
-            on_open=on_open,
-        )
+        # Scope graceful termination to CLI chat; library/server hosts own signals.
+        with ending_on_termination(unwind_s=TERMINATION_CLEANUP_S):
+            interrupted = chat(
+                prompt_msgs,
+                initial_msgs,
+                logdir,
+                config.chat.workspace,
+                config.chat.model,
+                config.chat.stream,
+                config.chat.no_confirm
+                if config.chat.no_confirm is not None
+                else no_confirm,
+                config.chat.interactive,
+                show_hidden,
+                config.chat.tools,
+                config.chat.tool_format,
+                output_schema_type,
+                output_format,
+                resume_msgs=resume_msgs,
+                stop_on_answer=stop_on_answer,
+                piped_input=piped_input,
+                on_open=on_open,
+            )
         show_resume_hint_on_exit = True
         if interrupted:
             sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
@@ -1844,8 +1899,6 @@ def main(
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:
-        if signal.getsignal(signal.SIGTERM) is handle_sigterm:
-            signal.signal(signal.SIGTERM, previous_sigterm)
         shutdown_telemetry()
         if get_config().get_env_bool("GPTME_EXIT_STATS"):
             try:
@@ -1854,101 +1907,3 @@ def main(
                 print_exit_stats()
             except Exception:
                 pass
-
-
-def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
-    from ..logmanager import conversation_name_error
-    from ..util.auto_naming import generate_conversation_id
-
-    logs_dir = get_logs_dir()
-    if logdir == "random":
-        logdir = logs_dir / generate_conversation_id(name="random", logs_dir=logs_dir)
-    elif isinstance(logdir, str):
-        error = conversation_name_error(logdir)
-        if error:
-            raise ValueError(error)
-        logdir = logs_dir / logdir
-
-    create_logs_dir(logdir)
-    return logdir
-
-
-def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Path:
-    from ..logmanager import get_user_conversations
-
-    if name != "random":
-        logdir = get_logs_dir() / name
-        if (logdir / "conversation.jsonl").exists():
-            return logdir
-        raise ValueError(f"No conversation named '{name}' to resume")
-
-    conversations = get_user_conversations(detail=False)
-    if workspace is not None:
-        workspace = workspace.resolve()
-        conversations = (
-            conv
-            for conv in conversations
-            if Path(conv.workspace).resolve() == workspace
-        )
-
-    for conv in conversations:
-        if _has_conversation_turn(Path(conv.path)):
-            return Path(conv.path).parent
-
-    if workspace is not None:
-        raise ValueError(
-            f"No previous conversations to resume for workspace '{workspace}'"
-        )
-    raise ValueError("No previous conversations to resume")
-
-
-def _has_conversation_turn(log_file: Path) -> bool:
-    """Keep startup-only logs out of automatic resume without deleting them."""
-    import json
-
-    try:
-        with log_file.open("rb") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
-                    return True
-    except OSError:
-        # A conversation may disappear or become unreadable during the scan.
-        pass
-    return False
-
-
-def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:
-    if output_format == "json":
-        return False
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        return log_file.stat().st_size > 0
-    except OSError:
-        return False
-
-
-def _format_resume_hint(name: str) -> str:
-    return f"gptme --name {shlex.quote(name)}"
-
-
-def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
-    """Remove logdirs created for a conversation that never actually started."""
-    if preexisting:
-        return
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        if log_file.exists() and log_file.stat().st_size > 0:
-            return
-    except OSError:
-        return
-
-    try:
-        shutil.rmtree(logdir)
-    except OSError:
-        pass

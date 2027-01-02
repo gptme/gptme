@@ -79,7 +79,7 @@ def estimate_compaction_savings(
     if limit is None:
         limit = get_context_budget(
             model.context,
-            max_output=model.max_output or 8192,
+            max_output=model.max_output,
             model_id=model.full,
             model_context_budget=model.context_budget,
         )
@@ -214,7 +214,7 @@ def should_auto_compact(
     if limit is None:
         limit = get_context_budget(
             model.context,
-            max_output=model.max_output or 8192,
+            max_output=model.max_output,
             model_id=model.full,
             model_context_budget=model.context_budget,
         )

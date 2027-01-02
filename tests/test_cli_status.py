@@ -70,6 +70,16 @@ def test_status_write_to_file(tmp_path):
     assert "## Active Work" in content
 
 
+def test_status_dash_prints_instead_of_writing(tmp_path, monkeypatch):
+    """``-o -`` is stdout, not a file named ``-``."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cmd_status, "build_document", lambda: "the document")
+    result = CliRunner().invoke(status, ["-o", "-"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "the document\n"
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_status_write_to_path_with_blocking_file_emits_clean_error(tmp_path):
     """Writing to a path whose parent is a regular file must raise a clean
     ClickException, not a raw Python traceback (regression for raw FileExistsError

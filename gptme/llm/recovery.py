@@ -9,6 +9,7 @@ have irreversible effects (TTS); after invoking one, automatic replay is disable
 Server session_step uses its own stream loop and is not covered by this boundary.
 """
 
+import json
 import logging
 import math
 import os
@@ -454,7 +455,9 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
             )
             for code in codes
         )
-    texts = [getattr(error, "message", "")]
+    # The host's own sentence is appended to ``message`` (restore_provider_reason):
+    # its words must not decide whether a request is sent again.
+    texts = [] if _openrouter_upstream_reason(body) else [getattr(error, "message", "")]
     if isinstance(body, str):
         texts.append(body)
     for payload in payloads:
@@ -496,11 +499,17 @@ _OUT_OF_MEMORY_RE = re.compile(
 
 def is_out_of_memory_error(error: BaseException) -> bool:
     """True if the user's own model server could not fit the model into memory."""
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        inner = body["error"] if isinstance(body.get("error"), dict) else body
+        metadata = inner.get("metadata")
+        # OpenRouter names the remote host here, also through a proxy or
+        # gptme.ai. That host's memory is not the user's, and a retry can help.
+        if isinstance(metadata, dict) and metadata.get("provider_name"):
+            return False
     return getattr(error, "status_code", None) == 500 and bool(
         # The text can be just the code, the reason in the body is cut when long.
-        _OUT_OF_MEMORY_RE.search(
-            f"{error} {_reason_in_body(getattr(error, 'body', None))}"
-        )
+        _OUT_OF_MEMORY_RE.search(f"{error} {_reason_in_body(body)}")
     )
 
 
@@ -644,14 +653,18 @@ def describe_connection_failure(error: BaseException) -> str | None:
     return text
 
 
-def _reason_in_body(body: object) -> str | None:
+def _reason_in_body(body: object, *, _depth: int = 0) -> str | None:
     """The provider's sentence in an error body, whatever shape it comes in.
 
     OpenAI's ``{"message": ...}``, a list of those (Gemini), a plain string
     (LM Studio), ``{"detail": ...}`` (FastAPI). HTML pages are no reason.
     """
+    # Error formatting must not replace the original failure with a stack overflow.
+    if _depth >= 20:
+        return None
     if isinstance(body, str):
-        text = " ".join(body.split())
+        # Escape sequences and other control characters must not reach the terminal.
+        text = " ".join("".join(c if c.isprintable() else " " for c in body).split())
         if not text or text.startswith("<"):
             return None
         return text if len(text) <= 400 else text[:399] + "…"
@@ -662,24 +675,75 @@ def _reason_in_body(body: object) -> str | None:
     else:
         return None
     return next(
-        (reason for value in values if (reason := _reason_in_body(value))), None
+        (
+            reason
+            for value in values
+            if (reason := _reason_in_body(value, _depth=_depth + 1))
+        ),
+        None,
     )
 
 
+def _openrouter_upstream_reason(body: object) -> str | None:
+    """What the host behind OpenRouter said, e.g. ``Amazon Bedrock: <reason>``.
+
+    OpenRouter's own message is often just "Provider returned error"; the host
+    and its answer (text or JSON) are in ``metadata``.
+    """
+    if not isinstance(body, dict):
+        return None
+    if isinstance(body.get("error"), dict):
+        body = body["error"]
+    metadata = body.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            reason = _reason_in_body(parsed)
+            # JSON without a sentence in it is still better than nothing, but
+            # not when the sentence was left out for being an HTML page.
+            if reason or isinstance(parsed, str) or "<html" in raw.lower():
+                raw = reason
+        except (ValueError, RecursionError):
+            pass
+    reason = _reason_in_body(raw)
+    if not reason:
+        return None
+    # Same cleanup and cut as the reason: the host chooses this text too.
+    name = _reason_in_body(metadata.get("provider_name"))
+    return f"{name}: {reason}" if name else reason
+
+
 def restore_provider_reason(error: BaseException) -> None:
-    """Put the provider's reason back into an error that says only its status.
+    """Put the provider's reason back into an error that says too little.
 
     openai 3 builds the text from ``error.message`` alone, so every other body
-    shape leaves a bare "Error code: 400" for the user.
+    shape leaves a bare "Error code: 400" for the user, and an error from a host
+    behind OpenRouter a bare "Provider returned error".
     """
+    text = str(error)
+    body = getattr(error, "body", None)
     status = getattr(error, "status_code", None)
-    if status is None or str(error) != f"Error code: {status}":
+    if status is not None and text == f"Error code: {status}":
+        if reason := _reason_in_body(body):
+            text += f" - {reason}"
+    upstream = _openrouter_upstream_reason(body)
+    if upstream:
+        from .credential_errors import PROVIDER_ATTR, without_sent_key
+
+        # Redact first: the sentence already in the text is the redacted one.
+        upstream = without_sent_key(
+            upstream, getattr(error, PROVIDER_ATTR, "openrouter"), error
+        )
+        if upstream not in text and str(body) not in text:
+            text += f" ({upstream})"
+    if text == str(error):
         return
-    if reason := _reason_in_body(getattr(error, "body", None)):
-        text = f"{error} - {reason}"
-        error.args = (text, *error.args[1:])
-        if hasattr(error, "message"):
-            error.message = text
+    error.args = (text, *error.args[1:])
+    if hasattr(error, "message"):
+        error.message = text
 
 
 def describe_failed_attempt(error: BaseException) -> str | None:
@@ -826,6 +890,7 @@ def recover_generation(generate: Callable[[], T]) -> T:
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .partial_reply import pass_on_partial_reply
     from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
@@ -899,27 +964,33 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     f". {reason}" if reason else "",
                 )
-                callback = _notification.get()
-                if callback is not None:
-                    callback(notice)
-                # Consumer reset can itself take time; never begin a wait or a
-                # provider attempt after the monotonic budget has expired.
-                if delay >= budget.deadline - time.monotonic():
-                    raise
-                # The third argument (abort predicate) makes the wait end as
-                # soon as Stop or a subagent cancel arrives instead of
-                # sleeping out the delay.
-                if (
-                    backoff_wait(delay, generation, retry_wait_aborted)
-                    or time.monotonic() >= budget.deadline
-                ):
-                    # If the wait ended because of Stop, surface that signal
-                    # instead of the provider error so the caller cancels.
-                    check_generation_gate()
-                    if request_aborted():
-                        raise RequestAborted(
-                            "Subagent cancelled during provider retry"
-                        ) from error
+                try:
+                    callback = _notification.get()
+                    if callback is not None:
+                        callback(notice)
+                    # Consumer reset can itself take time; never begin a wait or a
+                    # provider attempt after the monotonic budget has expired.
+                    if delay >= budget.deadline - time.monotonic():
+                        raise
+                    # The third argument (abort predicate) makes the wait end as
+                    # soon as Stop or a subagent cancel arrives instead of
+                    # sleeping out the delay.
+                    if (
+                        backoff_wait(delay, generation, retry_wait_aborted)
+                        or time.monotonic() >= budget.deadline
+                    ):
+                        # If the wait ended because of Stop, surface that signal
+                        # instead of the provider error so the caller cancels.
+                        check_generation_gate()
+                        if request_aborted():
+                            raise RequestAborted(
+                                "Subagent cancelled during provider retry"
+                            ) from error
+                        raise
+                except KeyboardInterrupt as interrupt:
+                    # No newer attempt began, so the broken-off text is still
+                    # the last thing the reader saw: keep it with the stop.
+                    pass_on_partial_reply(error, interrupt)
                     raise
     finally:
         _recovering.reset(token)

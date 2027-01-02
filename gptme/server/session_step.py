@@ -37,6 +37,7 @@ from ..hooks.confirm import ConfirmationResult, confirmation_waived
 from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..llm.credential_errors import describe_provider_failure, tag_provider
+from ..llm.dsml import new_dsml_call_lines, normalize_dsml_tool_calls
 from ..llm.empty_response import EmptyResponseError
 from ..llm.recovery import (
     RetryNotice,
@@ -104,7 +105,7 @@ from .session_models import (
     ToolStatus,
     run_stoppable,
 )
-from .streamed_reply import StreamedReply
+from .streamed_reply import StreamedReply, save_broken_off_reply
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase
@@ -2267,7 +2268,7 @@ def step(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     step_seq: int | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
@@ -2290,7 +2291,7 @@ def step(
         workspace: Workspace to use
         branch: Branch to use (default: "main")
         auto_confirm: Whether to auto-confirm tools (default: False)
-        stream: Whether to stream the response (default: True)
+        stream: Whether to stream the response (default: the conversation's setting)
         step_seq: The epoch this step owns, captured under step_lock by the caller.
             Used in finally to detect whether the continuation has taken ownership.
             If None, falls back to sampling session.step_seq at entry (racy on delay).
@@ -2327,6 +2328,7 @@ def step(
         temperature if temperature is not None else chat_config.temperature
     )
     effective_top_p = top_p if top_p is not None else chat_config.top_p
+    effective_stream = stream if stream is not None else chat_config.stream
     prepare_execution_environment(
         workspace=workspace,
         tools=SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -2660,7 +2662,7 @@ def step(
                 with session.step_lock:
                     if not retry_allowed():
                         return
-                    streamed.chunks.append(text)
+                    streamed.add(text)
                     SessionManager.add_event(
                         conversation_id, {"type": "generation_progress", "token": text}
                     )
@@ -2728,7 +2730,7 @@ def step(
                 output, tooluses, invented = "", [], False
                 sse_token_batch.clear()
                 try:
-                    if stream:
+                    if effective_stream:
                         stream_wrapper = _stream(
                             generation_msgs,
                             model,
@@ -2807,6 +2809,11 @@ def step(
                         )
 
                 except Exception as error:
+                    # The end that no client got yet: a stop before the retry saves it,
+                    # unless that would replace text from an earlier attempt.
+                    if sse_token_batch and not streamed.superseded:
+                        with session.step_lock:
+                            streamed.add("".join(sse_token_batch))
                     mark_llm_reply_origin(error, output_emitted=bool(output))
                     tag_provider(error, model_meta.full)
                     raise
@@ -2816,6 +2823,17 @@ def step(
 
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
+
+            normalized = normalize_dsml_tool_calls(output, tool_format, model=model)
+            if normalized != output:
+                added = new_dsml_call_lines(output, normalized)
+                output = normalized
+                if added:
+                    sse_token_batch.append(f"\n{added}\n")
+                    _flush_sse_batch()
+                tooluses = list(
+                    ToolUse.iter_from_content(output, tool_format_override=tool_format)
+                )
 
             if not invented and (
                 cut := cut_invented_result(output, generation_msgs, tool_format)
@@ -2861,9 +2879,11 @@ def step(
             with session.step_lock:
                 if not retry_allowed():
                     return
-                # Clients drop the half reply now, so a stop must not save it.
+                # Clients blank the half reply now. A stop sends them its saved copy.
                 if session.streamed_reply is not None:
-                    session.streamed_reply.chunks.clear()
+                    session.streamed_reply.superseded = bool(
+                        session.streamed_reply.chunks
+                    )
                 SessionManager.add_event(
                     conversation_id,
                     {
@@ -3087,6 +3107,7 @@ def step(
                     max_tokens=max_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    stream=stream,
                     step_seq=my_step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -3164,6 +3185,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                         model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
@@ -3248,14 +3270,22 @@ def step(
                 # First, since the web UI shows only the first line at the prompt.
                 error_message = f"{advice}\n\n{error_message}"
             session.last_error = error_message
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             try:
                 # Same stale manager as the reply commit: serialize with
                 # resume/A2A writers.
                 with SessionManager.conversation_lock(conversation_id):
+                    try:
+                        if broken_off := save_broken_off_reply(
+                            manager, session, my_step_seq, output, e
+                        ):
+                            failure_event["message"] = broken_off
+                    except Exception:
+                        # The error row below matters more than the text.
+                        logger.exception("Failed to keep the broken-off reply")
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             if is_out_of_credits(e):
                 failure_event["code"] = _OPERATOR_QUOTA_CODE
             SessionManager.add_event(conversation_id, failure_event)
@@ -3494,6 +3524,7 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
             max_tokens=selected.max_tokens,
             temperature=selected.temperature,
             top_p=selected.top_p,
+            stream=selected.stream,
         )
     except Exception:
         with selected.session.step_lock:
@@ -3588,6 +3619,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    stream: bool | None = None,
     model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
@@ -4276,6 +4308,7 @@ def start_tool_execution(
                                 max_tokens=max_tokens,
                                 temperature=temperature,
                                 top_p=top_p,
+                                stream=stream,
                             ),
                         )
                         queued_continuation = True
@@ -4301,6 +4334,7 @@ def start_tool_execution(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                     )
                 except Exception:
                     # Dispatch failed after ownership transfer. Release that new
@@ -4506,7 +4540,7 @@ def _start_step_thread(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     *,
     reserved: bool = False,
     step_seq: int | None = None,

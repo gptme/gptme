@@ -123,6 +123,7 @@ def _to_record(tool: ToolExecution) -> dict | None:
         "max_tokens": tool.max_tokens,
         "temperature": tool.temperature,
         "top_p": tool.top_p,
+        "stream": tool.stream,
         "guardrail_warning": tool.guardrail_warning,
         "tooluse": {name: getattr(tool.tooluse, name) for name in _TOOLUSE_FIELDS},
     }
@@ -332,6 +333,7 @@ def _restore_call(
         max_tokens=record["max_tokens"],
         temperature=record["temperature"],
         top_p=record["top_p"],
+        stream=record.get("stream"),
         guardrail_warning=record.get("guardrail_warning"),
         step_seq=step_seq,
         restored=True,

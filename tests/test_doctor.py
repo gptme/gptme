@@ -47,6 +47,7 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
+from gptme.info import ExtraInfo
 from gptme.util.install import (
     get_browser_install_command,
     get_extras_install_command,
@@ -531,7 +532,7 @@ class TestCheckPythonDeps:
     ):
         """Running two `uv tool install` hints in turn would keep only the last extra."""
         extras = [
-            SimpleNamespace(name=name, installed=i >= missing, description="")
+            ExtraInfo(name, i >= missing, "", ["x"], [] if i >= missing else ["x"])
             for i, name in enumerate(["server", "tui"])
         ]
         monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
@@ -540,6 +541,17 @@ class TestCheckPythonDeps:
         hints = [r.fix_hint for r in _check_python_deps() if r.fix_hint]
         assert len(hints) == missing
         assert all(("in one command" in hint) is noted for hint in hints)
+
+    def test_names_the_missing_part_of_an_extra(self, monkeypatch):
+        extras = [
+            ExtraInfo("dspy", False, "DSPy", ["dspy", "other"], ["dspy"]),
+            ExtraInfo("tui", False, "Terminal UI", ["textual"], ["textual"]),
+        ]
+        monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
+        assert [r.message for r in _check_python_deps()] == [
+            "Missing dspy - DSPy",
+            "Not installed - Terminal UI",
+        ]
 
     def test_pyproject_fallback_used_when_metadata_empty(self, tmp_path):
         """Test that pyproject.toml is read when Provides-Extra is absent.

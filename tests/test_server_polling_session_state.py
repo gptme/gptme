@@ -104,7 +104,12 @@ def test_successful_later_step_supersedes_older_error():
     observer.last_activity = datetime.now(tz=timezone.utc) + timedelta(hours=1)
 
     state = _latest_session_state(conversation_id)
-    assert state == {"id": succeeded.id, "generating": False, "last_error": None}
+    assert state == {
+        "id": succeeded.id,
+        "generating": False,
+        "last_error": None,
+        "running_job_since": None,
+    }
 
 
 def test_revoked_tool_does_not_hide_replacement_answer(client, blocked_model):  # noqa: F811

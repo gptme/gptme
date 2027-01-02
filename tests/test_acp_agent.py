@@ -9,6 +9,7 @@ new test dependency.
 
 import asyncio
 import builtins
+import io
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +32,7 @@ from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
 from gptme.llm.models import ModelMeta
+from gptme.logmanager import Log
 from gptme.tools import ToolUse
 
 
@@ -1199,7 +1201,14 @@ def _make_mock_log():
     log.append = MagicMock()
     log.undo = MagicMock()
     log.write = MagicMock()
-    log.log = MagicMock()
+    log.log = Log()
+    log.current_view = None
+    log.undone_to = None
+
+    def append(msg):
+        log.log = log.log.append(msg)
+
+    log.append.side_effect = append
     log.workspace = None
     return log
 
@@ -1351,6 +1360,68 @@ class TestHandleSlashCommand:
         assert shown == "Set model to openai/gpt-4o\na visible note"
         # The model still gets the prompt.
         assert log.append.call_count == 2
+
+    def test_what_a_command_showed_before_asking_is_still_shown(self, monkeypatch):
+        """A command that prints or yields, then calls input(): show both."""
+        from gptme.message import Message
+
+        def ask_after_showing(content, log, from_user):
+            print("current: a, b")
+            yield Message("system", "preview of the change")
+            input()
+
+        monkeypatch.setattr("gptme.commands.handle_cmd", ask_after_showing)
+        # input() reads fd 0, which capture_stdio_transport() empties in a
+        # real ACP server; here the same EOFError comes from an empty stdin.
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        agent = self._make_agent_with_conn()
+        text_block, update_agent_message = _make_mock_acp_factories()
+
+        result = _run(
+            agent._handle_slash_command(
+                Message("user", "/setup"),
+                _make_mock_log(),
+                "session_1",
+                text_block,
+                update_agent_message,
+            )
+        )
+
+        assert result["stop_reason"] == "end_turn"
+        update = agent._conn.session_update.call_args.kwargs["update"]
+        assert update["content"][0]["text"] == (
+            "current: a, b\npreview of the change\n\n"
+            "/setup asks for more input, which an editor chat can't give. "
+            "Add it after the command, or see /help."
+        )
+
+    def test_truncated_file_is_not_called_a_question(self, monkeypatch, caplog):
+        """Other readers raise EOFError too; that one is a failure to log."""
+        from gptme.message import Message
+
+        def broken_cmd(content, log, from_user):
+            raise EOFError("Ran out of input")  # pickle.load on an empty file
+
+        monkeypatch.setattr("gptme.commands.handle_cmd", broken_cmd)
+        agent = self._make_agent_with_conn()
+        text_block, update_agent_message = _make_mock_acp_factories()
+
+        result = _run(
+            agent._handle_slash_command(
+                Message("user", "/rename"),
+                _make_mock_log(),
+                "session_1",
+                text_block,
+                update_agent_message,
+            )
+        )
+
+        assert result["stop_reason"] == "cancelled"
+        update = agent._conn.session_update.call_args.kwargs["update"]
+        assert update["content"][0]["text"] == (
+            "Error executing command: Ran out of input"
+        )
+        assert "Error executing slash command" in caplog.text
 
     @pytest.mark.parametrize("content", ["/", "/   "])
     def test_bare_slash_returns_end_turn(self, content):
@@ -1848,7 +1919,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         agent._registry.create("s1", log=log)
 
@@ -1888,7 +1959,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -1950,7 +2021,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -1997,7 +2068,7 @@ class TestPromptTurnLoop:
         agent._session_models["s1"] = "openai/gpt-4o-mini"
 
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -2023,6 +2094,11 @@ class TestPromptTurnLoop:
         assert seen["max_tokens"] == 64
 
 
+def _only_final_send(monkeypatch):
+    """Leave streamed text for prompt()'s own send, also when a step starts slowly."""
+    monkeypatch.setattr("gptme.acp.agent._FLUSH_INTERVAL_S", 60.0)
+
+
 def _make_prompt_agent():
     """An agent with one registered session "s1" ready for prompt()."""
     agent = GptmeAgent()
@@ -2031,7 +2107,7 @@ def _make_prompt_agent():
     agent._session_commands_advertised.add("s1")
     agent._session_models["s1"] = "openai/gpt-4o-mini"
     log = _make_mock_log()
-    log.log = []
+    log.log = Log()
     log.workspace = None
     log.logdir = None
     agent._registry.create("s1", log=log)
@@ -2160,6 +2236,37 @@ class TestPromptCancel:
         assert _run(scenario()).stop_reason == "cancelled"
         persisted = [call.args[0].content for call in log.append.call_args_list]
         assert persisted == ["go", *saved, INTERRUPT_CONTENT]
+
+    def test_reply_after_a_correction_starts_on_a_new_line(self, monkeypatch):
+        """Two replies without a tool call between them are not glued together."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+
+        agent, _ = _make_prompt_agent()
+        replies = iter(["All tests pass.", "```clarify\nWhich one?\n```"])
+        corrections = iter([Message("system", "No tool ran.", hide=True), None])
+
+        def fake_step(log, on_token=None, **kwargs):
+            reply = next(replies)
+            on_token(reply)
+            yield Message("assistant", reply)
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+        monkeypatch.setattr(
+            "gptme.acp.agent.correction_after_step", lambda *_: next(corrections)
+        )
+        _run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+
+        sent = "".join(
+            call.kwargs["update"].content.text
+            for call in agent._conn.session_update.call_args_list
+            if call.kwargs["update"].session_update == "agent_message_chunk"
+        )
+        assert sent == "All tests pass.\n```clarify\nWhich one?\n```"
 
     def test_cancel_drops_unsent_text_behind_an_earlier_failed_send(self, monkeypatch):
         """Unsent tokens of an earlier step don't make unsent ones look sent."""
@@ -2600,6 +2707,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, log = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         sending = asyncio.Event()
         release = asyncio.Event()
         finished = asyncio.Event()
@@ -2701,6 +2809,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, _ = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         create_task = agent._create_background_task
         stopped: list[bool] = []
 
@@ -3060,6 +3169,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, _ = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         monkeypatch.setattr("gptme.acp.agent._CANCELLED_SEND_DRAIN_S", 0.2)
         sending = asyncio.Event()
         release = asyncio.Event()
@@ -3954,7 +4064,7 @@ class TestPromptToolCallOutcomes:
         agent._session_commands_advertised.add("s1")
         agent._session_models["s1"] = "openai/gpt-4o-mini"
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -4271,7 +4381,7 @@ class TestPromptToolPermission:
         agent._session_commands_advertised.add("s1")
         agent._session_models["s1"] = "openai/gpt-4o-mini"
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = None
         log.logdir = None
         agent._registry.create("s1", log=log)
@@ -4687,7 +4797,7 @@ def test_prompt_binds_session_workspace_for_mcp_discovery(tmp_path, monkeypatch)
         ("s3", None, repo),
     ):
         log = _make_mock_log()
-        log.log = []
+        log.log = Log()
         log.workspace = log_workspace
         agent._registry.create(session_id, log=log, cwd=cwd)
 
@@ -4740,7 +4850,7 @@ def test_prompt_survives_unreadable_session_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent, "_handle_slash_command", record)
     log = _make_mock_log()
-    log.log = []
+    log.log = Log()
     log.workspace = None
     agent._registry.create("s1", log=log, cwd=str(blocked / "repo"))
 
@@ -4868,6 +4978,8 @@ class TestLoadSessionResume:
         The saved system prompt predates them, so a hidden system message
         describes them to the model for this live session only.
         """
+        import importlib
+
         from gptme.message import Message
         from gptme.tools.base import ToolSpec
 
@@ -4922,7 +5034,9 @@ class TestLoadSessionResume:
 
         agent._session_models["with-mcp"] = "openai/gpt-4o-mini"
         agent._session_commands_advertised.add("with-mcp")
-        with patch("gptme.chat.step", side_effect=step):
+        with patch.object(
+            importlib.import_module("gptme.chat"), "step", side_effect=step
+        ):
             _run(
                 agent.prompt(
                     session_id="with-mcp", prompt=[{"type": "text", "text": "hello"}]
@@ -5150,10 +5264,12 @@ def test_cancel_during_stalled_replay_is_bounded(
         ):
             loading = asyncio.create_task(agent.load_session("stalled"))
             await sending.wait()
-            await asyncio.wait_for(agent.cancel("stalled"), 0.5)
+            # Long enough for a busy CI runner, and shorter than the real send
+            # timeout (5 s), so a cancel that waits for that one still fails.
+            await asyncio.wait_for(agent.cancel("stalled"), 4)
             if failure == "transport":
                 release.set()
-            assert await asyncio.wait_for(loading, 0.5) is None
+            assert await asyncio.wait_for(loading, 4) is None
         assert cancelled_send.is_set()
         assert agent._registry.get("stalled") is None
         client.close.assert_called_once()

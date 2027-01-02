@@ -12,7 +12,7 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions, type PickedModel } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { TurnFileChangesRow } from './TurnFileChangesRow';
-import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import { startsTurn, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
 import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import { describeToolResult } from '@/utils/toolResultRows';
 import {
@@ -28,7 +28,10 @@ import { ToolFoldRow } from './ToolFoldRow';
 import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useStableActions } from '@/hooks/useStableActions';
+import { useMessageSearchActions, useMessageSearchState } from '@/hooks/useMessageSearch';
+import { useOpenAtMessage } from '@/hooks/useOpenAtMessage';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
+import { clearMarkedText, markText } from '@/utils/markText';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -143,10 +146,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const { defaultModel } = useModels();
 
   // Message search state — declared early so keyboard handlers can reference them
-  const searchVisible$ = useObservable(false);
-  const searchQuery$ = useObservable('');
-  const searchMatchIndices$ = useObservable<number[]>([]);
-  const searchCurrentMatch$ = useObservable(0);
+  const messageSearch = useMessageSearchState();
+  const { searchVisible$, searchQuery$, searchMatchIndices$, searchCurrentMatch$ } = messageSearch;
 
   const activatePane = useCallback(() => {
     const pane = paneRef.current;
@@ -333,16 +334,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     expandedGroups$.set(next);
   };
 
-  // Structural key: encodes message count, logOffset, and wholesale-log revision.
+  // Structural key: encodes message count, logOffset, and log/grouping revisions.
   // The selector re-runs on every log mutation (including streaming tokens), but its
-  // VALUE (e.g. "12:0:3") changes only when messages are added/removed, the window
-  // shifts, or the log is replaced after an edit/branch switch/reload. Legend State
-  // compares by value, so downstream observers skip per-token content updates.
+  // VALUE (e.g. "12:0:3:0") changes only when messages are added/removed, the window
+  // shifts, the log is replaced, or an in-place update explicitly needs regrouping.
+  // Legend State compares by value, so observers skip per-token content updates.
   const logStructureKey$ = useObservable(() => {
     const count = conversation$?.data.log.get()?.length ?? 0;
     const offset = conversation$?.logOffset?.get() ?? 0;
     const revision = conversation$?.logRevision?.get() ?? 0;
-    return `${count}:${offset}:${revision}`;
+    const groupingRevision = conversation$?.stepGroupingRevision?.get() ?? 0;
+    return `${count}:${offset}:${revision}:${groupingRevision}`;
   });
 
   // Index of the last reply that names its model. Only this value (not the log)
@@ -432,6 +434,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // a React re-render and the virtualizer map gets fresh values.
   const expandedGroups = use$(expandedGroups$);
   const logOffsetValue = use$(() => conversation$?.logOffset?.get() ?? 0);
+  const currentBranchValue = use$(() => conversation$?.currentBranch?.get() ?? 'main');
   const stepRolesValue = use$(stepRoles$);
   const selectedStepValue = use$(selectedStep$);
   const stepPanelVisible = use$(
@@ -1005,6 +1008,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       cancelAnimationFrame(searchHighlightRAFRef.current);
       searchHighlightRAFRef.current = null;
     }
+    clearMarkedText(scrollContainerRef);
     scrollContainerRef.current
       ?.querySelectorAll<HTMLElement>('[data-message-index]')
       .forEach((el) => {
@@ -1083,6 +1087,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         if (el) {
           el.style.outline = '2px solid rgba(234,179,8,0.6)';
           el.style.outlineOffset = '-2px';
+          markText(scrollContainerRef, el, searchQuery$.peek());
           searchHighlightRAFRef.current = null;
           return;
         }
@@ -1092,7 +1097,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       };
       searchHighlightRAFRef.current = requestAnimationFrame(applyHighlight);
     },
-    [clearSearchHighlights, conversation$, readingAnchor]
+    [clearSearchHighlights, conversation$, readingAnchor, searchQuery$]
   );
 
   // The target may be virtualized out of the DOM. Reuse the search jump's
@@ -1120,81 +1125,60 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return () => window.removeEventListener('gptme:jump-to-message', jump);
   }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
 
-  const computeSearchMatches = useCallback(
-    (query: string): number[] => {
-      if (!query.trim()) return [];
-      const q = query.toLowerCase();
-      const messages = conversation$.data.log.get();
-      if (!messages) return [];
-      // Read logOffset inside the callback so it's always fresh.
-      const logOffset = conversation$?.logOffset?.get() ?? 0;
-      return messages
-        .map((msg, i) => {
-          const content = typeof msg.content === 'string' ? msg.content.toLowerCase() : '';
-          // Return ABSOLUTE index so highlightSearchMatch finds the right data-message-index.
-          return !isMessageHidden(i, true) && content.includes(q) ? logOffset + i : -1;
-        })
-        .filter((i) => i >= 0);
-    },
-    [conversation$, isMessageHidden]
-  );
-
-  const resetSearchState = useCallback(() => {
-    searchVisible$.set(false);
-    searchQuery$.set('');
-    searchMatchIndices$.set([]);
-    searchCurrentMatch$.set(0);
-    clearSearchHighlights();
-  }, [
+  const {
+    resetSearchState,
+    handleSearchQueryChange,
+    handleSearchNext,
+    handleSearchPrev,
+    showSearchHit,
+  } = useMessageSearchActions({
+    state: messageSearch,
+    conversation$,
+    isMessageHidden,
+    highlightSearchMatch,
     clearSearchHighlights,
-    searchCurrentMatch$,
-    searchMatchIndices$,
-    searchQuery$,
-    searchVisible$,
-  ]);
-
-  const handleSearchQueryChange = useCallback(
-    (query: string) => {
-      searchQuery$.set(query);
-      const matches = computeSearchMatches(query);
-      searchMatchIndices$.set(matches);
-      searchCurrentMatch$.set(0);
-      if (matches.length > 0) highlightSearchMatch(matches[0]);
-      else clearSearchHighlights();
-    },
-    [
-      clearSearchHighlights,
-      searchQuery$,
-      searchMatchIndices$,
-      searchCurrentMatch$,
-      computeSearchMatches,
-      highlightSearchMatch,
-    ]
-  );
-
-  const handleSearchNext = useCallback(() => {
-    const matches = searchMatchIndices$.get();
-    if (!matches.length) return;
-    const next = (searchCurrentMatch$.get() + 1) % matches.length;
-    searchCurrentMatch$.set(next);
-    highlightSearchMatch(matches[next]);
-  }, [searchMatchIndices$, searchCurrentMatch$, highlightSearchMatch]);
-
-  const handleSearchPrev = useCallback(() => {
-    const matches = searchMatchIndices$.get();
-    if (!matches.length) return;
-    const prev = (searchCurrentMatch$.get() - 1 + matches.length) % matches.length;
-    searchCurrentMatch$.set(prev);
-    highlightSearchMatch(matches[prev]);
-  }, [searchMatchIndices$, searchCurrentMatch$, highlightSearchMatch]);
-
-  const handleSearchClose = useCallback(() => {
-    resetSearchState();
-  }, [resetSearchState]);
+  });
 
   useEffect(() => {
     resetSearchState();
-  }, [conversationId, resetSearchState]);
+    return () => clearMarkedText(scrollContainerRef);
+  }, [conversationId, resetSearchState, scrollContainerRef]);
+
+  useOpenAtMessage({
+    conversationId,
+    branch: currentBranchValue,
+    showMain: () => switchBranch('main'),
+    messageCount,
+    logOffset: logOffsetValue,
+    loadOlder: loadOlderMessages,
+    loadNewer: () => serverClient.resyncLogAfterReconnect(conversationId),
+    open: ({ messageIndex, query }) => {
+      // The steps of a turn are folded into one row: open the one that holds it.
+      const role = stepRoles$[messageIndex].peek();
+      if (role && role.type !== 'response' && !expandedGroups$.peek().has(role.groupId)) {
+        expandedGroups$.set(new Set([...expandedGroups$.peek(), role.groupId]));
+      }
+      showSearchHit(query, messageIndex);
+      requestAnimationFrame(() => {
+        // Expanding the turn creates inline call/run folds on the next render.
+        // Reveal each fold covering the hit before measuring its target row.
+        const { folds, scope } = toolFoldsRef.current;
+        const localIndex = messageIndex - (conversation$?.logOffset?.peek() ?? 0);
+        setFoldChoiceState((prev) => {
+          const choices = new Map(prev.scope === scope ? prev.choices : []);
+          for (const fold of folds) {
+            if (fold.indices.includes(localIndex)) choices.set(fold.key, true);
+          }
+          return { scope, choices };
+        });
+        requestAnimationFrame(() =>
+          window.dispatchEvent(
+            new CustomEvent('gptme:jump-to-message', { detail: { conversationId, messageIndex } })
+          )
+        );
+      });
+    },
+  });
 
   // Handle tool confirmation
   const handleConfirmTool = async () => {
@@ -1424,7 +1408,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               onQueryChange={handleSearchQueryChange}
               onNext={handleSearchNext}
               onPrev={handleSearchPrev}
-              onClose={handleSearchClose}
+              onClose={resetSearchState}
+              autoFocus={!messageSearch.searchOpenedByHitRef.current}
             />
           ) : null
         }
@@ -1747,10 +1732,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
                   {/* What the turn before this message changed in files */}
-                  {msg$.peek()?.role === 'user' &&
-                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                  {startsTurn(fileChanges.turns, msg$.peek()) &&
                     fileChangesRow(
-                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                      turnBefore(
+                        fileChanges.turns,
+                        conversation$.data.log.peek(),
+                        index,
+                        logOffsetValue === 0
+                      )
                     )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
@@ -1814,7 +1803,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           turnBefore(
             fileChanges.turns,
             conversation$?.data.log.peek() ?? [],
-            conversation$?.data.log.peek()?.length ?? 0
+            conversation$?.data.log.peek()?.length ?? 0,
+            logOffsetValue === 0
           )
         )}
 

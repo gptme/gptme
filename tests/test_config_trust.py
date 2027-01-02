@@ -311,6 +311,42 @@ def test_unreadable_tty_stdin_does_not_prompt(tmp_path, monkeypatch, caplog):
     assert trust_mod.can_prompt() is True
 
 
+def test_unapproved_config_is_warned_about_once(tmp_path, monkeypatch, caplog):
+    """Startup checks the same config several times; the notice appears once."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    def warnings_after_check(cmd: str) -> int:
+        caplog.clear()
+        check_project_shell_trust(cmd, [], tmp_path, interactive=False)
+        return sum("has not been approved" in r.getMessage() for r in caplog.records)
+
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        assert warnings_after_check("cmd") == 1
+        assert warnings_after_check("cmd") == 0
+        # A changed config is a new decision, so it is announced again.
+        assert warnings_after_check("other") == 1
+
+        # So is a config that was approved and then revoked.
+        _record(compute_shell_hash("cmd", []), True, tmp_path)
+        assert warnings_after_check("cmd") == 0
+        trust_mod._trust_db_path().unlink()
+        assert warnings_after_check("cmd") == 1
+
+
+def test_approval_at_the_prompt_then_revoked_is_warned_about_again(
+    tmp_path, monkeypatch, caplog, fake_tty
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda: "y")
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        assert not check_project_shell_trust("cmd", [], tmp_path, interactive=False)
+        assert check_project_shell_trust("cmd", [], tmp_path, interactive=True)
+        trust_mod._trust_db_path().unlink()
+        caplog.clear()
+        assert not check_project_shell_trust("cmd", [], tmp_path, interactive=False)
+    assert "has not been approved" in caplog.text
+
+
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
     """On second call with same hash, no re-prompt is needed (already trusted)."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

@@ -460,3 +460,6 @@ def list_models(
             else:
                 names = provider_filter or ", ".join(sorted(configured_set))
                 print(f"  None: no matching models from {names}.")
+        elif provider_filter and not selected:
+            known = ", ".join(get_known_providers())
+            print(f"  None: no provider is called '{provider_filter}'. Known: {known}")

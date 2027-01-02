@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools.subagent.types import preserved_notice
 from gptme.util.git_worktree import (
     cleanup_worktree,
+    commit_leftovers,
     create_worktree,
     get_git_root,
     has_changes,
@@ -461,3 +463,257 @@ def test_cleanup_worktree_ignores_prune_oserror(
     cleanup_worktree(wt)
 
     assert not wt.exists()
+
+
+_COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work"
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        (f"git checkout -q -b feature; {_COMMIT}", "feature"),
+        (f"{_COMMIT}; git checkout -q -b feature", "feature"),
+        (f"git branch -m feature; {_COMMIT}", "feature"),
+        (f"git checkout -q --detach; {_COMMIT}", "sub"),
+        (
+            f"{_COMMIT}; git checkout -q --detach HEAD~1; {_COMMIT.replace('new', 'b')}",
+            "sub-detached",
+        ),
+        (f"{_COMMIT}; git checkout -q other", "sub"),
+        ("git checkout -q other", None),
+        ("git checkout -q --detach other", None),
+        ("git checkout -q -b feature", None),
+        ("git branch -m feature", None),
+        (f"git checkout -q --detach; {_COMMIT}; git tag done", "sub"),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q --detach", "feature"),
+        (
+            f"git checkout -q --detach; {_COMMIT}; git branch -D sub; git checkout -q -b sub",
+            "sub",
+        ),
+        (
+            f"git checkout -q --detach; {_COMMIT}; git branch -D sub; git checkout -q -b feature",
+            "feature",
+        ),
+        (
+            (
+                f"git checkout -q --detach; {_COMMIT}; git branch -D sub; "
+                "git checkout -q -b sub; git checkout -q other"
+            ),
+            "sub",
+        ),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q sub", "feature"),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q other", "feature"),
+    ],
+    ids=[
+        "own-branch",
+        "own-branch-after-commit",
+        "renamed",
+        "detached",
+        "detached-beside-commits",
+        "commit-then-visit",
+        "visit",
+        "visit-detached",
+        "empty-branch",
+        "renamed-empty",
+        "detached-and-tagged",
+        "own-branch-then-detached",
+        "recreated-on-its-branch",
+        "recreated-as-feature",
+        "recreated-then-visit",
+        "feature-then-back",
+        "feature-then-other",
+    ],
+)
+def test_cleanup_names_the_branch_that_has_the_commits(
+    git_repo: Path, tmp_path: Path, script: str, expected: str | None
+) -> None:
+    """The commits of a subagent stay on a branch, and that branch is returned."""
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    # A branch with a commit that isn't the subagent's.
+    start = git(git_repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(git_repo, "checkout", "-q", "-b", "other")
+    git(git_repo, "commit", "-q", "--no-verify", "--allow-empty", "-m", "other")
+    git(git_repo, "checkout", "-q", start)
+
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    made = set(git(wt, "log", "-g", "--format=%H %s", "HEAD").splitlines())
+
+    kept = cleanup_worktree(wt, git_repo, keep_branch_if_changed=True)
+
+    assert kept == expected
+    assert not wt.exists()
+    reachable = git(git_repo, "log", "--branches", "--format=%H %s").splitlines()
+    assert made <= set(reachable)
+    branches = git(git_repo, "branch", "--format=%(refname:short)").splitlines()
+    # The branch gptme made goes, unless it has commits that no other branch has.
+    assert ("sub" in branches) == (expected in ("sub", "sub-detached"))
+    if expected:
+        names = git(git_repo, "ls-tree", "--name-only", expected).splitlines()
+        assert {"new.py", "b.py"} & set(names)
+
+
+def _drop_head_reflog(worktree: Path) -> None:
+    git_dir = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    (git_dir / "logs" / "HEAD").unlink()
+
+
+def test_cleanup_keeps_owned_commits_when_head_reflog_is_gone(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """core.logAllRefUpdates off, or an expired HEAD log, must not drop a commit."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    subprocess.run(["bash", "-ec", _COMMIT], cwd=wt, capture_output=True, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _drop_head_reflog(wt)
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"
+    contained = subprocess.run(
+        ["git", "branch", "--contains", commit],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "sub" in contained
+
+
+def test_cleanup_keeps_a_recreated_branch_when_head_reflog_is_gone(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """The branch created at the commit is the work, even with no HEAD reflog."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    script = f"git checkout -q --detach; {_COMMIT}; git branch -D sub; git checkout -q -b sub"
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    _drop_head_reflog(wt)
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"
+    contained = subprocess.run(
+        ["git", "branch", "--contains", commit],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "sub" in contained
+
+
+def test_commit_leftovers_uses_the_branch_name_above_the_opening_commit(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Uncommitted files still land on the branch when the marker has two lines."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    (wt / "left.py").write_text("x = 1\n")
+
+    assert commit_leftovers(wt) is True
+    committed = subprocess.run(
+        ["git", "show", "--format=", "--name-only", "HEAD"],
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "left.py" in committed.splitlines()
+
+
+def test_cleanup_does_not_keep_an_untouched_branch_from_another_worktree(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Opening from another worktree's commit is not new work of its own."""
+    feature = create_worktree(
+        git_repo, branch_name="feature", worktree_base=tmp_path / "wts"
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "feature"],
+        cwd=feature,
+        check=True,
+    )
+    primary = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    opened = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=feature,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert opened != primary
+
+    sub = create_worktree(feature, branch_name="sub", worktree_base=tmp_path / "wts")
+    assert cleanup_worktree(sub, git_repo, keep_branch_if_changed=True) is None
+    branches = subprocess.run(
+        ["git", "branch", "--format=%(refname:short)"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "sub" not in branches
+
+
+def test_old_marker_does_not_use_the_primary_worktree_head(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """A marker with only the branch name does not compare against primary HEAD."""
+    feature = create_worktree(
+        git_repo, branch_name="feature", worktree_base=tmp_path / "wts"
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "feature"],
+        cwd=feature,
+        check=True,
+    )
+    sub = create_worktree(feature, branch_name="sub", worktree_base=tmp_path / "wts")
+    git_dir = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=sub,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    (git_dir / "gptme-created-branch").write_text("sub\n", encoding="utf-8")
+
+    assert cleanup_worktree(sub, git_repo, keep_branch_if_changed=True) is None
+
+
+def test_cleanup_keeps_the_folder_when_commits_cannot_be_saved(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Commits on a detached HEAD aren't dropped if no branch can take them."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    script = f"git checkout -q --detach; {_COMMIT}"
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    lock = git_repo / ".git" / "refs" / "heads" / "sub.lock"
+    lock.touch()
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == str(wt)
+    assert (wt / "new.py").exists()
+    assert "git merge" not in preserved_notice(str(wt))
+
+    lock.unlink()
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"

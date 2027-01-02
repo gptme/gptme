@@ -955,6 +955,16 @@ class TestGetModelIntegration:
         assert model.provider == "gemini"
         assert model.context >= 1_000_000
 
+    def test_gemini_4_carbon_has_its_own_price(self):
+        """It costs a third more than Neon, whose price it would borrow."""
+        model = get_model("gemini/gemini-4-carbon")
+        assert model.model == "gemini-4-carbon"
+        assert (model.price_input, model.price_output, model.price_cache_read) == (
+            4,
+            20,
+            0.20,
+        )
+
     @pytest.mark.parametrize("prompt_tokens", [200_000, 200_001])
     def test_gemini_25_pro_uses_redirect_target_rates(self, prompt_tokens):
         """Google serves gemini-2.5-pro as gemini-3.8-flash at Flash rates."""

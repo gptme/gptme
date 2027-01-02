@@ -18,6 +18,7 @@ from ..config import get_config
 from ._sound_cmd import (
     is_cmd_audio_available,
     play_with_system_command_blocking,
+    stop_count,
     stop_system_audio,
 )
 from ._sound_sounddevice import (
@@ -37,6 +38,7 @@ log = logging.getLogger(__name__)
 audio_queue: queue.Queue[Path | tuple[Any, int] | None] = queue.Queue()
 playback_thread: threading.Thread | None = None
 _playback_lock = threading.Lock()
+_audio_stop_lock = threading.Lock()
 # One FIFO worker plays both speech buffers and best-effort WAV cues. Speech
 # waits track the speech buffers themselves (keyed by id, value kept alive so
 # ids stay unique), so cues queued around them never hold a speech caller.
@@ -76,6 +78,21 @@ def _audio_task_done(item: Path | tuple[Any, int] | None) -> None:
                 _data_done.notify_all()
 
 
+def _take_audio() -> tuple[Path | tuple[Any, int] | None, int]:
+    """Dequeue and capture cancellation together, without blocking a stop on idle."""
+    while True:
+        # Queue has no public wait-without-get operation. Use its condition only
+        # for readiness, then take the item under the same lock as stop_audio.
+        with audio_queue.not_empty:
+            audio_queue.not_empty.wait_for(lambda: bool(audio_queue.queue))
+        with _audio_stop_lock:
+            try:
+                item = audio_queue.get_nowait()
+            except queue.Empty:  # stop_audio may have drained it since the wait
+                continue
+            return item, stop_count()
+
+
 def _audio_player_thread_fn() -> None:
     """Background thread for playing audio using system commands (preferred) or sounddevice (fallback)."""
     log.debug("Audio player thread started")
@@ -83,7 +100,7 @@ def _audio_player_thread_fn() -> None:
         # Every successful get must be paired with task_done, including errors
         # and the shutdown sentinel, so blocking callers can finish joining.
         log.debug("Waiting for audio data...")
-        item = audio_queue.get()
+        item, stops = _take_audio()
         try:
             if item is None:  # Sentinel value to stop thread
                 log.debug("Received stop signal")
@@ -93,13 +110,16 @@ def _audio_player_thread_fn() -> None:
                 # Bundled cues are already WAVs. A command player can use them
                 # directly, even on a minimal install without scipy or PortAudio.
                 if is_cmd_audio_available() and play_with_system_command_blocking(
-                    item, current_volume
+                    item, current_volume, stops=stops
                 ):
                     continue
                 if is_sounddevice_available() and (wav := load_wav_file(item)):
                     sample_rate, data = wav
                     data, sample_rate = _prepare_audio_for_output(data, sample_rate)
-                    play_with_sounddevice(data, sample_rate, current_volume)
+                    if stop_count() == stops:
+                        play_with_sounddevice(
+                            data, sample_rate, current_volume, stops=stops
+                        )
                 else:
                     log.warning("Could not play WAV file: %s", item)
                 continue
@@ -137,7 +157,7 @@ def _audio_player_thread_fn() -> None:
 
                             # Try to play with system commands
                             if play_with_system_command_blocking(
-                                tmp_path, current_volume
+                                tmp_path, current_volume, stops=stops
                             ):
                                 success = True
 
@@ -151,10 +171,13 @@ def _audio_player_thread_fn() -> None:
                             pass
 
             # Fall back to sounddevice if system commands failed
-            if not success and is_sounddevice_available():
+            stopped = stop_count() != stops
+            if not success and not stopped and is_sounddevice_available():
                 log.debug("System audio players failed, falling back to sounddevice")
                 try:
-                    play_with_sounddevice(data, sample_rate, current_volume)
+                    play_with_sounddevice(
+                        data, sample_rate, current_volume, stops=stops
+                    )
                 except Exception as e:
                     log.error(f"sounddevice playback error: {e}")
 
@@ -186,18 +209,21 @@ def set_volume(volume: float):
 
 def stop_audio():
     """Stop audio playback and clear queue."""
-    # Stop any running subprocess audio players
-    stop_system_audio()
+    with _audio_stop_lock:
+        # Clear the queue first: when its player stops, the playback thread goes
+        # on with the next item. No dequeue can capture the new count until all
+        # old queued items have been discarded.
+        while not audio_queue.empty():
+            try:
+                _audio_task_done(audio_queue.get_nowait())
+            except queue.Empty:
+                break
 
-    # Stop sounddevice if available
-    stop_sounddevice_audio()
+        # Stop the system audio player, if one is running
+        stop_system_audio()
 
-    # Clear queue
-    while not audio_queue.empty():
-        try:
-            _audio_task_done(audio_queue.get_nowait())
-        except queue.Empty:
-            break
+        # Stop sounddevice if available
+        stop_sounddevice_audio()
 
 
 def play_audio_data(data: Any, sample_rate: int, block: bool = False):

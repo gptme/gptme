@@ -12,7 +12,9 @@ Order (see gptme/gptme#3734, "layers, not a third store"):
    subfolders share it. Omitted in a chat's own folder (``@log``): no new chat
    would ever read it.
 4. ``agent`` — ``$GPTME_AGENT_WORKSPACE/memory/`` when set: an agent's brain
-   while it works in another repository.
+   while it works in another repository. Set in the environment or under
+   ``[env]`` in the user's own config; the latter doesn't reach a workspace that
+   is itself an agent's.
 5. ``user`` — ``<config dir>/memory/``, shared across every workspace.
 
 Roots that resolve to the same directory are collapsed onto the first scope
@@ -76,12 +78,41 @@ def is_chat_folder(workspace: Path) -> bool:
     return inside.parts[1:2] == ("workspace",)
 
 
+def _configured_agent_workspace(workspace: Path) -> str:
+    """``GPTME_AGENT_WORKSPACE`` from the user's config, or "".
+
+    A project's config doesn't count: a cloned repository must not pull a folder
+    from elsewhere into the prompt. Another agent's workspace is skipped, so the
+    memories of one agent stay out of the other's. The nearest agent workspace
+    decides whose a folder is.
+    """
+    from ..config import get_config, get_project_config
+    from ..config.env_table import env_table_get
+    from ..config.user import InvalidConfigError
+
+    value = env_table_get(get_config().user.env, ENV_AGENT_WORKSPACE)
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    configured = (workspace / Path(value.strip()).expanduser()).resolve()
+    for folder in (workspace, *workspace.parents):
+        if folder == configured:
+            break
+        try:
+            project = get_project_config(folder, quiet=True)
+        except InvalidConfigError:
+            return ""  # can't tell whose workspace it is
+        if project is not None and project.agent is not None:
+            return ""
+    return value.strip()
+
+
 def resolve_roots(
     workspace: Path | None = None,
     *,
     env: Mapping[str, str] | None = None,
     config_dir: Path | None = None,
 ) -> list[MemoryRoot]:
+    use_config = env is None
     env = os.environ if env is None else env
     ws = (workspace or get_workspace()).resolve()
     # Resolve configured paths against the workspace before availability checks
@@ -112,6 +143,9 @@ def resolve_roots(
         if not (own and chat):
             candidates.append(MemoryRoot("cc", cc))
     agent_ws = env.get(ENV_AGENT_WORKSPACE, "").strip()
+    # Set but empty turns it off for one run.
+    if use_config and ENV_AGENT_WORKSPACE not in env:
+        agent_ws = _configured_agent_workspace(ws)
     if agent_ws:
         agent = (ws / Path(agent_ws).expanduser() / "memory").resolve()
         if agent.is_dir():

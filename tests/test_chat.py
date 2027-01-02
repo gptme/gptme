@@ -2240,6 +2240,29 @@ def test_step_does_not_retry_context_overflow_twice(tmp_path, monkeypatch):
     assert events[0]["retry_success"] is False
 
 
+def test_show_worked_after_the_first_message_of_a_web_chat(monkeypatch, capsys):
+    """That message has a UTC offset, the reply has none."""
+    import sys
+    from datetime import datetime, timedelta
+
+    from gptme.chat import _get_user_input
+    from gptme.logmanager import Log
+    from gptme.message import Message
+
+    monkeypatch.setenv("GPTME_SHOW_WORKED", "1")
+    monkeypatch.setattr(sys.modules["gptme.chat"], "prompt_user", lambda: "")
+    now = datetime(2026, 7, 1, 12)  # noqa: DTZ001
+    log = Log(
+        [
+            Message("user", "q", timestamp=now.astimezone()),
+            Message("assistant", "a", timestamp=now + timedelta(seconds=5)),
+        ]
+    )
+    _get_user_input(log, None, force_prompt=True)
+    out = capsys.readouterr()
+    assert "Worked for 5.00 seconds" in out.out + out.err
+
+
 def test_get_user_input_interruptible_during_include_paths(monkeypatch):
     """Path inclusion after prompt_user must run in an interruptible state."""
     import sys
@@ -2796,6 +2819,27 @@ def test_hoist_resume_msgs_strips_old_copy_embedded_in_startup_prompt():
     assert any("New instructions." in m.content for m in prepared)
     # The hoisted newest copy sits right after the (stripped) startup block.
     assert prepared[1].content == new.content
+
+
+@pytest.mark.parametrize("error_first", [False, True])
+def test_hoist_resume_msgs_keeps_a_core_prompt_that_looks_like_a_profile(error_first):
+    """The core prompt holds the user's --system text, whatever its first line."""
+    from gptme.logmanager.manager import _hoist_resume_msgs
+    from gptme.message import Message
+
+    msgs = [
+        Message("system", "# Agent Profile: explorer\n\nMY RULES", pinned=True),
+        Message("system", "# Agent Profile: explorer\n\nOld instructions."),
+        Message("user", "hello"),
+        _profile_resume_msg("# Agent Profile: explorer\n\nNew instructions."),
+    ]
+    if error_first:
+        msgs.insert(0, Message("system", "Error: no API key"))
+
+    context = "\n".join(m.content for m in _hoist_resume_msgs(msgs))
+    assert "MY RULES" in context
+    assert "New instructions." in context
+    assert "Old instructions." not in context
 
 
 def test_prepare_messages_survives_replacement_prompt_generation():

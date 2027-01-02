@@ -1363,8 +1363,13 @@ class ToolUse:
                         tool_format=self._format,
                     )
 
+                    # A ValueError is how a tool rejects a call; its text is the
+                    # result below. Anything else may be a bug: show where.
+                    if type(e) is ValueError and not execution_completed:
+                        logger.debug("tool rejected the call", exc_info=True)
+                    else:
+                        logger.exception(e)
                     # if we are testing, raise the exception
-                    logger.exception(e)
                     if "pytest" in globals():
                         raise e
                     # Only attribute the error to this call_id if no real result
