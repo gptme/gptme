@@ -262,6 +262,24 @@ async def test_compaction_inside_a_step_is_shown(make_app, monkeypatch, fails):
         await _send(app, pilot, "hello")
         await _until(pilot, lambda: _shown(app, "compacted") and not app.generating)
         assert not _shown(app, "original")
+        if fails:
+            await _until(pilot, lambda: "provider down" in _screen(app))
+
+
+@pytest.mark.asyncio
+async def test_step_limit_with_failed_checks_is_not_done(make_app, monkeypatch, hook):
+    monkeypatch.setenv("GPTME_MAX_STEPS", "1")
+
+    def checks(manager, **kwargs):
+        yield Message("system", "2 checks failed")
+
+    hook(HookType.TURN_POST, checks)
+    app = make_app()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: _replies(app) and not app.generating)
+        assert app.manager.log[-1].content == "2 checks failed"
+        assert app._terminal_outcome == "idle"
 
 
 @pytest.mark.asyncio

@@ -5105,7 +5105,7 @@ class GptmeApp(App):
             self._turn_step = widget
 
     def _show_info(self, text: str, error: bool = False) -> None:
-        if self._rebuild_pending:
+        if self._rebuild_pending or self._view_changed():
             self._notices_since_pending.append((text, error))
         if self.inline:
             self._print_above(Text(text, style="red" if error else "bright_black"))
@@ -6060,14 +6060,19 @@ class GptmeApp(App):
             # running turn: rebuild once it ends (_generation_done)
             self._rebuild_pending = True
             return
-        notices, self._notices_since_pending = self._notices_since_pending, []
         self._rebuild_pending = False
         self._queued_widgets.clear()  # removed with the rest, mounted again below
         chat = self.query_one("#chat", VerticalScroll)
         chat.remove_children()
         self._render_history()
         self._remount_queued_prompts()
-        # e.g. the error that ended the turn: not in the log, keep it shown
+        self._show_notices_again()
+
+    def _show_notices_again(self) -> None:
+        """E.g. the error that ended the turn: not in the log, keep it shown."""
+        if self._rebuild_pending:
+            return  # that rebuild shows them
+        notices, self._notices_since_pending = self._notices_since_pending, []
         for text, error in notices:
             self._show_info(text, error=error)
 
@@ -6094,6 +6099,7 @@ class GptmeApp(App):
                 self._redraw_batch,  # type: ignore[arg-type]
                 msgs[start : start + REDRAW_BATCH],
             )
+        self.call_from_thread(self._show_notices_again)
         return True
 
     def _start_redraw(self) -> list[Message] | None:
@@ -6525,7 +6531,14 @@ class GptmeApp(App):
                         # must not say done either. The user is back at the
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
-                    self._run_hooks(manager, turn_post)
+                    before = len(manager.log)
+                    if (
+                        self._run_hooks(manager, turn_post)
+                        and len(manager.log) > before
+                        and not _should_prompt_for_input(manager.log, manager)
+                    ):  # e.g. failed checks that the model can no longer fix
+                        outcome = "abandoned"
+                        self._terminal_outcome = "idle"
                     break
                 # A reply that reports what no tool did gets one more step.
                 if not follow_up.compacting and (
