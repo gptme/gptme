@@ -391,7 +391,12 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
             ).search(content, match.end())
             if boundary and boundary.group("close"):
                 pos = boundary.end()
-            elif streaming and not boundary:
+            elif (
+                streaming
+                and not boundary
+                and tag == "parameter"
+                and "\n\n" not in content[match.end() :]
+            ):
                 return "".join(pieces)
             else:
                 # Interrupted draft: drop only its header, not later prose.
@@ -2136,7 +2141,6 @@ def renderables_for_message(
         ]
     if msg.role == "assistant":
         color = configured_role_color("assistant") or "blue"
-        content = _display_reply(content)
         items: list = [Text(_role_label("assistant"), style=f"bold {color}")]
         think_segs = _split_thinking(content)
         has_tool_calls = any(
@@ -2145,19 +2149,27 @@ def renderables_for_message(
         has_thinking = any(is_think for is_think, _ in think_segs)
 
         if not has_tool_calls and not has_thinking:
-            items.append(Padding(_rich_markdown(content), (0, 0, 0, 2)))
+            items.append(Padding(_rich_markdown(_display_reply(content)), (0, 0, 0, 2)))
         else:
             for is_think, text in think_segs:
                 if is_think and not show_thinking:
                     items.append(Text(_thinking_stub(text), style="dim"))
                 elif is_think:
                     items.append(
-                        Panel(_rich_markdown(text), title="Thinking", expand=False)
+                        Panel(
+                            _rich_markdown(_display_reply(text)),
+                            title="Thinking",
+                            expand=False,
+                        )
                     )
                 else:
                     for is_tool, fmt, seg in _split_all_tool_calls(text):
                         if not is_tool:
-                            items.append(Padding(_rich_markdown(seg), (0, 0, 0, 2)))
+                            items.append(
+                                Padding(
+                                    _rich_markdown(_display_reply(seg)), (0, 0, 0, 2)
+                                )
+                            )
                         elif fmt == "tool":
                             title, code, lang = _tool_call_renderable(seg)
                             items.append(

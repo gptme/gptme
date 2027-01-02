@@ -68,3 +68,27 @@ def test_draft_does_not_consume_answer_or_native_arguments() -> None:
         assert _display_reply(prefix + native).endswith(native)
         answer = "</think>answer" + native
         assert _display_reply("<think>" + prefix + answer).endswith(answer)
+
+
+def test_interrupted_stream_and_inline_tool() -> None:
+    from rich.panel import Panel
+    from rich.syntax import Syntax
+
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tui.app import renderables_for_message
+
+    for tag in ("calls", "invoke", "parameter"):
+        assert _display_reply(f"<｜DSML｜ {tag}>\n\nanswer", streaming=True).endswith(
+            "answer"
+        )
+    init_tools(["shell"])
+    msg = Message(
+        "assistant", DRAFT.replace("echo draft", "\n```shell\necho visible\n```\n")
+    )
+    assert any(
+        isinstance(item, Panel)
+        and isinstance(item.renderable, Syntax)
+        and "echo visible" in item.renderable.code
+        for item in renderables_for_message(msg)
+    )
