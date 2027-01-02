@@ -480,9 +480,11 @@ def setup_config_from_cli(
         and allowlist_spec.startswith(("+", "-"))
         and not tools_for_this_run
         and not tools_from_profile
+        and saved_tools is None
     ):
         # ``--tools=-x`` changes the configured tools, not the built-in defaults:
-        # those would bring back tools that the setting leaves out.
+        # those would bring back tools that the setting leaves out. A resumed
+        # conversation's own tools outrank the setting, so it is no base there.
         if tools_env := resolution_config.get_env("TOOL_ALLOWLIST"):
             _parse_tool_setting(tools_env)  # names the setting if it is invalid
             try:

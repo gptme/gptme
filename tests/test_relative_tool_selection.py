@@ -1678,3 +1678,38 @@ def test_relative_flag_over_an_exact_setting_still_discovers_plugins_late(
     registry._all_plugins.clear()
     assert resumed.chat
     assert resumed.chat.tools == ["read", "late_plugin_tool"]
+
+
+def test_relative_flag_on_a_resumed_conversation_ignores_the_setting(
+    tmp_path, monkeypatch
+):
+    """A resumed conversation's own tools outrank TOOL_ALLOWLIST as the base."""
+    first = _setup(tmp_path, "shell,read,save", True)
+    assert first.chat
+    assert first.chat.tools == ["shell", "read", "save"]
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    clear_tools()
+    resumed = _setup(tmp_path, "-save", True)
+    assert resumed.chat
+    tools = resumed.chat.tools or []
+    assert "shell" in tools
+    assert "save" not in tools
+
+
+@pytest.mark.parametrize(
+    ("configured", "flag", "saved"),
+    [
+        ("-shell", "+sh*", "+sh*"),
+        ("-shell,-save", "+sh*", "-save,+sh*"),
+    ],
+)
+def test_pattern_addition_overrides_a_configured_exclusion(
+    tmp_path, monkeypatch, configured, flag, saved
+):
+    """The flag wins over the setting: it adds what the setting excluded."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, True)
+    assert first.chat
+    assert "shell" in (first.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]

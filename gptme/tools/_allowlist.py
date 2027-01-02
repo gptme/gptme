@@ -274,7 +274,11 @@ def _compose_relative_tool_specs(base: str, spec: str) -> str:
     """
     added = relative_spec_additions(spec)
     excluded = relative_spec_exclusions(spec)
-    out = [t for t in relative_spec_exclusions(base) if t not in added]
+    out = [
+        t
+        for t in relative_spec_exclusions(base)
+        if t not in added and not any(fnmatchcase(t, a) for a in added)
+    ]
     out += [t for t in excluded if t not in out]
     extra = [t for t in relative_spec_additions(base) if t not in excluded]
     extra += [t for t in added if t not in extra]
