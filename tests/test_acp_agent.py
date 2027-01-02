@@ -1352,6 +1352,34 @@ class TestHandleSlashCommand:
         # The model still gets the prompt.
         assert log.append.call_count == 2
 
+    def test_truncated_file_is_not_called_a_question(self, monkeypatch, caplog):
+        """Other readers raise EOFError too; that one is a failure to log."""
+        from gptme.message import Message
+
+        def broken_cmd(content, log, from_user):
+            raise EOFError("Ran out of input")  # pickle.load on an empty file
+
+        monkeypatch.setattr("gptme.commands.handle_cmd", broken_cmd)
+        agent = self._make_agent_with_conn()
+        text_block, update_agent_message = _make_mock_acp_factories()
+
+        result = _run(
+            agent._handle_slash_command(
+                Message("user", "/rename"),
+                _make_mock_log(),
+                "session_1",
+                text_block,
+                update_agent_message,
+            )
+        )
+
+        assert result["stop_reason"] == "cancelled"
+        update = agent._conn.session_update.call_args.kwargs["update"]
+        assert update["content"][0]["text"] == (
+            "Error executing command: Ran out of input"
+        )
+        assert "Error executing slash command" in caplog.text
+
     @pytest.mark.parametrize("content", ["/", "/   "])
     def test_bare_slash_returns_end_turn(self, content):
         """A bare '/' or '/   ' prompt should not crash with IndexError."""

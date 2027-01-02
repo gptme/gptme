@@ -40,12 +40,16 @@ class Editor:
         self.updates.append((session_id, update))
 
     @property
-    def text(self) -> str:
-        return "".join(
+    def chunks(self) -> list[str]:
+        return [
             update.content.text
             for _, update in self.updates
             if update.session_update == "agent_message_chunk"
-        )
+        ]
+
+    @property
+    def text(self) -> str:
+        return "".join(self.chunks)
 
     async def request_permission(
         self,
@@ -219,6 +223,10 @@ async def test_command_that_asks_leaves_the_protocol_alone(
             )
             assert result.stop_reason == "end_turn"
 
-    assert f"{command} asks for more input" in editor.text
+    # The plain sentence, without the unanswered question or a code block.
+    assert (
+        f"{command} asks for more input, which an editor chat can't give. "
+        "Add it after the command, or see /help."
+    ) in editor.chunks
     # Not "Echo: still": /impersonate itself stays in the chat, before this message.
     assert editor.text.endswith("still there?")

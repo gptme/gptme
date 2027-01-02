@@ -1509,15 +1509,18 @@ class GptmeAgent:
                 for resp in handle_cmd(msg.content, log, from_user=True):
                     log.append(resp)
                     response_msgs.append(resp)
-        except EOFError:
-            # It asked a question on the terminal, and an editor chat has none.
-            captured.write(
-                f"\n/{cmd_name} asks for more input, which an editor chat can't "
-                "give. Add it after the command, or see /help."
-            )
         except Exception as e:
-            logger.exception("Error executing slash command %r: %s", msg.content, e)
-            error_text = f"Error executing command: {e}"
+            # What input() raises: the command asked a question on the terminal,
+            # and an editor chat has none. Truncated files raise EOFError too.
+            asked = isinstance(e, EOFError) and str(e) == "EOF when reading a line"
+            if asked:
+                error_text = (
+                    f"/{cmd_name} asks for more input, which an editor chat can't "
+                    "give. Add it after the command, or see /help."
+                )
+            else:
+                logger.exception("Error executing slash command %r: %s", msg.content, e)
+                error_text = f"Error executing command: {e}"
             error_chunk = update_agent_message(text_block(error_text))
             if self._conn:
                 await self._conn.session_update(
@@ -1526,7 +1529,7 @@ class GptmeAgent:
                     source="gptme",
                 )
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
-            return _PromptResponse(stop_reason="cancelled")
+            return _PromptResponse(stop_reason="end_turn" if asked else "cancelled")
 
         # /model sets the default of this task's context only; the next prompt
         # reads the session's model.
