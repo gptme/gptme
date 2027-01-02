@@ -3581,7 +3581,9 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
                 stripped.append(m)
                 continue
             content = m.content
-            for old in older_copies:
+            # Strip full sections before historical prefixes, or an edited
+            # profile's trailing instructions can survive its removal.
+            for old in sorted(older_copies, key=len, reverse=True):
                 if old in content:
                     content = content.replace(old, "", 1)
             stripped.append(m if content == m.content else replace(m, content=content))

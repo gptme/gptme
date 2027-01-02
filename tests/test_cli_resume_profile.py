@@ -873,3 +873,99 @@ def test_explicit_tools_still_replace_an_unstamped_prompt(tmp_path):
     assert chosen.returncode == 0, chosen.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
     assert "MY RULES stay" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("owned_spec", [None, ""])
+def test_library_tool_override_replaces_profile_provenance(tmp_path, owned_spec):
+    """The library's explicit list is a boundary even when equal to explorer's."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["profile_tool_spec"] == ""
+
+    ChatConfig.load_or_create(
+        logdir,
+        cli_config=ChatConfig(tools=["read", "chats"], profile_tool_spec=owned_spec),
+    ).save()
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        saved = _saved(logdir)
+        assert saved.get("tools") == (None if owned_spec == "" else ["read", "chats"])
+        assert ("## save" in _provider_context(tmp_path)) == (owned_spec == "")
+        assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("old", "new"), [("explorer", "default"), ("default", "explorer")]
+)
+def test_profile_saved_before_first_prompt_message_recovers_on_plain_resume(
+    tmp_path, old, new
+):
+    """A hard exit skips cleanup after config save but before prompt publication."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", old, "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    patch = tmp_path / "patch"
+    patch.mkdir()
+    (patch / "sitecustomize.py").write_text(
+        "import os\n"
+        "from gptme.logmanager import LogManager\n"
+        "append = LogManager.append\n"
+        "def stop(self, msg, *args, **kwargs):\n"
+        "    if 'prompt_generation' in (msg.metadata or {}):\n"
+        "        os._exit(73)\n"
+        "    return append(self, msg, *args, **kwargs)\n"
+        "LogManager.append = stop\n"
+    )
+    stopped = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        new,
+        "two",
+        tools=None,
+        extra_env={"PYTHONPATH": str(patch)},
+    )
+    assert stopped.returncode == 73, stopped.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["agent_profile"] == new
+    assert _generations(_log_rows(tmp_path)) == []
+
+    for _ in range(2):
+        plain = _run_cli(tmp_path, "again", tools=None)
+        assert plain.returncode == 0, plain.stderr
+        context = _provider_context(tmp_path)
+        assert ("EXPLORER mode" in context) == (new == "explorer")
+        assert ("## save" in context) == (new == "default")
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+@pytest.mark.slow
+def test_removing_edited_profile_after_model_switch_leaves_no_suffix(tmp_path):
+    """Historical shorter instructions must not preempt the recorded replacement."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition + 'system_prompt = "RULE"\n')
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi")
+    assert first.returncode == 0, first.stderr
+    again = _run_cli(tmp_path, "again")
+    assert again.returncode == 0, again.stderr
+    profile.write_text(definition + 'system_prompt = "RULE PLUS"\n')
+    for args in ([], ["-m", "mock/static"]):
+        run = _run_cli(tmp_path, *args, "again")
+        assert run.returncode == 0, run.stderr
+        assert _provider_context(tmp_path).count("RULE PLUS") == 1
+
+    profile.write_text(definition)
+    for _ in range(2):
+        run = _run_cli(tmp_path, "again")
+        assert run.returncode == 0, run.stderr
+        context = _provider_context(tmp_path)
+        assert "RULE" not in context
+        assert "PLUS" not in context

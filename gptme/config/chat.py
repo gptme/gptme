@@ -1239,9 +1239,13 @@ class ChatConfig:
                 config = replace(config, **{field_name: cli_value})
 
         # A replacement tool list is a new explicit boundary unless its caller
-        # also supplied provenance for an interactive default.
+        # also supplied provenance for an interactive default or a profile.
         if cli_config is not None and cli_config.tools is not None:
-            config = replace(config, implicit_watch=cli_config.implicit_watch)
+            config = replace(
+                config,
+                implicit_watch=cli_config.implicit_watch,
+                profile_tool_spec=cli_config.profile_tool_spec,
+            )
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

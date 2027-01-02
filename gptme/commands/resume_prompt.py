@@ -246,7 +246,7 @@ def _prompt_has_other_tools(
 
 
 def _prompt_has_other_profile(
-    log: "Iterable[Message]", profile: str, *, saved_profile: str | None
+    log: "Iterable[Message]", profile: str | None, *, saved_profile: str | None
 ) -> bool:
     """Whether the newest startup prompt in ``log`` was made with another profile.
 
@@ -376,9 +376,12 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     other_tools = _prompt_has_other_tools(
         manager.log, only_transient=not args.tools_given
     )
-    other_profile = bool(args.profile_given) and _prompt_has_other_profile(
+    # A previous process may have saved the profile before publishing its prompt.
+    # Compare persistent state even on a plain resume; environment profiles remain
+    # run-only and must not replace the persistent prompt.
+    other_profile = _prompt_has_other_profile(
         manager.log,
-        args.profile_given or "",
+        args.profile_given or config.chat.agent_profile,
         saved_profile=config._cli_resume_saved_profile,
     )
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
