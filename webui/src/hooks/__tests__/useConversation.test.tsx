@@ -3294,6 +3294,62 @@ describe('useConversation', () => {
     });
 
     it.each(
+      (['earlier message', 'failed prompt attachments'] as const).flatMap((target) =>
+        (['before', 'after'] as const).map((order) => [target, order] as const)
+      )
+    )(
+      'keeps failed prompt state when editing %s with SSE %s the HTTP response',
+      async (target, order) => {
+        const conv$ = conversations$.get('chat-placeholder')!;
+        conv$.needsInitialStep.set(false);
+        const { result } = renderInHost();
+        await act(async () => result.current.sendMessage({ message: 'Draw a chart' }));
+        act(() => eventHandlers!.onError!(outOfCredits));
+        const failed = prompts().at(-1)!;
+        const index = target === 'earlier message' ? 0 : conv$.data.log.peek().length - 1;
+        if (target === 'failed prompt attachments') {
+          conv$.data.log[index].files.set(['chart.csv']);
+        }
+        // Independent, serialized HTTP/SSE snapshots contain no window-local fields.
+        const log: Message[] = conv$.data.log.peek().map(({ role, content, timestamp }) => ({
+          role,
+          content,
+          timestamp,
+        }));
+        if (target === 'earlier message') log[index].content = 'Explain gptme';
+        const emitEdit = () =>
+          eventHandlers!.onConversationEdited!({
+            index,
+            truncated: false,
+            log: structuredClone(log),
+            branches: { main: structuredClone(log) },
+          });
+        editMessageApi.mockImplementation(async () => {
+          if (order === 'before') emitEdit();
+          return { log: structuredClone(log), branches: { main: structuredClone(log) } };
+        });
+        await act(async () => {
+          await result.current.editMessage(index, log[index].content, false, []);
+        });
+        const expectPreserved = () => {
+          expect(prompts().at(-1)).toMatchObject({
+            _status: 'failed',
+            _error: outOfCredits,
+            _retry: failed._retry,
+          });
+          expect(prompts().at(-1)).not.toHaveProperty('files');
+          expect(conv$.data.branches.main.peek().at(-1)?._retry).toEqual(failed._retry);
+        };
+        expectPreserved();
+        if (order === 'after') act(emitEdit);
+        expectPreserved();
+        await act(async () => result.current.retryMessage(prompts().at(-1)!));
+        expect(sendMessageApi).toHaveBeenCalledTimes(1); // only the original send
+        expect(step).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each(
       (['edit', 'regenerate', 'rerun', 'rerun fallback'] as const).flatMap((action) =>
         (['before', 'after'] as const).map((order) => [action, order] as const)
       )

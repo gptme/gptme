@@ -1800,10 +1800,12 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (positionalMutationBlocked()) return;
         const result = await api.editMessage(conversationId, index, content, truncate, allFiles);
         saved = true;
-        // Use API response directly (SSE event may also arrive, but this is immediate)
-        replaceLog(conversationId, result.log);
+        // HTTP and SSE can arrive in either order. A non-truncating edit must
+        // preserve unchanged prompts here too; truncation prepares a new Retry below.
+        const log = truncate ? result.log : keepPromptState(conversationId, result.log);
+        replaceLog(conversationId, log);
         if (result.branches) {
-          updateBranches(conversationId, result.branches);
+          updateBranches(conversationId, { ...result.branches, main: log });
         }
 
         // After truncation, trigger re-generation unless Stop landed while
