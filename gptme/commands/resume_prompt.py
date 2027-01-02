@@ -10,6 +10,7 @@ of the new place.
 """
 
 import logging
+import os
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
@@ -149,6 +150,22 @@ def saved_prompt_args(
     if has_no_workspace(messages):
         return ResumePromptArgs(None, "selective", [])
     return ResumePromptArgs()
+
+
+def _prompt_args_were_recorded(log: "Iterable[Message]") -> bool:
+    """Whether a prompt in ``log`` recorded its ``--system`` choice.
+
+    ``stamp_prompt_args`` writes ``prompt_args`` whenever any choice differs
+    from the defaults, including ``system_prompt`` set to nothing. That record
+    says no custom ``--system`` was used. The newer ``prompt_profile`` stamp
+    also identifies a generator that records non-default choices: no arguments
+    on that prompt means defaults. A tool-format stamp alone does not.
+    """
+    return any(
+        (msg.metadata or {}).get("prompt_args")
+        or "prompt_profile" in (msg.metadata or {})
+        for msg in log
+    )
 
 
 def is_resume_only_prompt(msg: "Message") -> bool:
@@ -384,6 +401,9 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         args.profile_given or config.chat.agent_profile,
         saved_profile=config._cli_resume_saved_profile,
     )
+    # Repeating the saved name cannot establish that an unmarked prompt changed:
+    # a profile-like heading may belong to the user's unrecorded --system text.
+    # Replacing that prompt requires an explicit --system choice, not a guess.
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     incomplete = _prompt_generation_is_incomplete(manager.log)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
@@ -393,7 +413,8 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         config.chat.agent,
         fallback=bool(config._cli_resume_place_changed),
     )
-    if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
+    unstamped = not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log)
+    if unstamped:
         # Don't drop a custom --system nobody recorded just because the place moved.
         if elsewhere and not (
             stale
@@ -426,6 +447,26 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
             )
         config._cli_resume_undo = None
         return
+    # A startup prompt is the leading pinned system run. A headless failure
+    # logs an unpinned error before any prompt exists, and tool output is a
+    # system message later on. Neither is an old prompt.
+    has_old_prompt = any(m.pinned for m in _leading_system_messages(manager.log))
+    if (
+        has_old_prompt
+        and not args.system_prompt
+        and not saved.system_prompt
+        and not _prompt_args_were_recorded(manager.log)
+    ):
+        # gptme#8269: nothing says whether this prompt came from a custom
+        # --system. The old prompt stays in the log, but the model stops getting it.
+        logger.warning(
+            "This conversation is from an older gptme, which did not record "
+            "whether it was started with --system. Its system prompt is replaced "
+            "now, so custom instructions given with --system no longer reach the "
+            "model; the old prompt stays in %s. To give them again, resume with "
+            "--system 'YOUR INSTRUCTIONS'.",
+            manager.logfile,
+        )
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
     messages = list(
@@ -477,6 +518,56 @@ def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message"
     return msg
 
 
+def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
+    """The profile whose instructions ``msg`` leaves in an unmarked prompt.
+
+    A startup prompt from before ``prompt_profile_text`` does not mark its profile
+    section, and the user's own ``--system`` text may look like one, so it stays
+    (gptme#8269). Such a prompt was made with the profile saved with the
+    conversation, unless an older resume added that profile as its own message.
+    Today's profile may be empty even though its old instructions remain here.
+
+    A same-name ``GPTME_AGENT_PROFILE`` is re-applied without ``run_scope``.
+    When its instructions were edited, that message is still a second copy.
+    """
+    from ..config import get_config  # fmt: skip
+
+    meta = msg.metadata or {}
+    if meta.get("resume_key") != "agent_profile" or "resume_replaces" in meta:
+        return None
+    for prompt in reversed(list(log)):
+        prompt_meta = prompt.metadata or {}
+        if "prompt_tool_format" in prompt_meta:
+            # Stamped together with prompt_profile_text, which marks the section.
+            if "prompt_profile" in prompt_meta:
+                return None
+            break
+    name = get_config()._cli_resume_saved_profile
+    if not name:
+        return None
+    # Already the text this run would send. A matching header is not enough,
+    # and neither is the new text being a prefix of a longer old section.
+    if _prompt_has_this_profile_text(log, msg):
+        return None
+    # An older resume may have added the profile as a message of its own, which
+    # this one supersedes. That message's text missing from the prompt is not
+    # enough: an edit leaves the old copy in the prompt and the new text only
+    # in the message. The profile was never in the prompt when its header is
+    # absent too.
+    applied = next(
+        (
+            m
+            for m in reversed(list(log))
+            if (m.metadata or {}).get("resume_key") == "agent_profile"
+            and "run_scope" not in (m.metadata or {})
+        ),
+        None,
+    )
+    if not _leading_contains(log, f"# Agent Profile: {name}\n\n", skip=applied):
+        return None
+    return name
+
+
 def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
     """Return the leading contiguous run of system messages."""
     leading: list[Message] = []
@@ -485,6 +576,65 @@ def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
             break
         leading.append(msg)
     return leading
+
+
+def _profile_message_parts(content: str) -> tuple[str, str] | None:
+    """``(name, body)`` of a ``# Agent Profile:`` message, if it is one."""
+    prefix = "# Agent Profile: "
+    if not content.startswith(prefix):
+        return None
+    name, sep, body = content[len(prefix) :].partition("\n\n")
+    if not sep or not name or "\n" in name:
+        return None
+    return name, body
+
+
+def _prompt_has_this_profile_text(log: "Iterable[Message]", msg: "Message") -> bool:
+    """Whether the leading prompt already holds exactly ``msg``'s instructions.
+
+    Containment is the wrong test: a shortened profile is a prefix of the old
+    section, and that is a case the warning exists for.
+    """
+    content = msg.content if isinstance(msg.content, str) else ""
+    if not content:
+        return False
+    leading = _leading_system_messages(log)
+    if any(isinstance(m.content, str) and m.content == content for m in leading):
+        return True
+    parsed = _profile_message_parts(content)
+    if parsed is None:
+        return False
+    # The profile is the last joined section of the core prompt. Match that
+    # complete suffix, not the first/last heading: custom --system text or the
+    # profile's own instructions may contain an identical heading.
+    return any(
+        isinstance(m.content, str) and m.content.endswith("\n\n" + content)
+        for m in leading
+    )
+
+
+def _leading_contains(
+    log: "Iterable[Message]", text: str, *, skip: "Message | None" = None
+) -> bool:
+    """Whether a leading system message other than ``skip`` contains ``text``."""
+    return any(
+        m is not skip and isinstance(m.content, str) and text in m.content
+        for m in _leading_system_messages(log)
+    )
+
+
+def _message_is_env_profile(msg: "Message") -> bool:
+    """Whether ``msg`` is this run's ``GPTME_AGENT_PROFILE``.
+
+    A different name sets ``run_scope``. The same name is re-applied without
+    it, and the environment variable is what distinguishes that from a plain
+    resume of the saved profile.
+    """
+    if (msg.metadata or {}).get("run_scope"):
+        return True
+    chosen = os.environ.get("GPTME_AGENT_PROFILE")
+    content = msg.content if isinstance(msg.content, str) else ""
+    return bool(chosen) and content.startswith(f"# Agent Profile: {chosen}\n")
 
 
 def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> None:
@@ -549,6 +699,37 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
             for m in _leading_system_messages(manager.log)
         ):
             continue
+
+        # Only a profile message this run sends, and only when that profile
+        # has instructions of its own. A duplicate, an instruction-less
+        # profile, or text already in the startup prompt must not say the
+        # run gets both.
+        if not only_replaces and (
+            kept := _profile_left_in_old_prompt(manager.log, msg)
+        ):
+            if _message_is_env_profile(msg):
+                logger.warning(
+                    "This conversation's system prompt is from an older gptme and "
+                    "holds the instructions of profile '%s', which gptme cannot take "
+                    "out of it. This run gets those as well as the instructions of "
+                    "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
+                    "--agent-profile NAME --system full: that saves it with the "
+                    "conversation and replaces the old prompt. Also pass any "
+                    "custom --system instructions you want to keep.",
+                    kept,
+                )
+            else:
+                logger.warning(
+                    "This conversation's system prompt is from an older gptme and "
+                    "holds the instructions of profile '%s', which gptme cannot take "
+                    "out of it. Those are an older copy: this run also sends the "
+                    "profile's current instructions. To use only the current ones, "
+                    "resume with --agent-profile %s --system full. This replaces "
+                    "the old prompt; also pass any custom --system instructions "
+                    "you want to keep.",
+                    kept,
+                    kept,
+                )
 
         manager.append(msg)
 

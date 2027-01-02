@@ -1248,6 +1248,7 @@ def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
 
     class Manager:
         log = [Message("system", "old custom prompt", pinned=True, hide=True)]
+        logfile = tmp_path / "conversation.jsonl"
 
     for new_model, tool_format, expected in (
         ("anthropic/claude-opus-4-20250514", "markdown", []),

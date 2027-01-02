@@ -4,12 +4,14 @@ Its instructions and tools change together, and a start that fails undoes both.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
 import pytest
 from test_cli_resume_model_tool_format import (
     ANTHROPIC,
+    OPENAI,
     _generations,
     _log_rows,
     _provider_context,
@@ -1038,3 +1040,799 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     assert chosen.returncode == 0, chosen.stderr
     assert _saved(logdir)["tools"] == ["read", "save"]
     assert "## save" in _provider_context(tmp_path)
+
+
+def _said(run) -> str:
+    """stderr as one line: the console wraps long warnings.
+
+    A wrap also inserts ANSI resets between words, which would split the phrase.
+    """
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", run.stderr)
+    return " ".join(plain.split())
+
+
+def _sent_during_last_run(tmp_path: Path) -> str:
+    """What the last run's process sent: its run-scoped messages count too."""
+    from gptme.logmanager import Log, prepare_messages
+    from gptme.message import RUN_SCOPE
+
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    msgs = Log.read_jsonl(path).messages
+    scope = next(
+        m.metadata["run_scope"]
+        for m in reversed(msgs)
+        if m.metadata and "run_scope" in m.metadata
+    )
+    own = [
+        m.replace(metadata={**m.metadata, "run_scope": RUN_SCOPE})
+        if m.metadata and m.metadata.get("run_scope") == scope
+        else m
+        for m in msgs
+    ]
+    return "\n".join(m.content for m in prepare_messages(own))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_env_profile_on_an_old_prompt_warns_that_the_old_one_stays(tmp_path, record):
+    """gptme#8269: a prompt from before ``prompt_profile_text`` has no marked
+    profile section, so GPTME_AGENT_PROFILE can't take it out. Say so and how
+    to switch for good, instead of implying the old profile is gone."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    logdir = tmp_path / "logs" / "resume-fmt"
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+
+    env_run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "other"}, tools=None
+    )
+    assert env_run.returncode == 0, env_run.stderr
+    assert "holds the instructions of profile 'explorer'" in _said(env_run)
+    assert "--agent-profile NAME" in _said(env_run)
+    sent = _sent_during_last_run(tmp_path)
+    assert "EXPLORER mode" in sent
+    assert "OTHER-RULES" in sent
+    assert _saved(logdir)["agent_profile"] == "explorer"
+
+    plain = _run_cli(tmp_path, "plain", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "holds the instructions" not in _said(plain)
+    context = _provider_context(tmp_path)
+    assert context.count("EXPLORER mode") == 1
+    assert "OTHER-RULES" not in context
+
+    # The way out the warning names: the typed profile replaces the old prompt.
+    switched = _run_cli(tmp_path, "--agent-profile", "other", "now", tools=None)
+    assert switched.returncode == 0, switched.stderr
+    assert "holds the instructions" not in _said(switched)
+    assert _saved(logdir)["agent_profile"] == "other"
+    for _ in range(2):
+        context = _provider_context(tmp_path)
+        assert "EXPLORER mode" not in context
+        assert context.count("OTHER-RULES") == 1
+        later = _run_cli(tmp_path, "later", tools=None)
+        assert later.returncode == 0, later.stderr
+        assert "older gptme" not in _said(later)
+
+
+@pytest.mark.slow
+def test_env_profile_on_a_marked_prompt_does_not_warn(tmp_path):
+    """A prompt that marks its profile section has it taken out: no warning."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "older gptme" not in _said(run)
+    assert "EXPLORER mode" not in _sent_during_last_run(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "change",
+    [["--agent-profile", "default"], ["--agent-profile", "explorer", "-t", "read"]],
+    ids=["other profile", "explicit tools"],
+)
+@pytest.mark.parametrize("record", ["no metadata", "tool format only"])
+def test_rebuilding_an_unstamped_prompt_warns_about_custom_system(
+    tmp_path, change, record
+):
+    """gptme#8269: nothing recorded an old conversation's ``--system``. A real
+    rebuild (another profile, explicit tools) can't keep it, so say so before
+    the model runs, keep the old prompt in the log and take ``--system`` again."""
+    custom = "MY RULES stay"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    logdir = tmp_path / "logs" / "resume-fmt"
+    if record == "tool format only":
+        rows = _log_rows(tmp_path)
+        for row in rows:
+            if row.get("metadata"):
+                row["metadata"].pop("prompt_args", None)
+        assert rows[0]["metadata"]["prompt_tool_format"] == "markdown"
+        (logdir / "conversation.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows)
+        )
+
+    rebuilt = _run_cli(tmp_path, *change, "again", tools=None)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert "did not record whether it was started with --system" in _said(rebuilt)
+    assert "conversation.jsonl" in _said(rebuilt)
+    assert "--system 'YOUR INSTRUCTIONS'" in _said(rebuilt)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert custom not in _provider_context(tmp_path)
+    # The history keeps the old prompt.
+    assert custom in _log_rows(tmp_path)[0]["content"]
+    saved_after_change = _saved(logdir)
+
+    plain = _run_cli(tmp_path, "plain", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "--system" not in _said(plain)
+    assert _saved(logdir) == saved_after_change
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert custom not in _provider_context(tmp_path)
+
+    # Supplying the text again puts it back, and later plain resumes keep it.
+    again = _run_cli(tmp_path, "--system", custom, "restored", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert "did not record" not in _said(again)
+    assert _saved(logdir) == saved_after_change
+    for _ in range(2):
+        context = _provider_context(tmp_path)
+        assert context.count(custom) == 1
+        later = _run_cli(tmp_path, "later", tools=None)
+        assert later.returncode == 0, later.stderr
+        assert "did not record" not in _said(later)
+    assert len(_generations(_log_rows(tmp_path))) == 2
+
+
+def test_rebuilding_a_stamped_prompt_keeps_custom_system_without_warning(tmp_path):
+    """A prompt that recorded its ``--system`` carries it into the rebuild."""
+    custom = "MY RULES stay"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--system", custom, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    switched = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert switched.returncode == 0, switched.stderr
+    assert "did not record" not in _said(switched)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert custom in context
+    assert "EXPLORER mode" in context
+
+
+@pytest.mark.slow
+def test_env_profile_over_an_old_resume_message_does_not_warn(tmp_path):
+    """An older resume added the saved profile as its own message, not inside
+    the prompt. The run-only profile supersedes that message: nothing stays."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    rows = _log_rows(tmp_path)
+    section = rows[0]["metadata"]["prompt_profile_text"]
+    _drop_profile_record(tmp_path, everything=True)
+    rows = _log_rows(tmp_path)
+    assert section in rows[0]["content"]
+    rows[0]["content"] = rows[0]["content"].replace(section, "")
+    applied = {
+        **rows[0],
+        "content": section,
+        "metadata": {"resume_key": "agent_profile"},
+    }
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in [*rows, applied]))
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "EXPLORER mode" not in _sent_during_last_run(tmp_path)
+
+
+def _drop_tool_format_stamp(tmp_path: Path) -> None:
+    """A prompt from before ``prompt_tool_format``, with its other metadata kept."""
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        meta = dict(row.get("metadata") or {})
+        meta.pop("prompt_tool_format", None)
+        row["metadata"] = meta or None
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+@pytest.mark.slow
+def test_failed_headless_start_does_not_warn_about_custom_system(tmp_path):
+    """A headless first start that dies before its prompt logs the error as a
+    system message. Retrying with ``-m`` rebuilds a prompt, but there was no
+    old one, so it must not say a custom ``--system`` was lost."""
+    failed = _run_cli(tmp_path, "-m", "openai/gpt-4o", "hi")
+    assert failed.returncode != 0
+    rows = _log_rows(tmp_path)
+    assert rows, "a headless failure logs the error"
+    assert all(not row.get("pinned") for row in rows)
+    assert any((row.get("metadata") or {}).get("error") for row in rows)
+    assert not any(
+        (row.get("metadata") or {}).get("prompt_tool_format") for row in rows
+    )
+
+    retry = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert retry.returncode == 0, retry.stderr
+    assert "did not record" not in _said(retry)
+    assert _generations(_log_rows(tmp_path)), "the model change still builds a prompt"
+
+
+@pytest.mark.slow
+def test_recorded_absence_of_system_does_not_warn_on_an_old_prompt(tmp_path):
+    """``--no-workspace`` records ``prompt_args`` with no ``--system``. A prompt
+    from before ``prompt_tool_format`` still has that record, so a rebuild must
+    not say gptme never wrote down whether ``--system`` was used."""
+    first = _run_cli(tmp_path, "--no-workspace", "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    recorded = _log_rows(tmp_path)[0]["metadata"]["prompt_args"]
+    assert "system_prompt" in recorded
+    assert not recorded["system_prompt"]
+    _drop_tool_format_stamp(tmp_path)
+
+    rebuilt = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert "did not record" not in _said(rebuilt)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+@pytest.mark.slow
+def test_instructionless_env_profile_on_an_old_prompt_does_not_warn(tmp_path):
+    """``GPTME_AGENT_PROFILE=default`` adds no instructions. On an unmarked old
+    prompt it is not sent, and the run is a plain resume: no warning that the
+    user gets both profiles."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "older gptme" not in _said(run)
+    # The run-only message is not in the log at all. Preparing the log in this
+    # process would hide it anyway, because its run_scope belongs to the CLI.
+    assert not any(
+        "This profile adds no instructions" in (row.get("content") or "")
+        for row in _log_rows(tmp_path)
+    )
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+    assert _saved(logdir)["agent_profile"] == "explorer"
+
+
+@pytest.mark.slow
+def test_edited_same_profile_on_an_old_prompt_warns(tmp_path):
+    """Editing a profile's instructions and selecting it again with
+    ``GPTME_AGENT_PROFILE`` still leaves the old text in an unmarked prompt.
+    Same name is not a reason to stay quiet. The same text, unchanged, is.
+    ``--agent-profile NAME --system full`` then replaces the old prompt."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    unmarked = (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").read_text()
+
+    quiet = _run_cli(
+        tmp_path, "same", extra_env={"GPTME_AGENT_PROFILE": "custom"}, tools=None
+    )
+    assert quiet.returncode == 0, quiet.stderr
+    assert "holds the instructions" not in _said(quiet)
+    # That resume may append the same text. Put the unmarked prompt back so
+    # the edit is judged on its own, not against that copy.
+    (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").write_text(unmarked)
+
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "custom"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions of profile 'custom'" in _said(run)
+    # No run_scope: the same name is re-applied as the conversation's profile,
+    # so the provider context is the persisted log.
+    context = _provider_context(tmp_path)
+    assert "OLD-RULES" in context
+    assert "NEW-RULES" in context
+
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert "holds the instructions" not in _said(replaced)
+    context = _provider_context(tmp_path)
+    assert "NEW-RULES" in context
+    assert "OLD-RULES" not in context
+
+
+@pytest.mark.slow
+def test_plain_resume_of_an_edited_profile_does_not_blame_the_env(tmp_path):
+    """gptme#8306: a plain resume never set ``GPTME_AGENT_PROFILE``.
+
+    The unmarked prompt still holds ``OLD-RULES`` and this run appends
+    ``NEW-RULES``, so the warning names that edit. A later
+    ``GPTME_AGENT_PROFILE=other`` still has ``OLD-RULES`` in the prompt: the
+    resume message from the edit is the new text, and that is not a reason to
+    stay quiet.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    unmarked = (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").read_text()
+
+    unchanged = _run_cli(tmp_path, "same", tools=None)
+    assert unchanged.returncode == 0, unchanged.stderr
+    assert "holds the instructions" not in _said(unchanged)
+    # That resume may append the same text. Put the unmarked prompt back so
+    # the edit is judged on its own, not against that copy.
+    (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").write_text(unmarked)
+
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    said = _said(plain)
+    assert "holds the instructions of profile 'custom'" in said
+    assert "GPTME_AGENT_PROFILE" not in said
+    assert "current instructions" in said
+    assert "--agent-profile custom" in said
+    context = _provider_context(tmp_path)
+    assert "OLD-RULES" in context
+    assert "NEW-RULES" in context
+
+    env_run = _run_cli(
+        tmp_path, "override", extra_env={"GPTME_AGENT_PROFILE": "other"}, tools=None
+    )
+    assert env_run.returncode == 0, env_run.stderr
+    said = _said(env_run)
+    assert "holds the instructions of profile 'custom'" in said
+    assert "GPTME_AGENT_PROFILE" in said
+    sent = _sent_during_last_run(tmp_path)
+    assert "OLD-RULES" in sent
+    assert "OTHER-RULES" in sent
+    assert "NEW-RULES" not in sent
+
+
+@pytest.mark.slow
+def test_edited_profile_on_a_prompt_that_kept_its_tool_stamp_can_be_replaced(
+    tmp_path,
+):
+    """A 0.41.3 prompt has ``prompt_tool_format`` and no profile stamp.
+
+    A plain resume after an edit names an explicit ``--system full`` choice.
+    The tool stamp does not establish profile ownership; repeating the saved
+    profile alone cannot safely replace an unmarked prompt.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=False)
+    rows = _log_rows(tmp_path)
+    assert rows[0]["metadata"]["prompt_tool_format"]
+    assert "prompt_profile" not in rows[0]["metadata"]
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "--agent-profile custom --system full" in _said(plain)
+
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "NEW-RULES" in context
+    assert "OLD-RULES" not in context
+
+
+@pytest.mark.slow
+def test_shortened_profile_on_an_old_prompt_is_replaced(tmp_path):
+    """A shorter edit still warns; explicit prompt replacement removes it."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "RULE PLUS"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "RULE"\n'
+    )
+
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    said = _said(plain)
+    assert "current instructions" in said
+    assert "--agent-profile custom" in said
+    assert "GPTME_AGENT_PROFILE" not in said
+    assert "--agent-profile custom --system full" in said
+
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "RULE" in context
+    assert "PLUS" not in context
+
+
+@pytest.mark.slow
+def test_a_heading_inside_a_profile_is_not_an_edit(tmp_path):
+    """A heading in the instructions is part of the profile.
+
+    Repeating ``--agent-profile`` must not rebuild, or an unrecorded
+    ``--system`` would be dropped though the profile text did not change.
+    """
+    custom = "MY RULES stay"
+    text = "RULE\n\n# Details\n\nMORE"
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = """\n'
+        + text
+        + '\n"""\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "MORE" in _provider_context(tmp_path)
+    _drop_profile_record(tmp_path, everything=True)
+    generations = _generations(_log_rows(tmp_path))
+
+    again = _run_cli(tmp_path, "--agent-profile", "custom", "again", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert _generations(_log_rows(tmp_path)) == generations
+    context = _provider_context(tmp_path)
+    assert custom in context
+    assert "MORE" in context
+    assert "did not record" not in _said(again)
+
+
+@pytest.mark.slow
+def test_clearing_a_profile_on_an_old_prompt_replaces_it(tmp_path):
+    """Clearing a profile needs explicit replacement of the unmarked prompt.
+
+    Empty current instructions do not prove an old heading was profile-owned.
+    Keep the old prompt on a same-name resume until --system is explicit.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    profile.write_text('name = "custom"\ndescription = "test"\nsystem_prompt = ""\n')
+
+    unchanged = _run_cli(tmp_path, "--agent-profile", "custom", "keep", tools=None)
+    assert unchanged.returncode == 0, unchanged.stderr
+    assert not _generations(_log_rows(tmp_path))
+    assert "OLD-RULES" in _provider_context(tmp_path)
+
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "OLD-RULES" not in _provider_context(tmp_path)
+
+
+def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
+    tmp_path, caplog
+):
+    """The warning is about a message this run sends. A second apply of the
+    same one is skipped, so it must not warn again."""
+    from gptme.commands.resume_prompt import (
+        _apply_resume_msgs,
+        profile_resume_message,
+    )
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.profiles import Profile
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.agent_profile = "explorer"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
+    assert cfg._cli_resume_saved_profile == "explorer"
+
+    manager = LogManager(
+        [
+            Message(
+                "system",
+                "# Agent Profile: explorer\n\nYou are in EXPLORER mode.",
+                pinned=True,
+                hide=True,
+            )
+        ],
+        logdir=tmp_path / "old-prompt",
+    )
+    msg = profile_resume_message(
+        Profile(name="other", description="test", system_prompt="OTHER-RULES"),
+        this_run_only=True,
+    )
+    _apply_resume_msgs(manager, [msg])
+    assert "holds the instructions of profile 'explorer'" in caplog.text
+    assert any("OTHER-RULES" in m.content for m in manager.log)
+    caplog.clear()
+    _apply_resume_msgs(manager, [msg])
+    assert "holds the instructions" not in caplog.text
+    assert sum("OTHER-RULES" in m.content for m in manager.log) == 1
+
+
+def test_no_custom_system_warning_without_an_old_prompt(tmp_path, caplog):
+    """A first start that failed before writing its prompt left an empty log:
+    there is no old prompt whose --system could be lost."""
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+
+    class Manager:
+        log: list = []
+        logfile = tmp_path / "conversation.jsonl"
+
+        def append(self, msg):
+            self.log.append(msg)
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "tool"
+    cfg._cli_resume_prompt = ResumePromptArgs()
+    manager = Manager()
+    append_cli_resume_prompt(manager, model=OPENAI, tool_format="tool")
+    assert manager.log, "the format change still builds a prompt"
+    assert "did not record" not in caplog.text
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["default", "custom"])
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_profile_heading_in_custom_system_does_not_trigger_a_rebuild(
+    tmp_path, name, record
+):
+    """The review's actual --system text is not proof of profile ownership."""
+    if name == "custom":
+        profiles = tmp_path / "config" / "gptme" / "profiles"
+        profiles.mkdir(parents=True)
+        (profiles / "custom.toml").write_text(
+            'name = "custom"\ndescription = "test"\nsystem_prompt = "PROFILE-RULES"\n'
+        )
+    custom = f"# Agent Profile: {name}\n\nMY RULES"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        name,
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    # The tool-format era did not always record --system either.
+    if record == "profile key missing":
+        path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+        rows = _log_rows(tmp_path)
+        for row in rows:
+            if row.get("metadata"):
+                row["metadata"].pop("prompt_args", None)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    generations = _generations(_log_rows(tmp_path))
+    saved = _saved(tmp_path / "logs" / "resume-fmt")
+    for args in (["--agent-profile", name], []):
+        again = _run_cli(tmp_path, *args, "again", tools=None)
+        assert again.returncode == 0, again.stderr
+        assert _generations(_log_rows(tmp_path)) == generations
+        assert custom in _provider_context(tmp_path)
+        assert _saved(tmp_path / "logs" / "resume-fmt") == saved
+        assert "did not record" not in _said(again)
+        assert "holds the instructions" not in _said(again)
+
+    replaced = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        name,
+        "--system",
+        "full",
+        "--system",
+        custom,
+        "replace",
+        tools=None,
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    for _ in range(2):
+        plain = _run_cli(tmp_path, "plain", tools=None)
+        assert plain.returncode == 0, plain.stderr
+        assert _provider_context(tmp_path).count("MY RULES") == 1
+        if name == "custom":
+            assert _provider_context(tmp_path).count("PROFILE-RULES") == 1
+        assert "holds the instructions" not in _said(plain)
+        assert "did not record" not in _said(plain)
+        assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("selection", ["saved", "environment"])
+def test_profile_that_was_empty_on_creation_does_not_warn_of_embedded_text(
+    tmp_path, selection
+):
+    """No old section exists, even if the saved profile has instructions today."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition)
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        "MY RULES",
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    assert "# Agent Profile: custom" not in _log_rows(tmp_path)[0]["content"]
+    profile.write_text(definition + 'system_prompt = "NEW-RULES"\n')
+    run = _run_cli(
+        tmp_path,
+        "again",
+        tools=None,
+        extra_env={"GPTME_AGENT_PROFILE": "other"}
+        if selection == "environment"
+        else None,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "older copy" not in _said(run)
+    context = (
+        _sent_during_last_run(tmp_path)
+        if selection == "environment"
+        else _provider_context(tmp_path)
+    )
+    assert "MY RULES" in context
+    assert ("OTHER-RULES" if selection == "environment" else "NEW-RULES") in context
+    assert not _generations(_log_rows(tmp_path))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_cleared_embedded_profile_still_warns_when_an_env_profile_is_added(
+    tmp_path, record
+):
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition + 'system_prompt = "OLD-RULES"\n')
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    profile.write_text(definition + 'system_prompt = ""\n')
+    run = _run_cli(
+        tmp_path,
+        "again",
+        extra_env={"GPTME_AGENT_PROFILE": "other"},
+        tools=None,
+    )
+    assert run.returncode == 0, run.stderr
+    context = _sent_during_last_run(tmp_path)
+    assert "OLD-RULES" in context and "OTHER-RULES" in context
+    assert "holds the instructions of profile 'custom'" in _said(run)
+    assert "--agent-profile NAME --system full" in _said(run)
+    assert not _generations(_log_rows(tmp_path))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", [["--agent-profile", "explorer"], ["-t", "read"]])
+def test_current_default_prompt_rebuild_does_not_warn_of_unrecorded_system(
+    tmp_path, change
+):
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    meta = _log_rows(tmp_path)[0]["metadata"]
+    assert "prompt_profile" in meta
+    assert "prompt_args" not in meta
+    changed = _run_cli(tmp_path, *change, "again", tools=None)
+    assert changed.returncode == 0, changed.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "did not record" not in _said(changed)

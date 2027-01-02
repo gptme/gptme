@@ -146,6 +146,22 @@ others with an explicit list such as ``--tools shell,read,save,patch``.
 An older gptme (checked with 0.41.3) resumes these conversations too: it warns
 that it ignores ``profile_tool_spec`` in ``config.toml`` and keeps the saved tools.
 
+A prompt made by 0.41.3 or earlier doesn't mark which part of it a profile added.
+``GPTME_AGENT_PROFILE`` then adds its profile's instructions for that run, but
+cannot take out those of the profile saved with the conversation: gptme warns,
+and ``--agent-profile NAME`` switches for good with a new prompt. Editing that
+saved profile and resuming without the variable leaves the old copy beside the
+current instructions; gptme warns about the older copy. Repeating the saved
+``--agent-profile`` alone keeps the unmarked prompt: a heading in user-authored
+``--system`` text cannot prove which text the profile added. To replace it, use
+``--agent-profile NAME --system full`` (also pass any custom ``--system``
+instructions you want to keep). Before 0.41.3
+a prompt didn't record a custom ``--system`` either. When another profile,
+``--tools`` or a model with another tool format replaces such a prompt, gptme
+warns that custom instructions no longer reach the model. The old prompt stays
+in ``conversation.jsonl``; resume with ``--system 'YOUR INSTRUCTIONS'`` to give
+them again.
+
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
 rest of the project or agent context). The previous workspace's context is
