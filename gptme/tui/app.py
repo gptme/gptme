@@ -5990,6 +5990,9 @@ class GptmeApp(App):
         self.generating = False
         if self._quitting:
             return
+        # /replay runs tools: their output follows as the command's own
+        self._stop_running_tool()
+        self._clear_tool_placeholder()
         if self._rebuild_pending:
             self._rebuild_chat()
         if self._interrupt_event.is_set():
