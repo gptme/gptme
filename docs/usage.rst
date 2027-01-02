@@ -41,6 +41,10 @@ as dates, a presentation by slide with its speaker notes. Nothing extra needs
 installing. A scanned PDF has no text layer; gptme says so instead of sending an
 empty page. The ``read`` tool reads the same files the same way.
 
+The terminal shows only the first and last lines of a long attachment. The model
+gets all of it, up to 100,000 characters per file. Of a longer document it gets
+the beginning, and can search the rest with its tools.
+
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
