@@ -130,6 +130,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "<think>\nplan with <path> in ``` fences\n</think>\nthe answer\n```py\nx\n```",
         "<think>\n```\nplan with <path>\n</think>\nthe answer\n```py\nx\n```",
         "<think>\n</details>\nplan with <path>\n</think>\nthe answer",
+        "<think>\nstrip ``</think>`` and `` `</think>` ``, plan with <path>\n</think>\nthe answer",
         "<think>\n````md\n```\n</think>\n```\n````\nplan with <path>\n</think>\nthe answer",
         "<thinking>\n<think>\nx\n</think>\n</details>\nplan with <path>\n</thinking>\nthe answer",
         "Sure.\n<thinking>plan with <path></thinking> the answer",
@@ -138,6 +139,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
     output = tmp_path / "export.html"
     code = [
         "Strip the `<think>x</think>` tags",
+        "<think> is the tag. Strip it:\n```py\ns.split('</think>')[-1]\n```",
         '```py\ns.replace("<think>", "</think>")\n```',
     ]
     texts = [*plain, *sections, *code]
@@ -161,7 +163,9 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         quoted = texts[i].count("</think>`") + texts[i].count("</think>\n```")
         quoted += texts[i].count("</think>\n~~~")
         assert shown[i].count("think") == quoted
-    assert "Strip the <think>x</think> tags" in shown[-2]
+    assert "Strip the <think>x</think> tags" in shown[-3]
+    assert "<think> is the tag. Strip it:" in shown[-2]
+    assert "s.split('</think>')[-1]" in shown[-2]
     assert 's.replace("<think>", "</think>")' in shown[-1]
     assert page.locator(".chat-msg").locator("script, img, b, textarea").count() == 0
     assert not errors

@@ -34,16 +34,18 @@ marked.use({
       tokenizer(src) {
         const open = /^ {0,3}<(think|thinking)>/.exec(src);
         if (!open) return undefined;
-        // The first closing tag that isn't quoted in code ends it, or else the first.
+        // The first closing tag that isn't quoted in code ends it. If all are, a code
+        // block in there may be cut off: then the first one that starts a line does.
         const tag = `</${open[1]}>`;
         const next = new RegExp(
-          `^ {0,3}(\`{3,}|~{3,})[^]*?^ {0,3}\\1|\`[^\`\\n]*\`|${tag}`,
+          `^ {0,3}(\`{3,}|~{3,})[^]*?^ {0,3}\\1|(?<!\`)(\`+)(?!\`).*?[^\`\\n]\\2(?!\`)|${tag}`,
           "gm"
         );
         next.lastIndex = open[0].length;
         let close = next.exec(src);
         while (close && close[0] !== tag) close = next.exec(src);
-        const end = close ? close.index : src.indexOf(tag);
+        close ??= new RegExp(`(?<=^ {0,3})${tag}`, "m").exec(src);
+        const end = close ? close.index : -1;
         if (end < 0) return undefined;
         const { state } = this.lexer;
         const { inThinking } = state;
