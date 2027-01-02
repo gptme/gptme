@@ -3,6 +3,7 @@
 import logging
 import re
 import time
+from collections import deque
 
 from .terminal import show_terminal_controls
 
@@ -24,8 +25,11 @@ _PLAIN_SITE = re.compile(
     r"https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::\d*)?(?:[/?#]|$)", re.IGNORECASE
 )
 
-# What was pasted into this process, as far as it has links among other words.
-_pasted_texts: list[str] = []
+# The latest texts pasted into this process that have links among other words.
+_pasted_texts: deque[str] = deque(maxlen=100)
+
+# After an address: it goes on, so this is the beginning of a longer one.
+_GOES_ON = r"[?.,!:;)]*[\w/%&=#~+@-]"
 
 
 def note_paste(text: str) -> None:
@@ -63,8 +67,10 @@ def has_pasted_urls(content: str) -> bool:
     from .context import extract_urls  # fmt: skip
 
     urls = set(extract_urls(content))
-    if any(url in text for text in _pasted_texts for url in urls):
-        return True
+    for url in urls:
+        whole = re.compile(rf"{re.escape(url)}(?!{_GOES_ON})")
+        if any(whole.search(text) for text in _pasted_texts):
+            return True
     return not urls <= set(extract_urls(_first_paragraph(content)))
 
 

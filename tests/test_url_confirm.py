@@ -48,6 +48,38 @@ def test_another_link_than_the_pasted_ones_is_part_of_the_request():
 
 
 @pytest.mark.parametrize(
+    ("pasted", "typed"),
+    [
+        ("https://example.com/org/repo/pull/9", "https://example.com/org/repo"),
+        ("https://example.com/org/repo/pull/9", "https://example.com/org/repo/"),
+        ("https://example.com/a?b=1", "https://example.com/a"),
+        ("https://example.com.example.org/a", "https://example.com"),
+    ],
+)
+def test_the_beginning_of_a_pasted_link_is_another_link(pasted, typed):
+    note_paste(f"To cancel: {pasted}")
+    assert not has_pasted_urls(f"Summarize {typed}")
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        f"To cancel: {LINK}.",
+        f"To cancel: {LINK}?!",
+        f"To cancel: {LINK}... or call",
+        f"Cancel (at {LINK}).",
+        f"Cancel: <{LINK}>",
+        f"[Cancel]({LINK}), Marta",
+        f'<a href="{LINK}">Cancel</a>',
+        f"Shorter: https://example.com/cancel {LINK}/b {LINK}",
+    ],
+)
+def test_a_pasted_link_is_known_by_what_stands_around_it(pasted):
+    note_paste(pasted)
+    assert has_pasted_urls(f"Open {LINK}")
+
+
+@pytest.mark.parametrize(
     "blank",
     [
         "\n\n",
