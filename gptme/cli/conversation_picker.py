@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import importlib
 import os
+import re
 import sys
 from collections.abc import Container
 from itertools import islice
@@ -23,6 +24,19 @@ def _ask_number(count: int) -> int:
         if answer.isdecimal() and int(answer) < count:
             return int(answer)
         print(f"Enter a number from 0 to {count - 1}.")
+
+
+def _apply_keys(typed: str) -> str:
+    """The text that typing or pasting this leaves in a prompt."""
+    typed = typed.replace("\r\n", "\n").replace("\r", "\n")
+    typed = re.sub(r"\x1b(\[[0-?]*[ -/]*[@-~]|O.)?", "", typed)  # arrows and the like
+    text: list[str] = []
+    for char in typed:
+        if char in "\x7f\b":  # Backspace
+            del text[-1:]
+        elif char >= " " or char in "\n\t":
+            text.append(char)
+    return "".join(text)
 
 
 class _TypedQuestion(Container[int]):
@@ -64,7 +78,7 @@ class _TypedQuestion(Container[int]):
     def _is_paste(self) -> bool:
         """Whether this Enter is the empty first line of a pasted text."""
         self.add_waiting_input()
-        if not self.text.strip() or self.text.startswith("\x1b"):
+        if not self.text.strip():
             self.text = ""  # only more Enters or arrows: choose the entry
         return bool(self.text)
 
@@ -82,7 +96,7 @@ class _TypedQuestion(Container[int]):
                 self.text += self._decoder.decode(data)
         finally:
             termios.tcsetattr(fd, termios.TCSANOW, before)
-        self.text = self.text.replace("\r", "\n")
+        self.text = _apply_keys(self.text)
 
 
 def pick_log(limit: int = 20) -> Path:

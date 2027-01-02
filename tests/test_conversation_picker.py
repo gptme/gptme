@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from gptme.cli.conversation_picker import (
+    _apply_keys,
     _TypedQuestion,
     pick_log,
     pick_log_or_question,
@@ -169,6 +170,22 @@ def test_enter_with_more_input_waiting(waiting, index, text, monkeypatch):
     os.write(terminal, waiting)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
     assert run_menu([DOWN, ENTER]) == (index, text)
+
+
+@pytest.mark.parametrize(
+    ("typed", "text"),
+    [
+        ("Hello\x7f!", "Hell!"),
+        ("Hi\b\b\b\bYes", "Yes"),
+        ("Hello\r\nWorld\r\n", "Hello\nWorld\n"),
+        ("one\r\rtwo\n", "one\n\ntwo\n"),
+        ("a\x1b[D\x1b[1;5Cb\x1bOPc\x01", "abc"),
+        ("\tx = 1", "\tx = 1"),
+    ],
+)
+def test_keys_typed_before_the_prompt_opens(typed, text):
+    """Backspace arrived as a character, and CRLF as two line breaks."""
+    assert _apply_keys(typed) == text
 
 
 def run_menu(keys) -> tuple[object, str]:
