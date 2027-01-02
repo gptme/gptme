@@ -629,11 +629,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                 upstream_branch = candidate
                 break
 
-        # Get diff statistics (lines added/removed compared to upstream)
+        # Get diff statistics (lines added/removed since the branch left upstream).
+        # Three dots: compared with upstream itself, what others have merged there
+        # since would count as this branch's changes, the wrong way round.
         diff_stats = {"files_changed": 0, "lines_added": 0, "lines_removed": 0}
         if upstream_branch:
             diff_stat_result = subprocess.run(
-                [*git_inspect_cmd(), "diff", "--stat", upstream_branch, "HEAD"],
+                [*git_inspect_cmd(), "diff", "--stat", f"{upstream_branch}...HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
