@@ -154,8 +154,8 @@ describe('UpdateBanner', () => {
     render(<UpdateBanner />);
 
     await waitFor(() => expect(calls).toContain('get_update_status'));
-    expect(calls).toHaveLength(4);
-    expect(calls[3]).toBe('get_update_status');
+    expect(calls).toHaveLength(5);
+    expect(calls[4]).toBe('get_update_status');
   });
 
   it('restarts by itself only when no chat runs, waits for the user or goes on', async () => {
@@ -223,6 +223,26 @@ describe('UpdateBanner', () => {
     act(() => listeners['gptme-update-ready']('0.41.0'));
     expect(screen.queryByText('Update failed')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+  });
+
+  it('takes the offer away when a check finds the release gone', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: { version: '0.41.0', current_version: '0.40.2', notes: '' },
+      ready_version: null,
+    });
+
+    render(<UpdateBanner />);
+    expect(await screen.findByText('gptme v0.41.0 is available')).toBeInTheDocument();
+    act(() => listeners['gptme-update-withdrawn'](null));
+    expect(screen.queryByText('gptme v0.41.0 is available')).not.toBeInTheDocument();
   });
 
   it('offers the restart again after a failed one', async () => {

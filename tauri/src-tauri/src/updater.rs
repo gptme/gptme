@@ -16,6 +16,8 @@ pub(crate) const UPDATE_AVAILABLE_EVENT: &str = "gptme-update-available";
 pub(crate) const UPDATE_PROGRESS_EVENT: &str = "gptme-update-progress";
 #[cfg(desktop)]
 pub(crate) const UPDATE_READY_EVENT: &str = "gptme-update-ready";
+#[cfg(desktop)]
+pub(crate) const UPDATE_WITHDRAWN_EVENT: &str = "gptme-update-withdrawn";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateInfo {
@@ -175,6 +177,27 @@ pub(crate) fn get_update_status() -> UpdateStatusResponse {
     }
 }
 
+/// What a check found, given the update that already waits for a restart.
+#[cfg(desktop)]
+#[derive(Debug, PartialEq, Eq)]
+enum CheckOutcome {
+    /// An update is installed and waits for the restart. It stays the one the
+    /// app offers, also when the server has a newer release or none any more:
+    /// the restart installs the waiting one, and the next check finds the rest.
+    Ready(String),
+    Offer,
+    Withdrawn,
+}
+
+#[cfg(desktop)]
+fn classify_check(ready: Option<&str>, found: Option<&str>) -> CheckOutcome {
+    match (ready, found) {
+        (Some(ready), _) => CheckOutcome::Ready(ready.to_string()),
+        (None, Some(_)) => CheckOutcome::Offer,
+        (None, None) => CheckOutcome::Withdrawn,
+    }
+}
+
 #[cfg(desktop)]
 fn updater_pubkey_configured(app: &tauri::AppHandle) -> bool {
     let pubkey = app
@@ -204,24 +227,35 @@ async fn run_update_check(
         .on_before_exit(move || prepare_exit(&app_before_exit))
         .build()
         .map_err(|e| format!("Updater is not available: {e}"))?;
-    match updater.check().await {
-        Ok(Some(update)) => {
+    let found = match updater.check().await {
+        Ok(found) => found,
+        Err(e) => return Err(format!("Update check failed: {e}")),
+    };
+    // The running app is still the old version until the restart, so the
+    // check finds the update again that is already waiting for it.
+    let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
+    let found_version = found.as_ref().map(|u| u.version.clone());
+    match classify_check(ready_version.as_deref(), found_version.as_deref()) {
+        CheckOutcome::Ready(ready) => {
+            let same = found_version.as_deref() == Some(ready.as_str());
+            let notes = found
+                .as_ref()
+                .filter(|_| same)
+                .map(|u| short_notes(u.body.as_deref().unwrap_or("")));
+            let _ = app.emit(UPDATE_READY_EVENT, &ready);
+            Ok(UpdateCheckResponse {
+                available: false,
+                ready: true,
+                current_version,
+                version: Some(ready),
+                notes,
+                unsupported_reason: None,
+            })
+        }
+        CheckOutcome::Offer => {
+            let update = found.expect("an offer has an update");
             let version = update.version.clone();
             let notes = short_notes(update.body.as_deref().unwrap_or(""));
-            // The running app is still the old version until the restart, so the
-            // check finds the update again that is already waiting for it.
-            let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
-            if ready_version.as_deref() == Some(version.as_str()) {
-                let _ = app.emit(UPDATE_READY_EVENT, &version);
-                return Ok(UpdateCheckResponse {
-                    available: false,
-                    ready: true,
-                    current_version,
-                    version: Some(version),
-                    notes: Some(notes),
-                    unsupported_reason: None,
-                });
-            }
             let info = UpdateInfo {
                 version: version.clone(),
                 current_version: current_version.clone(),
@@ -244,15 +278,25 @@ async fn run_update_check(
                 unsupported_reason: None,
             })
         }
-        Ok(None) => Ok(UpdateCheckResponse {
-            available: false,
-            ready: false,
-            current_version,
-            version: None,
-            notes: None,
-            unsupported_reason: None,
-        }),
-        Err(e) => Err(format!("Update check failed: {e}")),
+        CheckOutcome::Withdrawn => {
+            // An earlier check offered a release that is gone now. A download
+            // that is running keeps the update it has.
+            if !state.installing.load(std::sync::atomic::Ordering::Acquire) {
+                *state.pending.lock().await = None;
+                if let Ok(mut guard) = state.available_info.lock() {
+                    *guard = None;
+                }
+                let _ = app.emit(UPDATE_WITHDRAWN_EVENT, ());
+            }
+            Ok(UpdateCheckResponse {
+                available: false,
+                ready: false,
+                current_version,
+                version: None,
+                notes: None,
+                unsupported_reason: None,
+            })
+        }
     }
 }
 
@@ -461,6 +505,24 @@ mod tests {
         assert!(InstallGuard::acquire(&flag).is_none());
         drop(first);
         assert!(InstallGuard::acquire(&flag).is_some());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_waiting_update_stays_the_offer_and_a_gone_one_is_withdrawn() {
+        use CheckOutcome::*;
+        assert_eq!(classify_check(None, Some("0.41.0")), Offer);
+        assert_eq!(classify_check(None, None), Withdrawn);
+        assert_eq!(
+            classify_check(Some("0.41.0"), Some("0.41.0")),
+            Ready("0.41.0".into())
+        );
+        // A newer release must not hide the installed one behind the banner.
+        assert_eq!(
+            classify_check(Some("0.41.0"), Some("0.42.0")),
+            Ready("0.41.0".into())
+        );
+        assert_eq!(classify_check(Some("0.41.0"), None), Ready("0.41.0".into()));
     }
 
     #[cfg(desktop)]

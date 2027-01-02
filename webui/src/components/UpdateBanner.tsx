@@ -104,6 +104,10 @@ export const UpdateBanner: FC = () => {
         setDismissed(false);
         setError(null);
       }),
+      listenTauri<null>('gptme-update-withdrawn', () => {
+        if (!active) return;
+        setAvailable(null);
+      }),
       listenTauri<UpdateProgressPayload>('gptme-update-progress', (p) => {
         if (!active) return;
         setProgress(p);
