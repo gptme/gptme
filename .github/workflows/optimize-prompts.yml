@@ -8,7 +8,7 @@ on:
       model:
         description: 'LLM model to use for optimization'
         required: false
-        default: 'openrouter/anthropic/claude-haiku-5.5'
+        default: 'openai/gpt-6-luna'
         type: string
       optimizers:
         description: 'Optimization strategies (comma-separated)'
@@ -78,14 +78,14 @@ jobs:
 
       - name: Run baseline evaluation
         env:
-          MODEL: ${{ github.event.inputs.model || 'openrouter/anthropic/claude-haiku-5.5' }}
+          MODEL: ${{ github.event.inputs.model || 'openai/gpt-6-luna' }}
         run: |
           python -m gptme.eval.dspy show-prompt \
             --model "$MODEL"
 
       - name: Run quick test
         env:
-          MODEL: ${{ github.event.inputs.model || 'openrouter/anthropic/claude-haiku-5.5' }}
+          MODEL: ${{ github.event.inputs.model || 'openai/gpt-6-luna' }}
         run: |
           python -m gptme.eval.dspy -v quick-test \
             --num-examples 5 \
@@ -94,7 +94,7 @@ jobs:
       - name: Run prompt optimization
         env:
           OPTIMIZERS: ${{ github.event.inputs.optimizers || 'miprov2,bootstrap' }}
-          MODEL: ${{ github.event.inputs.model || 'openrouter/anthropic/claude-haiku-5.5' }}
+          MODEL: ${{ github.event.inputs.model || 'openai/gpt-6-luna' }}
           MAX_DEMOS: ${{ github.event.inputs.max_demos || '3' }}
           NUM_TRIALS: ${{ github.event.inputs.num_trials || '10' }}
         run: |
@@ -124,7 +124,7 @@ jobs:
       - name: Generate summary report
         if: always()
         env:
-          MODEL: ${{ github.event.inputs.model || 'openrouter/anthropic/claude-haiku-5.5' }}
+          MODEL: ${{ github.event.inputs.model || 'openai/gpt-6-luna' }}
           OPTIMIZERS: ${{ github.event.inputs.optimizers || 'miprov2,bootstrap' }}
           NUM_TRIALS: ${{ github.event.inputs.num_trials || '10' }}
         run: |
@@ -164,7 +164,7 @@ jobs:
         if: failure()
         uses: actions/github-script@v9
         env:
-          MODEL: ${{ github.event.inputs.model || 'openrouter/anthropic/claude-haiku-5.5' }}
+          MODEL: ${{ github.event.inputs.model || 'openai/gpt-6-luna' }}
         with:
           script: |
             const fs = require('fs');

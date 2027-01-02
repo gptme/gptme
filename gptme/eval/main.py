@@ -750,14 +750,12 @@ def main(
                 "openai/gpt-6-luna@xml",
             ]
         )
-    if config.get_env("OPENROUTER_API_KEY"):
-        # Claude runs through OpenRouter: the repository's direct Anthropic key
-        # was rejected since April and OpenRouter is cheaper for Haiku 5.5.
+    if config.get_env("ANTHROPIC_API_KEY"):
         default_models.extend(
             [
-                "openrouter/anthropic/claude-haiku-5.5@tool",
-                "openrouter/anthropic/claude-haiku-5.5@markdown",
-                "openrouter/anthropic/claude-haiku-5.5@xml",
+                "anthropic/claude-haiku-5-5@tool",
+                "anthropic/claude-haiku-5-5@markdown",
+                "anthropic/claude-haiku-5-5@xml",
             ]
         )
     if config.get_env("GEMINI_API_KEY"):

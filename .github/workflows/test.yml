@@ -50,9 +50,6 @@ jobs:
     outputs:
       # Core Python code changed (any gptme source, tests, deps, or docs read by tests)
       code: ${{ steps.filter.outputs.code }}
-      # LLM/API-related code changed (llm, acp, tools, agent, conftest), or a changed test file
-      # uses requires_api (the only tests the API job runs)
-      api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
       # Files the macOS descriptor-walk slice runs or depends on
@@ -144,27 +141,6 @@ jobs:
             - 'docs/*'
             - 'docs/!(_*)/**'
             - 'README.md'
-          api-related:
-            - 'gptme/llm/**'
-            - 'gptme/acp/**'
-            - 'gptme/tools/**'
-            - 'gptme/agent/**'
-            - 'gptme/eval/**'
-            - 'gptme/chat.py'
-            - 'gptme/codeblock.py'
-            - 'gptme/message.py'
-            - 'gptme/prompts.py'
-            - 'gptme/session.py'
-            - 'gptme/executor.py'
-            # Only conftest (the requires_api fixtures), the shared helpers it loads
-            # (retry_compat, thread_leak, slow_budget, ...) and fixtures here: a changed test
-            # file counts when it uses requires_api (the "Detect changed tests that need API
-            # keys" step below).
-            - 'tests/!(test_)*.py'
-            - 'tests/fixtures/**'
-            - 'uv.lock'
-            - 'Makefile'
-            - '.github/workflows/test.yml'
           windows:
             - 'gptme/**'
             # conftest and the shared helpers it loads
@@ -219,17 +195,6 @@ jobs:
           changed-tests:
             - added|modified: 'tests/**/test_*.py'
             - added|modified: 'gptme/**/tests/test_*.py'
-    - name: Detect changed tests that need API keys
-      id: api-tests
-      if: github.event_name == 'pull_request'
-      env:
-        CHANGED_TESTS: ${{ steps.filter.outputs.changed-tests_files }}
-      run: |
-        hit=false
-        while IFS= read -r f; do
-          if [ -n "$f" ] && [ -f "$f" ] && grep -q 'requires_api' "$f"; then hit=true; fi
-        done < <(jq -r '.[]?' <<<"${CHANGED_TESTS:-[]}")
-        echo "hit=$hit" >> "$GITHUB_OUTPUT"
     # PRs run only the tests their change can affect; the merge queue, nightly and
     # manual runs still run all of them. ALL (any doubt, a change that reaches every
     # test, or the full-tests label) keeps the four shards. The label counts from the
@@ -848,18 +813,17 @@ jobs:
           tests/test_cli.py::test_version
 
   # API tests: only run requires_api tests, across multiple cheap models.
-  # Claude goes through OpenRouter (OPENROUTER_API_KEY) for cost controls. The job
-  # blanks ANTHROPIC_API_KEY: no model here uses it, and a dead key made the
-  # start-of-session check skip every requires_api test, for every model.
+  # No Claude row until the repository has a working direct Anthropic key (no Claude
+  # models through OpenRouter). The job blanks ANTHROPIC_API_KEY: no model here uses
+  # it, and a dead key made the start-of-session check skip every requires_api test,
+  # for every model.
   test-api:
     needs: changes
     # Nightly and by hand only. The real-model tests did not run on PRs in practice
     # (every one was skipped for months, see the key note below), and the first
     # honest run has to show what they cost before they return to PRs. Bring them
     # back to PRs only if a day of runs stays under 1 USD.
-    if: |
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: API tests with ${{ matrix.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -875,7 +839,6 @@ jobs:
       matrix:
         include:
           - model: 'openai/gpt-6-luna'
-          - model: 'openrouter/anthropic/claude-haiku-5.5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true
 

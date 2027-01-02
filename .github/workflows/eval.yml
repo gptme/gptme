@@ -65,7 +65,9 @@ jobs:
       shell: bash
       env:
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        # Blank until the repository has a working direct Anthropic key (the old one
+        # is rejected): the eval then skips the Claude rows instead of failing each.
+        ANTHROPIC_API_KEY: ''
         OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       run: |

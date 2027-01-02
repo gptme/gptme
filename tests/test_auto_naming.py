@@ -88,6 +88,7 @@ def test_auto_naming_only_runs_once(event_listener, wait_for_event, auth_headers
     requests.patch(
         f"http://localhost:{port}/api/v2/conversations/{conversation_id}/config",
         json={"chat": {"name": "Predefined Name"}},
+        headers=auth_headers,
     )
 
     # Add user message and trigger generation

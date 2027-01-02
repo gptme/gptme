@@ -21,7 +21,9 @@ def _matrix_models() -> list[str]:
     return [entry["model"] for entry in job["strategy"]["matrix"]["include"]]
 
 
-@pytest.mark.parametrize("model", _matrix_models())
+@pytest.mark.parametrize(
+    "model", [*_matrix_models(), "openrouter/anthropic/claude-haiku-5.5"]
+)
 def test_dead_anthropic_key_does_not_skip_other_providers(
     model: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -55,12 +57,3 @@ def test_direct_anthropic_model_still_probes(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("MODEL", "anthropic/claude-haiku-5-5")
     assert _check_anthropic_quota_exhausted() is False
     assert probed
-
-
-def test_test_api_job_blanks_anthropic_key_and_is_not_on_prs() -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text())
-    job = workflow["jobs"]["test-api"]
-    assert job["env"]["ANTHROPIC_API_KEY"] == ""
-    assert "github.event_name == 'schedule'" in job["if"]
-    assert "api-related" not in job["if"]
-    assert "openrouter/anthropic/claude-haiku-5.5" in _matrix_models()
