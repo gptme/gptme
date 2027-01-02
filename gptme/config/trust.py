@@ -68,6 +68,9 @@ _session_decisions_db_sig: tuple | None = None
 # approval was given (``None`` if there was none): that denial is older than the
 # approval and is not a revocation.
 _unsaved_approvals: dict[tuple[str, str], str | None] = {}
+# Unapproved configs already warned about. Several places check the same config
+# at startup, and each check would print the whole notice again.
+_warned_unapproved: set[tuple[str, str]] = set()
 _MAX_DB_FINGERPRINT_BYTES = 1_048_576  # 1 MiB; real trust dbs are tens of KB
 
 
@@ -801,6 +804,14 @@ def _is_denied(trust_hash: str, workspace: Path | None) -> bool:
 
 def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
     """Non-prompting check: env override, this session's decision, or the db."""
+    approved = _lookup_approval(trust_hash, workspace)
+    if approved:
+        # Warn again if this approval is revoked later.
+        _warned_unapproved.discard((_workspace_key(workspace), trust_hash))
+    return approved
+
+
+def _lookup_approval(trust_hash: str, workspace: Path | None) -> bool:
     if _launcher_trusts_all:
         return True
     cache_key = (_workspace_key(workspace), trust_hash)
@@ -817,6 +828,14 @@ def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
                 _session_decisions[cache_key] = True
         return True
     return False
+
+
+def _unapproved_log_level(key: tuple[str, str]) -> int:
+    """WARNING the first time *key* is skipped as unapproved, then DEBUG."""
+    if key in _warned_unapproved:
+        return logging.DEBUG
+    _warned_unapproved.add(key)
+    return logging.WARNING
 
 
 def _check_trust(
@@ -846,7 +865,8 @@ def _check_trust(
     can_prompt = _can_prompt(interactive)
 
     if not can_prompt:
-        logger.warning(
+        logger.log(
+            _unapproved_log_level(cache_key),
             "%s in %s has not been approved. Skipping it in non-interactive mode. "
             "Run gptme interactively once to approve, or set %s=1 to trust all.",
             what,
@@ -857,6 +877,8 @@ def _check_trust(
         # another process) must still be visible in this long-lived process.
         return False
 
+    # The user sees the question now; announce it again if they later revoke.
+    _warned_unapproved.discard(cache_key)
     # Read the baseline before the question, not after: a denial written while
     # the user is answering must be newer than the approval, not part of it.
     prior_denial_at = _prior_denial_at(trust_hash, workspace)
@@ -1269,7 +1291,12 @@ def approve_precommit_config(
     if not can_prompt:
         approved = check_precommit_trust(config_path, trust_workspace, prompt=False)
         if not approved:
-            logger.warning(
+            try:
+                content_key = precommit_trust_hash(config_path)
+            except OSError:
+                content_key = str(config_path)
+            logger.log(
+                _unapproved_log_level((_workspace_key(trust_workspace), content_key)),
                 "Repository pre-commit hooks in %s are not approved; skipping them "
                 "in %s mode. Run gptme interactively once to approve them, or set "
                 "GPTME_CHECK=false to silence this.",
