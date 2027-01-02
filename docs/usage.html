@@ -698,10 +698,11 @@ Files already attached through message metadata and configured prompt files
 remain independent of these flags.</p>
 <p>HTTP/HTTPS URLs keep their existing behavior. In the default context mode,
 interactive CLI and TUI sessions ask which URLs to fetch; non-interactive
-sessions fetch them automatically. Enter fetches them if they are in
-the first paragraph of your message. If one stands further down or in
-a line quoted with <code class="docutils literal notranslate"><span class="pre">&gt;</span></code>, as in a pasted email, Enter skips them all, because opening it can confirm or cancel something:
-answer <code class="docutils literal notranslate"><span class="pre">y</span></code> or, in the CLI, give the numbers of those to fetch.
+sessions fetch them automatically. Enter fetches the links of your request.
+It skips them all if one came with a text you pasted, such as an email, because
+opening it can confirm or cancel something. A link pasted by itself counts as part
+of the request; one that stands below the first paragraph or in a line quoted with
+<code class="docutils literal notranslate"><span class="pre">&gt;</span></code> doesn’t. Answer <code class="docutils literal notranslate"><span class="pre">y</span></code> or, in the CLI, give the numbers of those to fetch.
 Declining a URL keeps the prompt text and skips fetching it. Paths and URLs
 inside fenced code blocks or XML blocks are excluded from discovery.</p>
 <p>Inspect expansion without sending a model request with:</p>
