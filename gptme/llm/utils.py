@@ -357,11 +357,11 @@ def process_image_file(
                 if register_heif()
                 else "this installation of gptme can't convert"  # no wheel for it
             )
-            logger.warning("%s was not sent: can't convert it (%s)", f.name, e)
+            logger.warning("%s was not sent: can't convert it (%s)", name, e)
             content_parts.append(
                 {
                     "type": "text",
-                    "text": f"{f.name} can't be shown: it is a HEIC/HEIF picture that {why}. "
+                    "text": f"{name} can't be shown: it is a HEIC/HEIF picture that {why}. "
                     "Convert it to PNG or JPEG first.",
                 }
             )
