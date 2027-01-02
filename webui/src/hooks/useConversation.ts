@@ -72,6 +72,7 @@ import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandl
 import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
+import { keepPromptState } from '@/lib/editedLog';
 import { markLastReplyInterrupted, settleReplyOnError } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
@@ -1096,7 +1097,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onConversationEdited: (data) => {
-              updateBranches(conversationId, data.branches);
+              const branches = { ...data.branches };
+              // A truncating edit starts the turn anew: nothing of the old one stays.
+              if (!data.truncated && branches.main) {
+                branches.main = keepPromptState(conversationId, branches.main);
+              }
+              updateBranches(conversationId, branches);
               setCurrentBranch(conversationId, 'main'); // also replaces data.log
             },
           })

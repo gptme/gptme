@@ -94,6 +94,12 @@ describe('useConversation', () => {
         onMessageComplete?: (message: Message) => void;
         onMessageAdded?: (message: Message, sendId?: string) => void;
         onStepComplete?: () => void;
+        onConversationEdited?: (data: {
+          index: number;
+          truncated: boolean;
+          log: Message[];
+          branches: Record<string, Message[]>;
+        }) => void;
         onToolPending?: (
           id: string,
           tooluse: any,
@@ -3209,6 +3215,65 @@ describe('useConversation', () => {
       expect(mockToast).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Payment required' })
       );
+    });
+
+    it.each([false, true])(
+      'finds the prompt again after the server edited the log, truncated: %s',
+      async (truncated) => {
+        conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+        const { result } = renderInHost();
+        await act(async () => {
+          await result.current.sendMessage({ message: 'Draw a chart' });
+        });
+        mockToast.mockClear();
+        const sent = prompts().at(-1)!;
+        // The server writes the same instant as +00:00, and adds the answer of a tool call.
+        const log: Message[] = [
+          {
+            role: 'user',
+            content: sent.content,
+            timestamp: sent.timestamp!.replace('Z', '000+00:00'),
+          },
+          { role: 'assistant', content: 'Drawing', timestamp: '2027-01-02T13:36:55.000000+00:00' },
+          { role: 'system', content: 'saved', timestamp: '2027-01-02T13:36:59.000000+00:00' },
+        ];
+        act(() =>
+          eventHandlers!.onConversationEdited!({
+            index: 2,
+            truncated,
+            log,
+            branches: { main: log },
+          })
+        );
+        expect(conversations$.get('chat-placeholder')!.data.log.get()).toHaveLength(3);
+
+        act(() => eventHandlers!.onError!(outOfCredits));
+        // A truncating edit starts the turn anew, so nothing of the old one stays.
+        expect(mockToast).toHaveBeenCalledTimes(truncated ? 1 : 0);
+        expect(prompts().at(-1)?._error).toBe(truncated ? undefined : outOfCredits);
+      }
+    );
+
+    it('drops the error of a prompt that another window rewrote', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      act(() => eventHandlers!.onError!(outOfCredits));
+      const log: Message[] = [{ ...prompts().at(-1)!, content: 'Draw a table' }];
+      delete log[0]._status;
+      delete log[0]._error;
+      act(() =>
+        eventHandlers!.onConversationEdited!({
+          index: 0,
+          truncated: false,
+          log,
+          branches: { main: log },
+        })
+      );
+      expect(prompts().at(-1)).toMatchObject({ content: 'Draw a table' });
+      expect(prompts().at(-1)?._error).toBeUndefined();
     });
 
     it('raises a toast when no message shows the refusal', async () => {
