@@ -862,9 +862,11 @@ def _stream_responses_events(
     # Some streams echo the reasoning verbatim as a terminal message.
     streamed_reasoning = "".join(reasoning)
     strip_prefix = emitted_ws
+    last_message_index: int | None = None
     ordered_output: list[str | _ResponseFunctionCall] = []
     for index, item in enumerate(_obj_get(response_obj, "output", None) or []):
         if _obj_get(item, "type") == "function_call":
+            last_message_index = None
             call = calls.get({"output_index": index}, item)
             call.snapshot(item)
             if not any(previous is call for previous in ordered_output):
@@ -880,6 +882,9 @@ def _stream_responses_events(
                     chunk = chunk.removeprefix(strip_prefix)
                     strip_prefix = ""
                 if chunk and chunk != streamed_reasoning:
+                    if last_message_index is not None and index != last_message_index:
+                        ordered_output.append("\n")
+                    last_message_index = index
                     ordered_output.append(chunk)
     # Terminal order is authoritative; retain calls from delta-only providers.
     ordered_output.extend(
@@ -952,12 +957,23 @@ def _stream_responses_event_chunks(
     seen_reasoning_delta = False
     in_duplicate_thinking_block = False
     pending = ""
+    last_message: int | str | None = None
     reasoning_sanitizer = ThinkDelimiterSanitizer()
     if calls is None:
         calls = _ResponseFunctionCalls()
 
     for event in event_iter:
         event_type = _obj_get(event, "type", "")
+
+        # Separate nonempty message items, keeping their parts and deltas together.
+        if event_type in (
+            "response.output_text.delta",
+            "response.refusal.delta",
+        ) and _obj_get(event, "delta"):
+            message = _obj_get(event, "output_index", _obj_get(event, "item_id", 0))
+            if last_message is not None and message != last_message:
+                yield "\n"
+            last_message = message
 
         if event_type in ("error", "response.failed"):
             # HTTP 200 only establishes the stream, not successful generation.
@@ -973,6 +989,7 @@ def _stream_responses_event_chunks(
         ):
             delta = _obj_get(event, "delta", "")
             if delta:
+                last_message = None
                 if not in_reasoning_block:
                     if pending:
                         yield pending.replace("<thinking>", "<think>").replace(
@@ -1053,6 +1070,7 @@ def _stream_responses_event_chunks(
 
             item = _obj_get(event, "item", None)
             if item is not None and _obj_get(item, "type") == "function_call":
+                last_message = None
                 call = calls.get(event, item)
                 # Added items carry a placeholder, not a completed snapshot.
                 # Metadata can arrive after argument deltas.

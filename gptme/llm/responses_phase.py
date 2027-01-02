@@ -381,7 +381,7 @@ class ResponsesPhaseCapture:
         metadata: MessageMetadata | None,
         content: str,
         *,
-        prose_separator: str = "",
+        prose_separator: str = "\n",
     ) -> MessageMetadata | None:
         ordered = [item for _, item in sorted(self.items.items())]
         if not any(item["type"] == "message" and "phase" in item for item in ordered):
