@@ -632,12 +632,13 @@ class TestExecuteCmd:
     + [("openrouter", 20_000, 4_000)],
 )
 def test_summarize_reads_the_whole_conversation(
-    tmp_path, capsys, provider, context, room
+    tmp_path, capsys, monkeypatch, provider, context, room
 ):
     """It read the first and last 400 words, and said nothing about the rest."""
     from gptme.llm.models import ModelMeta
     from gptme.util.tokens import len_tokens
 
+    monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
     turns = [
         Message(role, f"{role}{i} " + "a few more words " * 20)
         for i in range(60)
