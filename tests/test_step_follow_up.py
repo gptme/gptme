@@ -118,7 +118,18 @@ def test_no_compaction_after_an_interrupt(make_manager, monkeypatch):
     assert list(autocompact_hook(make_manager(), interrupted=True)) == []
 
 
-@pytest.mark.parametrize("method", ["trim", "native", "trim-manual", "native-manual"])
+@pytest.mark.parametrize(
+    "method",
+    [
+        "trim",
+        "native",
+        "trim-manual",
+        "native-manual",
+        "native-overflow",
+        "summarize",
+        "summarize-manual",
+    ],
+)
 @pytest.mark.parametrize("interrupt_at", ["never", "request", "install"])
 def test_ctrl_c_does_not_split_installing_a_view(
     make_manager, monkeypatch, method, interrupt_at
@@ -126,7 +137,7 @@ def test_ctrl_c_does_not_split_installing_a_view(
     """An installed view gets its notifications even when Ctrl+C is pending."""
     from types import SimpleNamespace
 
-    from gptme.tools.autocompact import handlers, hook, native_anthropic
+    from gptme.tools.autocompact import handlers, hook, native_anthropic, resume
     from gptme.tools.autocompact.events import read_compaction_events
 
     monkeypatch.setattr(
@@ -147,14 +158,17 @@ def test_ctrl_c_does_not_split_installing_a_view(
         ]
     )
     manual = method.endswith("-manual")
-    method = method.removesuffix("-manual")
+    overflow = method.endswith("-overflow")
+    method = method.removesuffix("-manual").removesuffix("-overflow")
     original_size = sum(len(msg.content) for msg in manager.log.messages)
     if manual and method == "trim":
         from dataclasses import replace
 
         from gptme.llm.models import get_default_model
 
-        trim_model = replace(get_default_model(), context=3750)
+        default_model = get_default_model()
+        assert default_model is not None
+        trim_model = replace(default_model, context=3750)
         monkeypatch.setattr(
             "gptme.tools.autocompact.engine.get_default_model", lambda: trim_model
         )
@@ -174,10 +188,12 @@ def test_ctrl_c_does_not_split_installing_a_view(
     if method == "trim" and interrupt_at == "request":
         monkeypatch.setattr(hook, "get_context_provider", interrupt_request)
         monkeypatch.setattr(handlers, "get_context_provider", interrupt_request)
-    if method == "native":
+    if method in ("native", "summarize"):
         from gptme.llm.models import get_model
 
-        model = get_model("anthropic/claude-sonnet-4-5")
+        model = get_model(
+            "anthropic/claude-sonnet-4-5" if method == "native" else "openai/gpt-4o"
+        )
         monkeypatch.setattr(
             hook,
             "get_project_config",
@@ -191,7 +207,9 @@ def test_ctrl_c_does_not_split_installing_a_view(
             "gptme.tools.autocompact.resume.get_default_model", lambda: model
         )
         monkeypatch.setattr(hook, "should_auto_compact", lambda *a, **k: "summarize")
-        monkeypatch.setattr(hook, "_checkpoint_fits", lambda *a: True)
+        monkeypatch.setattr(
+            hook, "_checkpoint_fits", lambda *a: not overflow and method == "native"
+        )
         monkeypatch.setattr(
             native_anthropic, "anthropic_compaction_supported", lambda m: True
         )
@@ -203,6 +221,17 @@ def test_ctrl_c_does_not_split_installing_a_view(
             else lambda *a, **k: Message("assistant", "signed summary"),
         )
 
+    if method == "summarize":
+        monkeypatch.setattr(
+            resume.llm,
+            "reply",
+            interrupt_request
+            if interrupt_at == "request"
+            else lambda *a, **k: Message(
+                "assistant", "## Objective\nContinue testing.\n## Context Files\nNone."
+            ),
+        )
+
     notifications = []
 
     def invalidated(manager, **kwargs):
@@ -212,7 +241,7 @@ def test_ctrl_c_does_not_split_installing_a_view(
     register_hook("test.compaction_interrupt", HookType.CACHE_INVALIDATED, invalidated)
     create_view = manager.create_view
     caught = []
-    emitted = []
+    emitted: list[Message] = []
 
     def interrupted_create(name, log):
         if interrupt_at == "install":
@@ -220,6 +249,14 @@ def test_ctrl_c_does_not_split_installing_a_view(
         create_view(name, log)
 
     monkeypatch.setattr(manager, "create_view", interrupted_create)
+    if manual and method == "summarize" and interrupt_at == "install":
+        write = manager.write
+
+        def interrupted_write(*args, **kwargs):
+            raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(manager, "write", interrupted_write)
 
     def run():
         try:
@@ -232,7 +269,9 @@ def test_ctrl_c_does_not_split_installing_a_view(
                 )
                 emitted.extend(compact(ctx, manager.log.messages))
             else:
-                emitted.extend(autocompact_hook(manager))
+                emitted.extend(
+                    msg for msg in autocompact_hook(manager) if isinstance(msg, Message)
+                )
         except KeyboardInterrupt:
             caught.append(True)
 
@@ -253,12 +292,13 @@ def test_ctrl_c_does_not_split_installing_a_view(
         assert read_compaction_events(manager.logdir) == []
         return
     assert sum(len(msg.content) for msg in manager.log.messages) < original_size
-    if not (manual and method == "native"):
+    if not (manual and method in ("native", "summarize")):
         assert manager.current_view
         assert (manager.logdir / "views" / f"{manager.current_view}.jsonl").exists()
     else:
         assert manager.current_view is None
-        assert "signed summary" in [msg.content for msg in manager.log.messages]
+        if method == "native":
+            assert "signed summary" in [msg.content for msg in manager.log.messages]
     if not manual:
         assert key in hook._last_autocompact_attempt
         if method == "trim":
@@ -271,6 +311,7 @@ def test_ctrl_c_does_not_split_installing_a_view(
         "Auto-compacted" in msg.content
         or "Trim compaction completed" in msg.content
         or "Native compaction completed" in msg.content
+        or "LLM-powered resume completed" in msg.content
         for msg in emitted
     )
 

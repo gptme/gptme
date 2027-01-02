@@ -1197,7 +1197,11 @@ def _conversation_native_tools(msgs: list[Message]) -> list[ToolSpec] | None:
 
 
 class _CompactionAppliedInterrupt(KeyboardInterrupt):
-    """Ctrl+C deferred until native compaction was installed and reported."""
+    """Ctrl+C deferred until a compaction was installed and reported."""
+
+    def __init__(self, method: str) -> None:
+        super().__init__()
+        self.method = method
 
 
 def _apply_native_compaction(
@@ -1395,7 +1399,7 @@ def _apply_native_compaction(
         hide=use_view_branch,
     )
     if install_interrupt is not None:
-        raise _CompactionAppliedInterrupt from install_interrupt
+        raise _CompactionAppliedInterrupt("native") from install_interrupt
     return True
 
 
@@ -1890,19 +1894,26 @@ def _resume_via_llm(
 
     new_log = fixed_parts + recent_tail
 
-    if use_view_branch:
-        view_name = manager.get_next_view_name()
+    installed = False
+    install_interrupt: KeyboardInterrupt | None = None
+    try:
         with hold_thread_interrupt():
-            manager.create_view(view_name, new_log)
-            manager.switch_view(view_name)
-    else:
-        # Preserve lossless snapshot first — must succeed before conversation.jsonl is touched.
-        # If this raises (e.g. ENOSPC), conversation.jsonl is left unchanged.
-        with hold_thread_interrupt():
-            manager.preserve_lossless_log()
-            # Replace the log directly (user-invoked /compact resume)
-            manager.log = Log(new_log)
-            manager.write()
+            if use_view_branch:
+                view_name = manager.get_next_view_name()
+                manager.create_view(view_name, new_log)
+                manager.switch_view(view_name)
+            else:
+                # Preserve lossless snapshot first — must succeed before conversation.jsonl is touched.
+                # If this raises (e.g. ENOSPC), conversation.jsonl is left unchanged.
+                manager.preserve_lossless_log()
+                # Replace the log directly (user-invoked /compact resume)
+                manager.log = Log(new_log)
+                manager.write()
+            installed = True
+    except KeyboardInterrupt as exc:
+        if not installed:
+            raise
+        install_interrupt = exc
 
     # Build status message
     files_loaded_str = ""
@@ -1934,4 +1945,7 @@ def _resume_via_llm(
         hide=use_view_branch,
         ui_only=True,
     )
-    return (True, "chunked" if _chunks_used[0] else "summarize")
+    method = "chunked" if _chunks_used[0] else "summarize"
+    if install_interrupt is not None:
+        raise _CompactionAppliedInterrupt(method) from install_interrupt
+    return (True, method)

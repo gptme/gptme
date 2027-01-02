@@ -597,22 +597,16 @@ def autocompact_hook(
                     # must move to the front of the history before it can fall
                     # outside the recent tail, or compaction would replace the
                     # new prompt while keeping the old startup prompt.
-                    try:
-                        native_applied = yield from _apply_native_compaction(
-                            manager,
-                            prepare_messages(checkpoint_source),
-                            use_view_branch=True,
-                            compact_instructions=compact_instructions,
-                            keep_recent_tokens=keep_recent_tokens,
-                            keep_head=_get_keep_head(),
-                            model_meta=m,
-                            llm_unlocked=llm_unlocked,
-                        )
-                    except _CompactionAppliedInterrupt as exc:
-                        # An interrupt deferred through installation is not a
-                        # failed compaction. Finalize it, then propagate it.
-                        native_applied = True
-                        summarize_interrupt = exc
+                    native_applied = yield from _apply_native_compaction(
+                        manager,
+                        prepare_messages(checkpoint_source),
+                        use_view_branch=True,
+                        compact_instructions=compact_instructions,
+                        keep_recent_tokens=keep_recent_tokens,
+                        keep_head=_get_keep_head(),
+                        model_meta=m,
+                        llm_unlocked=llm_unlocked,
+                    )
                     if native_applied:
                         applied = True
                         summarize_method = "native"
@@ -670,6 +664,11 @@ def autocompact_hook(
                     keep_head=_get_keep_head(),
                     checkpoint_response=checkpoint_response,
                 )
+        except _CompactionAppliedInterrupt as exc:
+            # Direct native, overflow and completed checkpoint paths all need
+            # to finalize an installed compaction before propagating Ctrl+C.
+            applied, summarize_method = True, exc.method
+            summarize_interrupt = exc
         except Exception as e:
             logger.error(f"Auto-summarize failed: {e}")
             _failed_summarize[conv_key] = n_messages

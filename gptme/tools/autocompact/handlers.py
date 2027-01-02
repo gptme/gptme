@@ -213,7 +213,7 @@ def _compact_summarize(
                 keep_head=_get_keep_head(),
             )
         except _CompactionAppliedInterrupt as exc:
-            applied, summarize_method = True, "native"
+            applied, summarize_method = True, exc.method
             install_interrupt = exc
         if not applied:
             return
