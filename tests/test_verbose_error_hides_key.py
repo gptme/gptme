@@ -101,3 +101,27 @@ def test_error_without_a_key_is_logged_as_before(caplog):
     record = caplog.records[1]
     assert record.exc_info
     assert record.exc_info[1] is error
+
+
+@pytest.mark.parametrize("in_group", [True, False])
+@pytest.mark.parametrize(
+    ("explicit", "heading"),
+    [
+        (True, "The above exception was the direct cause of the following exception:"),
+        (False, "During handling of the above exception, another exception occurred:"),
+    ],
+)
+def test_one_letter_key_leaves_the_headings_alone(explicit, heading, in_group):
+    error: Exception = RuntimeError("gave up")
+    error.__context__ = _server_answer("e")
+    if explicit:
+        error.__cause__ = error.__context__
+    if in_group:
+        error = ExceptionGroup("two", [error])
+
+    text = traceback_without_sent_keys(error)
+
+    assert text
+    assert "[REDACTED]" in text
+    assert heading in text
+    assert "Traceback (most recent call last):" in text

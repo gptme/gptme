@@ -483,15 +483,22 @@ def describe_provider_failure(error: BaseException) -> str:
     )
 
 
-# A traceback entry for a line of code, also inside an exception group.
-_FRAME = re.compile(r'[ |]*  File "')
+# What Python itself writes in a traceback, also inside an exception group: an entry
+# for a line of code, or a whole heading.
+_PYTHON_TEXT = re.compile(
+    r'[ |]*  File "|[\s|+-]*(?:'
+    r"(?:Exception Group )?Traceback \(most recent call last\):"
+    r"|During handling of the above exception, another exception occurred:"
+    r"|The above exception was the direct cause of the following exception:"
+    r")[\s|]*\Z"
+)
 
 
 def traceback_without_sent_keys(error: BaseException) -> str | None:
     """The traceback of *error* with the keys taken out, or None if it has none.
 
     It also prints the errors that led to *error*, and each can carry its own key.
-    The lines of code stay as they are: a made-up key such as "x" is in most paths.
+    Python's own lines stay as they are: a made-up key such as "x" is in most of them.
     """
     errors: list[BaseException] = [error]
     for e in errors:  # grows while it runs
@@ -503,7 +510,7 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
     original = traceback.format_exception(error)
     parts = list(original)
     for i, part in enumerate(parts):
-        if not _FRAME.match(part):
+        if not _PYTHON_TEXT.match(part):
             for e in errors:
                 part = without_sent_key(part, getattr(e, PROVIDER_ATTR, ""), e)
             parts[i] = part
