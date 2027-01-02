@@ -3,6 +3,7 @@
 import ast
 import importlib.metadata
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -68,26 +69,41 @@ def _flags_of_tb_run() -> set[str]:
     mcp versions in our lock file (#8372).
     """
     try:
-        files = importlib.metadata.files("terminal-bench") or []
+        dist = importlib.metadata.distribution("terminal-bench")
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("terminal-bench is not installed")
-    [runs] = [f for f in files if f.as_posix() == "terminal_bench/cli/tb/runs.py"]
-    [create] = [
-        node
-        for node in ast.parse(runs.read_text(encoding="utf-8")).body
-        if isinstance(node, ast.FunctionDef) and node.name == "create"
-    ]
+    where = f"terminal-bench {dist.version}: terminal_bench/cli/tb/runs.py"
+    source = dist.locate_file("terminal_bench/cli/tb/runs.py")
+    assert isinstance(source, Path) and source.is_file(), f"{where} not found"
+    create = next(
+        (
+            node
+            for node in ast.parse(source.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef) and node.name == "create"
+        ),
+        None,
+    )
+    assert create, f"{where} has no function create()"
+
+    args = create.args
+    positional = [*args.posonlyargs, *args.args]
+    defaults = dict(
+        zip(reversed([a.arg for a in positional]), reversed(args.defaults))
+    ) | dict(zip([a.arg for a in args.kwonlyargs], args.kw_defaults))
     flags: set[str] = set()
-    for param in create.args.args:
-        assert param.annotation
-        # Option("-m", "--model", ...): names given there replace the parameter's own.
+    for param in [*positional, *args.kwonlyargs]:
+        # Option("-m", "--model", ...) is in the annotation, or is the default value.
+        # Names given there replace the parameter's own.
         named = {
             name
-            for call in ast.walk(param.annotation)
+            for place in (param.annotation, defaults.get(param.arg))
+            if place
+            for call in ast.walk(place)
             if isinstance(call, ast.Call)
             for arg in call.args
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
             for name in arg.value.split("/")
+            if name.startswith("-")
         }
         flags |= named or {"--" + param.arg.replace("_", "-")}
     return flags
@@ -95,5 +111,5 @@ def _flags_of_tb_run() -> set[str]:
 
 def test_installed_tb_has_the_options():
     flags = _flags_of_tb_run()
-    passed = set(_tb_command(ARGS)[2::2])
+    passed = {arg for arg in _tb_command(ARGS) if arg.startswith("-")}
     assert passed <= flags, f"tb run has no {sorted(passed - flags)}"
