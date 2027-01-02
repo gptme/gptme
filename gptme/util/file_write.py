@@ -287,8 +287,12 @@ def _restore_lines(
                 unmatched.setdefault(line, set()).add(ending)
     # The unterminated tails take the ending after the span, so a tail line
     # that moved into (or out of) the terminated lines is a moved line too.
-    # (A CR-ending line is an explicit CRLF, e.g. a tail gaining its newline.)
-    if old_tail and not old_tail.endswith("\r"):
+    # A CR-ending tail keeps its literal CR only in its own position (e.g. it
+    # gains its newline, or only lines are inserted before it).
+    if old_tail.endswith("\r") and old_tail in new:
+        if unmatched or old_tail in new[:-1]:
+            raise ValueError(_AMBIGUOUS_ENDINGS)
+    elif old_tail:
         unmatched.setdefault(old_tail, set()).add(after)
 
     def assigned(line: str, ending: str) -> str:
@@ -354,7 +358,17 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     # content verbatim, but leave all terminated context lines in the alignment:
     # trimming a shared prefix/suffix would choose a repeated copy before the
     # forward/reverse ambiguity check can compare its possible endings.
-    moved_tails = ("", "") if old_tail == tail else (old_tail, tail)
+    # A tail is a whole line only if the span ends at a line end and the tail
+    # starts at a line start; otherwise it is a fragment of a longer line.
+    normalized = content.replace("\r\n", "\n")
+    ends_line = end == len(normalized) or normalized[end] == "\n"
+    starts_line = start == 0 or normalized[start - 1] == "\n"
+    moved_tails = (
+        old_tail if ends_line and (old_lines or starts_line) else "",
+        tail if ends_line and (lines or starts_line) else "",
+    )
+    if old_tail == tail:
+        moved_tails = ("", "")
     if old_tail == tail:
         end -= len(tail)
         tail = ""
@@ -378,14 +392,26 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     # file with no endings starts with LF.
     next_lf = content.find("\n", raw_end)
     after = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
-    old_tail, tail = moved_tails
+    moved_old, moved_new = moved_tails
     forward = _restore_lines(
-        old_lines, endings, lines, after, reverse=False, old_tail=old_tail, tail=tail
+        old_lines,
+        endings,
+        lines,
+        after,
+        reverse=False,
+        old_tail=moved_old,
+        tail=moved_new,
     )
     # Repeated lines can be aligned in more than one way. If that choice
     # decides which ending survives, refuse rather than guess.
     if forward != _restore_lines(
-        old_lines, endings, lines, after, reverse=True, old_tail=old_tail, tail=tail
+        old_lines,
+        endings,
+        lines,
+        after,
+        reverse=True,
+        old_tail=moved_old,
+        tail=moved_new,
     ):
         raise ValueError(_AMBIGUOUS_ENDINGS)
     restored = forward

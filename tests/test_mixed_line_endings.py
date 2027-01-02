@@ -270,6 +270,10 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         # The unterminated last line of the match moves too.
         (b"a\r\nb\n", "a\nb", "b\na", None),
         (b"a\nb\r\nc\r\n", "a\nb\nc", "c\na\nb", None),
+        # ...also when the moved tail carries a literal CR.
+        (b"a\r\nb\r\r\n", "a\nb\r", "b\r\na", None),
+        # A tail that ends inside a longer line is a fragment, not a moved line.
+        (b"a\r\nbeta\n", "a\nb", "A\na", b"A\r\naeta\n"),
         # ...and is safe when the moved line has the ending it lands in front of.
         (b"a\r\nb\r\nc\r\n", "a\nb\nc", "b\nc\na", b"b\r\nc\r\na\r\n"),
         # The same repeated-line edits are safe when both readings agree.
