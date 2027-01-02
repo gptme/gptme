@@ -39,6 +39,10 @@ export interface UseVoiceSessionReturn {
   error: string | null;
   /** Level 0–1 from mic analyser (0 when not recording). */
   level: number;
+  /** Whether the microphone is muted for the current call. */
+  muted: boolean;
+  /** Toggle microphone mute for the current call. */
+  toggleMute: () => void;
   /** Start a call; *override* replaces the hook's target for this call only. */
   start: (override?: VoiceTarget) => void;
   stop: () => void;
@@ -103,6 +107,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const [review, setReview] = useState<SessionReview | null>(null);
 
   // Once a call ends its warning is display-only: even a matching ID
@@ -156,6 +162,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     s.player.close();
     void s.audioCtx.close();
     setLevel(0);
+    mutedRef.current = false;
+    setMuted(false);
   }, [loseReview]);
 
   const start = useCallback(
@@ -164,6 +172,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
       if (!callTarget || sessionRef.current) return;
 
       setError(null);
+      mutedRef.current = false;
+      setMuted(false);
       setState('connecting');
       const gen = ++setupGenRef.current;
 
@@ -256,15 +266,19 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
 
             // Wire worklet output → WebSocket
             workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-              if (isLive(session)) session.ws.send(e.data);
+              if (isLive(session) && !mutedRef.current) session.ws.send(e.data);
             };
 
             // Start level meter loop
             const levelBuf = new Uint8Array(analyser.frequencyBinCount);
             const tick = () => {
-              analyser.getByteFrequencyData(levelBuf);
-              const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
-              setLevel(Math.min(1, avg / 64));
+              if (mutedRef.current) {
+                setLevel(0);
+              } else {
+                analyser.getByteFrequencyData(levelBuf);
+                const avg = levelBuf.reduce((sum, v) => sum + v, 0) / levelBuf.length;
+                setLevel(Math.min(1, avg / 64));
+              }
               const id = requestAnimationFrame(tick);
               if (sessionRef.current === session) session.rafId = id;
             };
@@ -511,6 +525,17 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     setReview((current) => (current === review ? null : current));
   }, [review, previousWarning]);
 
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (next) setLevel(0);
+    const stream = sessionRef.current?.stream ?? pendingRef.current?.stream;
+    stream?.getAudioTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+  }, []);
+
   const commit = useCallback(() => {
     const session = sessionRef.current;
     if (isLive(session)) session.ws.send(JSON.stringify({ type: 'commit' }));
@@ -538,6 +563,8 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
     state,
     error,
     level,
+    muted,
+    toggleMute,
     start,
     stop,
     commit,

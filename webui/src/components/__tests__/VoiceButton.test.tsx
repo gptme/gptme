@@ -251,4 +251,21 @@ describe('VoiceButton', () => {
     await screen.findByRole('button', { name: 'Start realtime voice call (OpenAI Realtime)' });
     expect(screen.queryByRole('button', { name: 'Choose voice provider' })).toBeNull();
   });
+
+  it('shows a mute button during an active call', async () => {
+    mockGetVoiceStatus.mockResolvedValue(bothProviders);
+    const toggleMute = jest.fn();
+    mockCall = {
+      ...mockCall,
+      state: 'recording',
+      conversationId: 'conv-1',
+      serverId: 'srv-primary',
+      muted: false,
+      toggleMute,
+    } as typeof mockCall;
+    renderButton();
+    const muteBtn = await screen.findByRole('button', { name: 'Mute microphone' });
+    muteBtn.click();
+    expect(toggleMute).toHaveBeenCalled();
+  });
 });

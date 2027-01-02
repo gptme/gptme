@@ -74,8 +74,12 @@ voice_api = flask.Blueprint("voice_api", __name__)
 # provider id -> (label, API key env var). Ids match gptme-voice's --provider.
 VOICE_PROVIDERS: dict[str, tuple[str, str]] = {
     "openai": ("OpenAI Realtime", "OPENAI_API_KEY"),
+    "gpt-live": ("OpenAI GPT Live", "OPENAI_API_KEY"),
     "grok": ("xAI Grok Realtime", "XAI_API_KEY"),
 }
+# Providers offered by default in gateway mode (gpt-live does not report
+# per-reply usage for gateway billing, so it stays opt-in there).
+_DEFAULT_GATEWAY_PROVIDERS: tuple[str, ...] = ("openai", "grok")
 
 SECRET_HEADER = "X-Gptme-Voice-Secret"
 TICKET_TTL_SECONDS = 60.0
@@ -361,7 +365,7 @@ class VoiceManager:
 def _gateway_providers_from_env() -> tuple[str, ...]:
     raw = _env("GPTME_SERVER_VOICE_GATEWAY_PROVIDERS")
     if not raw:
-        return tuple(VOICE_PROVIDERS)
+        return _DEFAULT_GATEWAY_PROVIDERS
     names = [name.strip() for name in raw.split(",") if name.strip()]
     if unknown := [name for name in names if name not in VOICE_PROVIDERS]:
         logger.warning("Ignoring unknown voice gateway providers: %s", unknown)
