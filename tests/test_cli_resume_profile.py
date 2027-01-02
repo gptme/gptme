@@ -972,7 +972,10 @@ def test_removing_edited_profile_after_model_switch_leaves_no_suffix(tmp_path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("change", ["edited", "tool file removed"])
+@pytest.mark.parametrize(
+    "change",
+    ["edited", "tool file removed", "tools setting removed", "profile removed"],
+)
 def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     tmp_path, change
 ):
@@ -996,6 +999,10 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     assert "## save" not in _provider_context(tmp_path)
     if change == "edited":
         profile.write_text(definition + 'tools = ["read", "chats"]\n')
+    elif change == "tools setting removed":
+        profile.write_text(definition)
+    elif change == "profile removed":
+        profile.unlink()
     else:
         tool_file.unlink()
 

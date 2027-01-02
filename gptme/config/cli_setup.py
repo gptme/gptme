@@ -414,17 +414,19 @@ def setup_config_from_cli(
                     f"Invalid tools in profile {agent_profile!r}: {e}"
                 ) from e
             left_profile_tools, saved_profile_tool_spec = True, ""
-        elif old and old.tools is not None:
-            left_profile_tools, saved_tools = _tools_after_leaving(
-                saved_tools, old.tools, existing_chat_config.profile_tool_spec
-            )
-            if left_profile_tools:
-                saved_profile_tool_spec = None
-            elif (
-                existing_chat_config.profile_tool_spec is not None
+        elif changed and old_name:
+            if old and old.tools is not None:
+                left_profile_tools, saved_tools = _tools_after_leaving(
+                    saved_tools, old.tools, existing_chat_config.profile_tool_spec
+                )
+                if left_profile_tools:
+                    saved_profile_tool_spec = None
+            if (
+                not left_profile_tools
+                and existing_chat_config.profile_tool_spec is not None
                 and saved_tools is not None
             ):
-                # The profile was edited, a tool file is gone, or /tools load
+                # The profile was edited or removed, a tool file is gone, or /tools load
                 # replaced the list: which tools it brought is unknown, and an
                 # explicit restriction is never widened on a guess.
                 logger.warning(
