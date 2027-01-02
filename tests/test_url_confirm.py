@@ -128,11 +128,14 @@ def test_the_site_is_named_if_the_address_is_easy_to_misread(url, site):
 
 
 @pytest.mark.parametrize(
-    "code", ["00ad", "061c", "200b", "200d", "200f", "202e", "2060", "2066", "feff"]
+    "code",
+    ["00ad", "061c", "200b", "200d", "200f", "202e", "2060", "2066", "feff"]
+    + ["115f", "17b4", "180b", "2800", "3164", "fe0f", "ffa0", "000e0061"],
 )
 def test_invisible_characters_in_an_address_are_shown(code):
     url = f"https://example.com/a{chr(int(code, 16))}b"
-    assert display_url(url) == f"https://example.com/a\\u{code}b"
+    shown = url.encode("ascii", "backslashreplace").decode()
+    assert display_url(url) == shown != url
 
 
 @pytest.mark.parametrize("more", [[], [LINK]])
@@ -179,6 +182,25 @@ def test_endless_answers_that_come_at_once_open_nothing(monkeypatch, capsys, ans
     monkeypatch.setattr(prompt, "prompt_alert", lambda _question: answer)
     assert confirm_urls([LINK]) == []
     assert ("Not sent" in capsys.readouterr().out) == bool(answer)
+
+
+def test_no_line_of_a_long_paste_is_left_for_the_next_prompt(monkeypatch):
+    """There, each would be sent as a message of its own."""
+    now = 0.0
+    lines = iter([*(f"line {i}" for i in range(30)), "n"])
+
+    def typed(_question):
+        nonlocal now
+        line = next(lines)
+        now += 1.0 if line == "n" else 0.01
+        return line
+
+    monkeypatch.setattr(url_confirm, "_MAX_SAME_ANSWERS", 10)
+    monkeypatch.setattr(url_confirm, "READ_DELAY", 0.2)
+    monkeypatch.setattr(url_confirm, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(prompt, "prompt_alert", typed)
+    assert confirm_urls([LINK]) == []
+    assert next(lines, None) is None
 
 
 def test_old_pastes_make_room_but_the_latest_stays(monkeypatch):

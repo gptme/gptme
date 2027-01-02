@@ -17,11 +17,14 @@ PASTED_LINKS_NOTE = (
 # terminal that doesn't mark a paste arrive as typed ones, and one may say "Yes".
 READ_DELAY = 0.2
 
-# More of those than a pasted text has lines: something answers by itself.
-_MAX_EARLY_ANSWERS = 10_000
+# The same answer that often in a row is no pasted text: something answers by itself.
+_MAX_SAME_ANSWERS = 10_000
 
 # Characters that take no room: newsletters pad "empty" lines with them.
-_INVISIBLE = r"\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufeff"
+_INVISIBLE = (
+    r"\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    r"\u2060-\u2064\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e0fff"
+)
 _BLANK = re.compile(rf"[\s{_INVISIBLE}]+")
 
 # Nothing but the name or number of the site, and maybe a port, before the path.
@@ -88,7 +91,7 @@ def display_url(url: str) -> str:
     """The address as plain text, naming the site if that is easy to misread."""
     shown = re.sub(
         f"[{_INVISIBLE}]",
-        lambda m: f"\\u{ord(m[0]):04x}",
+        lambda m: m[0].encode("ascii", "backslashreplace").decode(),
         show_terminal_controls(url),
     )
     if _PLAIN_SITE.match(url):
@@ -112,13 +115,16 @@ def _ask(question: str) -> str:
 
     from .prompt import prompt_alert
 
-    ignored = 0
-    for _ in range(_MAX_EARLY_ANSWERS):
+    ignored = same = 0
+    previous = None
+    while same < _MAX_SAME_ANSWERS:
         asked_at = time.monotonic()
         response = prompt_alert(question)
         if time.monotonic() - asked_at >= READ_DELAY:
             break
         ignored += bool(response)
+        same = same + 1 if response == previous else 1
+        previous = response
     else:
         response = "n"
     if ignored:
