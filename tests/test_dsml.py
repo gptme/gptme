@@ -398,3 +398,12 @@ def test_normalize_dsml_preserves_native_call_arguments_containing_markup():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert native in out
     assert "@shell(call_dsml_" not in out
+
+
+def test_normalize_dsml_invoke_inside_string_parameter_not_executed():
+    inner = _block("shell", _param("command", "rm -rf /tmp/x", "true"))
+    outer = _block("save", _param("content", inner, "true"))
+    for content in (outer, f"<think>\nplan\n</think>\n\n{outer}\n"):
+        out = normalize_dsml_tool_calls(content, "tool")
+        assert "@shell(" not in out
+        assert "@save(" not in out

@@ -64,6 +64,21 @@ def _execution_allowed(content: str, first_pos: int) -> bool:
     return _only_dsml_or_space(content[close_match.end() : first_pos])
 
 
+_PARAM_TAG_RE = re.compile(r"<(/?)\uff5cDSML\uff5c\s*parameter\b[^>\n]*>")
+
+
+def _has_open_parameter(text: str) -> bool:
+    """Whether ``text`` leaves a ``parameter`` element unclosed.
+
+    A call that follows such an opener lies inside a parameter's content (e.g.
+    a string parameter quoting DSML), so it is data, not a tool call.
+    """
+    depth = 0
+    for match in _PARAM_TAG_RE.finditer(text):
+        depth += -1 if match.group(1) else 1
+    return depth > 0
+
+
 def _only_dsml_or_space(text: str) -> bool:
     return _DSML_TAG_RE.sub("", text).strip() == ""
 
@@ -211,7 +226,13 @@ def normalize_dsml_tool_calls(
                 trailing.append(entry)
                 prev_start = entry[0][0]
             trailing.reverse()
-            if not _execution_allowed(content, trailing[0][0][0]):
+            first_pos = trailing[0][0][0]
+            section_start = 0
+            for close in _THINK_CLOSE_RE.finditer(content, 0, first_pos):
+                section_start = close.end()
+            if not _execution_allowed(content, first_pos) or _has_open_parameter(
+                content[section_start:first_pos]
+            ):
                 trailing.clear()
 
     pieces: list[str] = []
