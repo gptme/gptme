@@ -1308,11 +1308,64 @@ def test_instructionless_env_profile_on_an_old_prompt_does_not_warn(tmp_path):
     assert run.returncode == 0, run.stderr
     assert "holds the instructions" not in _said(run)
     assert "older gptme" not in _said(run)
-    # Nothing was appended for this run, so the model sees the saved prompt only.
-    context = _provider_context(tmp_path)
-    assert "EXPLORER mode" in context
-    assert "This profile adds no instructions" not in context
+    # The run-only message is not in the log at all. Preparing the log in this
+    # process would hide it anyway, because its run_scope belongs to the CLI.
+    assert not any(
+        "This profile adds no instructions" in (row.get("content") or "")
+        for row in _log_rows(tmp_path)
+    )
+    assert "EXPLORER mode" in _provider_context(tmp_path)
     assert _saved(logdir)["agent_profile"] == "explorer"
+
+
+@pytest.mark.slow
+def test_edited_same_profile_on_an_old_prompt_warns(tmp_path):
+    """Editing a profile's instructions and selecting it again with
+    ``GPTME_AGENT_PROFILE`` still leaves the old text in an unmarked prompt.
+    Same name is not a reason to stay quiet. The same text, unchanged, is.
+    ``--agent-profile`` of that name then replaces the old prompt."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    unmarked = (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").read_text()
+
+    quiet = _run_cli(
+        tmp_path, "same", extra_env={"GPTME_AGENT_PROFILE": "custom"}, tools=None
+    )
+    assert quiet.returncode == 0, quiet.stderr
+    assert "holds the instructions" not in _said(quiet)
+    # That resume may append the same text. Put the unmarked prompt back so
+    # the edit is judged on its own, not against that copy.
+    (tmp_path / "logs" / "resume-fmt" / "conversation.jsonl").write_text(unmarked)
+
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "custom"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions of profile 'custom'" in _said(run)
+    # No run_scope: the same name is re-applied as the conversation's profile,
+    # so the provider context is the persisted log.
+    context = _provider_context(tmp_path)
+    assert "OLD-RULES" in context
+    assert "NEW-RULES" in context
+
+    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    assert replaced.returncode == 0, replaced.stderr
+    assert "holds the instructions" not in _said(replaced)
+    context = _provider_context(tmp_path)
+    assert "NEW-RULES" in context
+    assert "OLD-RULES" not in context
 
 
 def test_profile_warning_is_not_repeated_when_the_message_is_already_there(

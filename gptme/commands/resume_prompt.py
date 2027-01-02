@@ -395,6 +395,17 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         args.profile_given or config.chat.agent_profile,
         saved_profile=config._cli_resume_saved_profile,
     )
+    # Repeating the saved name is not itself a change. It is once that
+    # profile's instructions were edited and the unmarked prompt still holds
+    # the old copy: --agent-profile NAME is how the warning says to keep only
+    # the new ones. An environment profile must not take this path.
+    if (
+        not other_profile
+        and args.profile_given
+        and args.profile_given == config._cli_resume_saved_profile
+        and _edited_profile_left_in_unstamped_prompt(manager.log, args.profile_given)
+    ):
+        other_profile = True
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     incomplete = _prompt_generation_is_incomplete(manager.log)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
@@ -510,24 +521,47 @@ def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message"
     return msg
 
 
+def _edited_profile_left_in_unstamped_prompt(
+    log: "Iterable[Message]", name: str
+) -> bool:
+    """Whether an unmarked prompt still holds an older copy of profile ``name``.
+
+    The current instructions are a different string, and the prompt has no
+    ``prompt_profile_text`` with which to take the old copy out. The header
+    has to be there too: a prompt that never held this profile is not edited.
+    """
+    from ..profiles import get_profile  # fmt: skip
+
+    profile = get_profile(name)
+    if profile is None or not profile.system_prompt:
+        return False
+    if any("prompt_tool_format" in (m.metadata or {}) for m in log):
+        return False
+    header = f"# Agent Profile: {name}\n\n"
+    current = header + profile.system_prompt
+    return any(
+        isinstance(m.content, str) and header in m.content and current not in m.content
+        for m in _leading_system_messages(log)
+    )
+
+
 def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
-    """The profile whose instructions a run-only ``msg`` leaves in the prompt.
+    """The profile whose instructions ``msg`` leaves in an unmarked prompt.
 
     A startup prompt from before ``prompt_profile_text`` does not mark its profile
     section, and the user's own ``--system`` text may look like one, so it stays
     (gptme#8269). Such a prompt was made with the profile saved with the
     conversation, unless an older resume added that profile as its own message.
     One that has no instructions today is taken to have added none.
+
+    A same-name ``GPTME_AGENT_PROFILE`` is re-applied without ``run_scope``.
+    When its instructions were edited, that message is still a second copy.
     """
     from ..config import get_config  # fmt: skip
     from ..profiles import get_profile  # fmt: skip
 
     meta = msg.metadata or {}
-    if (
-        meta.get("resume_key") != "agent_profile"
-        or "run_scope" not in meta
-        or "resume_replaces" in meta
-    ):
+    if meta.get("resume_key") != "agent_profile" or "resume_replaces" in meta:
         return None
     for prompt in reversed(list(log)):
         prompt_meta = prompt.metadata or {}
@@ -537,7 +571,14 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
                 return None
             break
     name = get_config()._cli_resume_saved_profile
-    if not name or msg.content.startswith(f"# Agent Profile: {name}\n\n"):
+    if not name:
+        return None
+    # Already the text this run would send. A matching header is not enough:
+    # edited instructions start with the same "# Agent Profile:" line.
+    if any(
+        isinstance(m.content, str) and msg.content in m.content
+        for m in _leading_system_messages(log)
+    ):
         return None
     # An older resume may have added the profile as a message of its own, which
     # this one supersedes. It is in the prompt only if the prompt holds its text.
