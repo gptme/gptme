@@ -44,7 +44,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 function Command({ children }: { children: string }) {
   return (
     <div className="flex min-h-[53px] items-center justify-between gap-[22px] rounded-md bg-term-bg py-[10px] pl-[18px] pr-[10px] font-mono text-[17px] text-term-text max-sm:min-h-12 max-sm:w-full max-sm:py-2 max-sm:pl-4 max-sm:pr-2 max-sm:text-[15px]">
-      <code className="flex gap-3 whitespace-nowrap [font:inherit]">
+      <code className="flex min-w-0 flex-1 gap-3 whitespace-nowrap [font:inherit] max-sm:whitespace-normal max-sm:break-all">
         <span className="select-none text-term-prompt" aria-hidden="true">
           $
         </span>
@@ -55,7 +55,7 @@ function Command({ children }: { children: string }) {
         data-copy={children}
         aria-label={`Copy: ${children}`}
         hidden
-        className="group inline-flex h-8 w-8 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
+        className="group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
       >
         <CopyIcon className="group-data-[state=copied]:hidden" />
         <CheckIcon className="hidden text-term-pass group-data-[state=copied]:block" />
@@ -88,12 +88,17 @@ export function Downloads({ releases }: { releases: Release[] }) {
 
       <Section id="cli" title="Terminal">
         <p className={lede}>
-          Install with pipx or uv, then run <code className="font-mono text-[15px]">gptme</code>.{" "}
-          <a href={links.gettingStarted}>Getting started</a> covers Python versions, extras and API keys.
+          The one-line installer works on macOS, Linux and WSL: it checks your Python, installs uv if you have neither
+          uv nor pipx, and adds browser support. Or choose the tool yourself, then run{" "}
+          <code className="font-mono text-[15px]">gptme</code>. gptme needs Python 3.11.5 or newer. On an older system
+          Python, such as Ubuntu 22.04's, pipx and a plain uv install quietly pick an outdated release that crashes;
+          with uv, add <code className="font-mono text-[15px]">--python 3.12</code>. <a href={links.gettingStarted}>Getting started</a> covers Python versions, extras
+          and API keys.
         </p>
         <div className="flex flex-wrap gap-3">
+          <Command>curl -sSf https://gptme.ai/install.sh | sh</Command>
+          <Command>uv tool install --python 3.12 gptme</Command>
           <Command>pipx install gptme</Command>
-          <Command>uv tool install gptme</Command>
         </div>
         <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
       </Section>

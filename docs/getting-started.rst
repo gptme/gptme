@@ -31,21 +31,39 @@ This uses ``uv`` or ``pipx`` if you have one of them, and otherwise installs ``u
 so it also works on a machine without Python. It installs gptme with browser support.
 Pass ``--help`` for options (``--dev``, ``--extras``, ``--no-extras``, ``--yes``).
 
-Alternatively, install directly with ``pipx`` or ``uv``:
+Alternatively, install directly with ``uv`` or ``pipx``:
 
 .. code-block:: bash
 
+    uv tool install --python 3.12 gptme
+    # or, with Python 3.11.5 or newer
     pipx install gptme
-    # or
-    uv tool install gptme
+
+We recommend ``uv``: it downloads a Python if your machine has none, and ``--python 3.12`` makes it fetch one when the system Python is too old (see the warning below).
+If ``uv`` is not installed, you can install it using pip, pipx, or your system package manager.
+
+.. warning::
+
+   gptme needs Python 3.11.5 or newer; the one-line installer above checks this for you. If you choose ``uv`` or ``pipx`` yourself: on an older Python, such as Python 3.10 on Ubuntu 22.04,
+   ``pipx install gptme`` does not fail: it installs gptme 0.35.1, the last release for that Python,
+   which stops on the first prompt with ``ModuleNotFoundError: No module named 'tomli'``.
+   Check ``python3 --version`` first. If it is older, install with ``uv tool install --force --python 3.12 gptme``
+   (without ``--python``, uv uses the system Python and picks the same 0.35.1).
+   When switching from pipx, run ``pipx uninstall gptme`` first: ``--force`` replaces conflicting
+   executable links but does not remove pipx's environment. Choose one of these alternatives:
+
+   .. code-block:: bash
+
+       # With uv (downloads Python 3.12 if needed)
+       uv tool install --force --python 3.12 gptme
+       # Or with pipx and a newer Python already installed
+       pipx install --force --python python3.12 gptme
 
 If pipx is not installed, you can install it using pip:
 
 .. code-block:: bash
 
     pip install --user pipx
-
-If ``uv`` is not installed, you can install it using pip, pipx, or your system package manager.
 
 .. note::
 

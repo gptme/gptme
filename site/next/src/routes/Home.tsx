@@ -122,18 +122,18 @@ function Hero() {
         <div className="flex flex-col gap-[10px] max-sm:gap-3">
           <div className="flex flex-wrap items-center gap-3 max-sm:gap-x-[10px]">
             <div className="flex min-h-[53px] items-center justify-between gap-[22px] rounded-md bg-term-bg py-[10px] pl-[18px] pr-[10px] font-mono text-[17px] text-term-text max-sm:min-h-12 max-sm:flex-[1_1_100%] max-sm:gap-3 max-sm:py-2 max-sm:pl-4 max-sm:pr-2 max-sm:text-[15px]">
-              <code className="flex gap-3 whitespace-nowrap [font:inherit] max-sm:gap-[10px]">
+              <code className="flex gap-3 whitespace-nowrap [font:inherit] max-sm:gap-[10px] max-sm:whitespace-normal max-sm:break-all">
                 <span className="select-none text-term-prompt" aria-hidden="true">
                   $
                 </span>
-                <span>pipx install gptme</span>
+                <span>curl -sSf https://gptme.ai/install.sh | sh</span>
               </code>
               <button
                 type="button"
-                data-copy="pipx install gptme"
+                data-copy="curl -sSf https://gptme.ai/install.sh | sh"
                 aria-label="Copy install command"
                 hidden
-                className="group inline-flex h-8 w-8 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
+                className="group inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-term-muted hover:bg-term-header hover:text-term-text"
               >
                 <CopyIcon className="group-data-[state=copied]:hidden" />
                 <CheckIcon className="hidden text-term-pass group-data-[state=copied]:block" />
@@ -153,7 +153,7 @@ function Hero() {
             </a>
           </div>
           <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
-            or: uv tool install gptme · <a href={links.downloads}>get the desktop app</a>
+            or: <a href={links.downloads}>uv or pipx</a> · <a href={links.downloads}>get the desktop app</a>
           </span>
           <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
         </div>
@@ -701,7 +701,7 @@ function TwoWays() {
           Your machine, your keys, your data.
         </h3>
         <p className={panelText}>
-          One <code className="font-mono text-[15px]">pipx install gptme</code> and it is yours: MIT-licensed, no
+          One install command and it is yours: MIT-licensed, no
           account needed, and a local model if you want nothing leaving the machine at all.
         </p>
         <a
