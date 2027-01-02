@@ -132,16 +132,14 @@ class TestMaxConcurrentGating:
         monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
         monkeypatch.setattr(profiles, "get_profile", lambda _: None)
 
+        agent1_started = threading.Event()
         agent1_hold = threading.Event()
         agent2_started = threading.Event()
         agent2_hold = threading.Event()
 
-        call_count = [0]
-
         def patched_create_thread(**kwargs):
-            idx = call_count[0]
-            call_count[0] += 1
-            if idx == 0:
+            if kwargs["agent_id"] == "agent-1":
+                agent1_started.set()
                 agent1_hold.wait(timeout=30)
             else:
                 agent2_started.set()
@@ -155,9 +153,11 @@ class TestMaxConcurrentGating:
         _reset_slot_sem(max_concurrent=1)
 
         subagent("agent-1", "task one")
+        # A busy computer may start a thread late: agent-1 must hold the slot first.
+        assert agent1_started.wait(timeout=5)
         subagent("agent-2", "task two")
 
-        # Give threads time to start; agent-1 holds the slot, agent-2 should block.
+        # Give agent-2 time to start; agent-1 holds the slot, so it should block.
         time.sleep(0.2)
         assert not agent2_started.is_set(), (
             "agent-2 must not enter LLM work while agent-1 holds the only slot"

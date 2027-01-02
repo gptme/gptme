@@ -667,7 +667,7 @@ def test_piped_text_without_a_terminal_declines_instead_of_waiting(monkeypatch, 
     def fake_chat(*args, **kwargs):
         seen.update(stdin=getattr(sys.stdin, "name", None), answer=sys.stdin.read())
 
-    monkeypatch.setattr("gptme.chat.chat", fake_chat)
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # makes gptme non-interactive
     monkeypatch.setattr("gptme.cli.main.read_stdin", lambda wait=False: "a log\n")
 
@@ -2074,19 +2074,8 @@ def test_command_doctor(args: list[str], runner: CliRunner):
 @pytest.mark.slow
 @pytest.mark.requires_api
 def test_command_summarize(args: list[str], runner: CliRunner, monkeypatch):
-    # tests the /summarize command
-    # Set timeout to 5 minutes to avoid Anthropic's streaming recommendation
-    # (Anthropic requires streaming for timeouts >= 10 minutes)
+    # tests the /summarize command, with the model in MODEL
     monkeypatch.setenv("LLM_API_TIMEOUT", "300")
-    # Force reinitialization of the Anthropic client to pick up the new timeout
-    from gptme.config import get_config
-    from gptme.llm import init_anthropic
-
-    config = get_config()
-    try:
-        init_anthropic(config)
-    except KeyError as e:
-        pytest.skip(f"Anthropic API key not available: {e}")
     args.append("/summarize")
     print(f"running: gptme {' '.join(args)}")
     result = runner.invoke(cli.main, args)

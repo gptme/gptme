@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -867,7 +868,8 @@ async def test_running_tool_is_shown_while_it_runs(tmp_path):
         assert len(app.query(AssistantMessage)) == 1
         (placeholder,) = app.query(ToolPlaceholder)
         text = str(placeholder._body.render())
-        assert text.startswith("Running shell · 0s") and text.endswith("  echo hello")
+        # seconds, not "0s": a busy computer can need one to get here
+        assert re.match(r"Running shell · \d+s", text) and text.endswith("  echo hello")
         assert "moves to background in" in text or "times out in" in text
         assert app.state == "running shell"
 

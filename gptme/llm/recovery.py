@@ -826,6 +826,7 @@ def recover_generation(generate: Callable[[], T]) -> T:
 
 
 def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T:
+    from .partial_reply import pass_on_partial_reply
     from .request_cancel import RequestAborted, request_aborted
     from .request_limits import bounded_attempts, request_budget_exhausted
 
@@ -899,27 +900,33 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     f". {reason}" if reason else "",
                 )
-                callback = _notification.get()
-                if callback is not None:
-                    callback(notice)
-                # Consumer reset can itself take time; never begin a wait or a
-                # provider attempt after the monotonic budget has expired.
-                if delay >= budget.deadline - time.monotonic():
-                    raise
-                # The third argument (abort predicate) makes the wait end as
-                # soon as Stop or a subagent cancel arrives instead of
-                # sleeping out the delay.
-                if (
-                    backoff_wait(delay, generation, retry_wait_aborted)
-                    or time.monotonic() >= budget.deadline
-                ):
-                    # If the wait ended because of Stop, surface that signal
-                    # instead of the provider error so the caller cancels.
-                    check_generation_gate()
-                    if request_aborted():
-                        raise RequestAborted(
-                            "Subagent cancelled during provider retry"
-                        ) from error
+                try:
+                    callback = _notification.get()
+                    if callback is not None:
+                        callback(notice)
+                    # Consumer reset can itself take time; never begin a wait or a
+                    # provider attempt after the monotonic budget has expired.
+                    if delay >= budget.deadline - time.monotonic():
+                        raise
+                    # The third argument (abort predicate) makes the wait end as
+                    # soon as Stop or a subagent cancel arrives instead of
+                    # sleeping out the delay.
+                    if (
+                        backoff_wait(delay, generation, retry_wait_aborted)
+                        or time.monotonic() >= budget.deadline
+                    ):
+                        # If the wait ended because of Stop, surface that signal
+                        # instead of the provider error so the caller cancels.
+                        check_generation_gate()
+                        if request_aborted():
+                            raise RequestAborted(
+                                "Subagent cancelled during provider retry"
+                            ) from error
+                        raise
+                except KeyboardInterrupt as interrupt:
+                    # No newer attempt began, so the broken-off text is still
+                    # the last thing the reader saw: keep it with the stop.
+                    pass_on_partial_reply(error, interrupt)
                     raise
     finally:
         _recovering.reset(token)

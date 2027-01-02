@@ -441,7 +441,10 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
-    # Model (full name), tool format and tools a startup prompt was generated for;
+    # How many messages that generation has. A resume cut off mid-write saved
+    # fewer, and the next resume must finish it.
+    prompt_generation_len: int
+    # Model (full name), tool format, tools and agent profile of a startup prompt;
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str
     prompt_tool_format: str
@@ -449,6 +452,10 @@ class MessageMetadata(TypedDict, total=False):
     prompt_workspace: str | None
     prompt_agent: str | None
     prompt_tools: list[str]
+    prompt_tools_transient: bool
+    prompt_profile: str | None
+    # The profile section inside that prompt, when the profile has instructions.
+    prompt_profile_text: str
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
     prompt_args: dict[str, Any]
@@ -473,6 +480,11 @@ class MessageMetadata(TypedDict, total=False):
     # profile) so repeated resumes replace the same message instead of
     # stacking duplicates or matching by content substring.
     resume_key: str
+    # A resume_key message without content of its own: it ends an earlier one.
+    resume_only_replaces: bool
+    # The section of the startup prompt that a resume_key message replaces. It is
+    # left out of provider context for as long as the message applies.
+    resume_replaces: str
     # Marks a resume-only message as belonging to one process's run (see
     # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
     # that process runs, so a one-run setting leaves nothing behind.
@@ -1464,7 +1476,9 @@ def _transparent_system_notice(msg: Message) -> bool:
     return (
         "compaction_reminder_view" in meta
         or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
+        # The model never sees these, so there is nothing in them to answer.
+        # Output of a command is kept: it ends the turn of the command's line.
+        or (msg.ui_only and not meta.get("command_output"))
     )
 
 
