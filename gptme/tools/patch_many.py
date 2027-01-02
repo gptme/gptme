@@ -410,7 +410,6 @@ def execute_patch_many_impl(
     current: dict[Path, str] = {}
     originals: dict[Path, bytes] = {}
     modes: dict[Path, int] = {}
-    newlines: dict[Path, str] = {}
     order: list[Path] = []
     hunks = 0
 
@@ -438,15 +437,9 @@ def execute_patch_many_impl(
                     )
                     return
                 original_bytes = path.read_bytes()
-                # Only CRLF is normalized; a lone "\r" inside a line is content.
-                original = original_bytes.decode("utf-8").replace("\r\n", "\n")
+                # Match in LF, but splice each hunk into the actual raw text.
+                original = original_bytes.decode("utf-8")
                 modes[path] = stat.S_IMODE(info.st_mode)
-                crlf = original_bytes.count(b"\r\n")
-                newlines[path] = (
-                    "\r\n"
-                    if crlf and crlf >= original_bytes.count(b"\n") - crlf
-                    else "\n"
-                )
             except (UnicodeDecodeError, PermissionError, OSError) as e:
                 yield _aborted(
                     f"Atomic patch aborted: could not read `{path}`: {e}. No files were written."
@@ -462,10 +455,12 @@ def execute_patch_many_impl(
             # multiple ORIGINAL/UPDATED blocks, each applying as its own hunk.
             if isinstance(patch_src, Patch):
                 hunks += 1
-                new_content = patch_src.apply(current[path])
+                new_content = patch_src.apply(current[path], preserve_line_endings=True)
             else:
                 hunks += patch_src.count(ORIGINAL)
-                new_content = apply(patch_src, current[path])
+                new_content = apply(
+                    patch_src, current[path], preserve_line_endings=True
+                )
         except ValueError as e:
             yield _aborted(
                 f"Atomic patch aborted: patch failed for `{path}`: {e}. "
@@ -488,13 +483,8 @@ def execute_patch_many_impl(
             )
             return
 
-    # Patch replacements were normalized to LF in Patch.apply(); a file's own
-    # lone "\r" characters are content and stay as they are.
-    # Preserve each file's on-disk newline style when encoding the replacement.
-    contents = {
-        path: current[path].replace("\n", newlines[path]).encode("utf-8")
-        for path in order
-    }
+    # Each hunk already restored its own endings, without touching other lines.
+    contents = {path: current[path].encode("utf-8") for path in order}
     # file.patch.pre/post fire per file, as for the single-file patch tool.
     # PRE runs only once every target has resolved and is writable, so a
     # rejected batch never reports a patch that was not attempted.
@@ -504,7 +494,7 @@ def execute_patch_many_impl(
             log=None,
             workspace=None,
             path=path,
-            content=current[path],
+            content=current[path].replace("\r\n", "\n"),
         )
     cleanup_errors: list[str] = []
     for path in order:
@@ -526,7 +516,7 @@ def execute_patch_many_impl(
                 log=None,
                 workspace=None,
                 path=path,
-                content=current[path],
+                content=current[path].replace("\r\n", "\n"),
                 created=False,
             )
     result = error or (

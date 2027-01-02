@@ -19,7 +19,7 @@ from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.context import md_codeblock
-from ..util.file_write import write_text_preserving_original
+from ..util.file_write import splice_line_endings, write_text_preserving_original
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -29,9 +29,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    file_newline,
     get_path,
-    read_text_lf,
 )
 
 instructions = """
@@ -177,7 +175,16 @@ class Patch:
     original: str
     updated: str
 
-    def apply(self, content: str, hint_lines: bool = True) -> str:
+    def apply(
+        self,
+        content: str,
+        hint_lines: bool = True,
+        *,
+        preserve_line_endings: bool = False,
+    ) -> str:
+        raw_content = content
+        if preserve_line_endings:
+            content = content.replace("\r\n", "\n")
         # ORIGINAL with a trailing content CR identifies a literal replacement.
         # Otherwise the closing marker can leave the CR from its preceding CRLF.
         updated = self.updated
@@ -222,6 +229,10 @@ class Patch:
                     "patch did not change the file "
                     "(original and updated chunks are identical)"
                 )
+            if preserve_line_endings:
+                return splice_line_endings(
+                    raw_content, first_match, first_match + len(chunk), updated
+                )
             return new_content
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
@@ -256,6 +267,8 @@ class Patch:
                 "patch did not change the file "
                 "(original and updated chunks are identical)"
             )
+        if preserve_line_endings:
+            return splice_line_endings(raw_content, start, end, updated)
         return new_content
 
     def _find_relaxed_match(
@@ -487,7 +500,7 @@ class Patch:
         yield from cls._from_codeblock(codeblock)
 
 
-def apply(codeblock: str, content: str) -> str:
+def apply(codeblock: str, content: str, *, preserve_line_endings: bool = False) -> str:
     """
     Applies multiple patches in ``codeblock`` to ``content``.
     Provides detailed error messages when patches fail.
@@ -500,7 +513,11 @@ def apply(codeblock: str, content: str) -> str:
         try:
             # After the first hunk the text is half patched: line numbers and
             # excerpts from it would not match the file.
-            new_content = patch.apply(new_content, hint_lines=i == 1)
+            new_content = patch.apply(
+                new_content,
+                hint_lines=i == 1,
+                preserve_line_endings=preserve_line_endings,
+            )
         except ValueError as e:
             error_msg = str(e.args[0]) if e.args else str(e)
             # Create a preview of the failing hunk (first few lines)
@@ -572,10 +589,10 @@ def execute_patch_impl(
 
         # Keep lone "\r" characters: universal-newline mode would turn them into
         # line breaks on write-back, even far away from the patched hunk.
-        original_content = read_text_lf(path)
+        original_content = path.read_bytes().decode("utf-8")
 
-        # Apply the patch
-        patched_content = apply(content, original_content)
+        # Carry the actual matched span through every hunk, including repeats.
+        patched_content = apply(content, original_content, preserve_line_endings=True)
 
         # Compare token counts and generate warnings
         patch_len = len(content)
@@ -587,17 +604,17 @@ def execute_patch_impl(
             )
 
         # Write the patched content, keeping the file's line endings
-        newline = file_newline(path)  # before open() truncates the file
+
         # Re-check before the write: the read above is fast but not atomic with this write.
         if path.exists() and not path.is_file():
             raise ValueError(f"Cannot patch non-regular file `{path}`")
-        # The replacement was normalized to LF in Patch.apply(); the file's own
-        # lone CRs stay as content. Python's newline= then applies the target
-        # ending exactly once (\n→\r\n for CRLF files, no-op for LF).
+        # Each hunk already restored its own endings; do not normalize again.
         text = patched_content
         # Validate UTF-8 before staging the replacement.
         text.encode("utf-8")
 
+        # Hooks keep their LF-normalized contract; only the disk write is raw.
+        hook_content = text.replace("\r\n", "\n")
         # file.patch.pre: same arguments as file.save.pre, so one hook function
         # can serve both. ``content`` is the full patched file text.
         yield from trigger_hook(
@@ -605,10 +622,10 @@ def execute_patch_impl(
             log=None,
             workspace=None,
             path=path,
-            content=text,
+            content=hook_content,
         )
 
-        write_text_preserving_original(path, text, newline=newline)
+        write_text_preserving_original(path, text, newline="")
 
         # file.patch.post: only after a successful write (as for file.save.post).
         yield from trigger_hook(
@@ -616,7 +633,7 @@ def execute_patch_impl(
             log=None,
             workspace=None,
             path=path,
-            content=text,
+            content=hook_content,
             created=False,
         )
 
