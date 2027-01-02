@@ -223,6 +223,9 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     reason = _reason_in_body(body)
     if upstream := _openrouter_upstream_reason(body):
         reason = f"{reason} ({upstream})" if reason else upstream
+        reason = without_sent_key(
+            reason, getattr(error, PROVIDER_ATTR, "openrouter"), error
+        )
     return f"Error code: {status} - {reason}" if reason else None
 
 

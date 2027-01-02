@@ -203,6 +203,26 @@ def test_a_proxied_host_out_of_memory_is_retried(
     assert not is_transient_provider_error(local)
 
 
+@pytest.mark.parametrize("serialized", [False, True])
+def test_upstream_diagnostics_redact_the_sent_key(serialized: bool) -> None:
+    from types import SimpleNamespace
+
+    from gptme.llm.sent_keys import capture_sent_keys, record_sent_key
+
+    key = "sk-synthetic-upstream-key-for-test"
+    with capture_sent_keys():
+        record_sent_key(SimpleNamespace(api_key=key))
+        error = _error({"raw": f"Invalid API key {key}"}, status=400)
+        if serialized:
+            error.message = f"Error code: 400 - {error.body}"
+            error.args = (error.message,)
+        shown = _shown(error)
+        assert key not in shown
+        assert "Invalid API key [REDACTED]" in shown
+        if not serialized:
+            assert key not in str(error)
+
+
 def test_a_remote_host_out_of_memory_is_retried() -> None:
     """It is not the user's own model server, so not for them to fix."""
     raw = "llama runner process has terminated: signal: killed"

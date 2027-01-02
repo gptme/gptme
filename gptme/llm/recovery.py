@@ -738,6 +738,11 @@ def restore_provider_reason(error: BaseException) -> None:
             text += f" - {reason}"
     upstream = _openrouter_upstream_reason(body)
     if upstream and upstream not in text and str(body) not in text:
+        from .credential_errors import PROVIDER_ATTR, without_sent_key
+
+        upstream = without_sent_key(
+            upstream, getattr(error, PROVIDER_ATTR, "openrouter"), error
+        )
         text += f" ({upstream})"
     if text == str(error):
         return
