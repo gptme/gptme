@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 # OpenRouter OAuth endpoints
 OAUTH_AUTH_URL = "https://openrouter.ai/auth"
 OAUTH_KEY_EXCHANGE_URL = "https://openrouter.ai/api/v1/auth/keys"
-OAUTH_CALLBACK_PORT = 1458  # 1455=openai-sub, 1456=grok-sub, 1457=reserved
+OAUTH_CALLBACK_PORT = 1458
 OAUTH_CALLBACK_PATH = "/auth/callback"
 
 

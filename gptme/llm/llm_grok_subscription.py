@@ -56,10 +56,9 @@ OAUTH_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 OAUTH_ISSUER = "https://auth.x.ai"
 OAUTH_TOKEN_URL = f"{OAUTH_ISSUER}/oauth2/token"
 OAUTH_AUTH_URL = f"{OAUTH_ISSUER}/oauth2/authorize"
-OAUTH_CALLBACK_PORT = (
-    1456  # local port for OAuth callback (1455 is openai-subscription's)
-)
-OAUTH_CALLBACK_PATH = "/auth/callback"
+# xAI checks the exact loopback URI registered for this client.
+OAUTH_CALLBACK_PORT = 56121
+OAUTH_CALLBACK_PATH = "/callback"
 OAUTH_SCOPES = "openid profile email offline_access grok-cli:access api:access"
 
 # Subscription proxy endpoint (used by SuperGrok harnesses; requires api:access scope)
@@ -348,6 +347,11 @@ def _refresh_access_token(
     return auth
 
 
+def oauth_callback_url() -> str:
+    """Use the same redirect for CLI and server sign-in, including token exchange."""
+    return f"http://127.0.0.1:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}"
+
+
 def callback_handler(
     state: str, result: dict
 ) -> type[http.server.BaseHTTPRequestHandler]:
@@ -407,7 +411,7 @@ def oauth_authenticate(
     If valid grok CLI tokens already exist (~/.grok/auth.json), they are
     returned immediately without opening a browser.  Otherwise, the xAI
     PKCE flow opens the user's browser and waits for the OAuth callback on
-    localhost:{OAUTH_CALLBACK_PORT}.
+    the registered loopback address.
 
     Args:
         timeout: Maximum seconds to wait for the browser callback.
@@ -433,7 +437,7 @@ def oauth_authenticate(
     digest = hashlib.sha256(code_verifier.encode()).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,

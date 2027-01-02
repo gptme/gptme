@@ -64,10 +64,11 @@ def _should_open_browser(no_browser: bool) -> bool:
     return not no_browser and not _is_headless()
 
 
-def _print_callback_hint(port: int) -> None:
+def _print_callback_hint(port: int, callback_url: str | None = None) -> None:
     """Explain how a browser on another machine can reach the local callback."""
+    address = callback_url or f"http://localhost:{port}"
     console.print(
-        f"  Sign-in finishes by redirecting to http://localhost:{port}, which must reach"
+        f"  Sign-in finishes by redirecting to {address}, which must reach"
         " this machine.\n"
         "  From another computer, forward the port before opening the URL:\n"
         f"    [cyan]ssh -L {port}:localhost:{port} <this host>[/cyan]\n"
@@ -617,6 +618,7 @@ def auth_grok_subscription(no_browser: bool):
         _load_grok_cli_tokens,
         _save_tokens,
         callback_handler,
+        oauth_callback_url,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -658,7 +660,7 @@ def auth_grok_subscription(no_browser: bool):
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
 
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
@@ -700,7 +702,7 @@ def auth_grok_subscription(no_browser: bool):
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        _print_callback_hint(OAUTH_CALLBACK_PORT)
+        _print_callback_hint(OAUTH_CALLBACK_PORT, callback_url)
         console.print("   Open this URL to authenticate:")
         console.print(f"   {auth_url}", markup=False, highlight=False, soft_wrap=True)
     console.print(f"   Waiting for callback on port {OAUTH_CALLBACK_PORT}...")
