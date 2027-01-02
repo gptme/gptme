@@ -540,7 +540,9 @@ The ``<sha>`` is the short SHA shown by ``/snapshot list``.
 Restoring removes files made since the snapshot and names them. It saves the
 workspace first and prints the command that undoes it. Files that were ignored
 by ``.gitignore`` when the snapshot was made are kept. Files come back byte for
-byte: git's line-ending and encoding settings don't apply to snapshots.
+byte: git's line-ending, encoding and filter settings don't apply to snapshots.
+Workspaces that already had snapshots when this changed (January 2027) still use
+them.
 
 **Example — agent tree-search**:
 

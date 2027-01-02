@@ -1145,15 +1145,19 @@ def test_restore_keeps_saving_a_tracked_ignored_file_of_the_snapshot(
         ("* ident\n", "false"),
         # Not valid UTF-16, so git refused to read the workspace at all.
         ("*.txt working-tree-encoding=UTF-16\n", "false"),
+        # Like nbstripout: cleans on the way in and can't bring it back.
+        ("*.txt filter=strip\n", "false"),
     ],
 )
 def test_restore_and_its_undo_give_back_the_exact_bytes(
     workspace, isolated_state_dir, monkeypatch, attributes, autocrlf
 ):
-    """The user's line-ending and encoding rules are for commits, not for snapshots."""
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    """The user's line-ending, encoding and filter rules don't apply to snapshots."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", autocrlf)
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "filter.strip.clean")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "git stripspace")
     if attributes:
         (workspace / ".gitattributes").write_bytes(attributes.encode())
     saved = {

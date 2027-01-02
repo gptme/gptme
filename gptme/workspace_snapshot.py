@@ -326,7 +326,9 @@ _EXCLUDE_RULES = (
 # A restored file has to have the bytes it had. This file outranks the workspace's own
 # .gitattributes, and ``-text`` also switches off core.autocrlf, which Git for Windows
 # sets: a shell script with LF line ends came back with CRLF and did not run any more.
-_ATTRIBUTE_RULES = "* -text -ident -working-tree-encoding\n"
+# ``-filter`` is for filters that drop something for good, such as nbstripout, which
+# takes the outputs out of a notebook.
+_ATTRIBUTE_RULES = "* -text -ident -working-tree-encoding -filter\n"
 
 
 def _excludes_for(workspace: Path) -> str:
