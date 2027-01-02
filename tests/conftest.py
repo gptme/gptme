@@ -976,6 +976,23 @@ def no_leaked_current_log():
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_cost_warning_state():
+    """Start without a pending cost warning or a recorded start of a turn.
+
+    A test that runs a chat turn in-process leaves the turn start behind. Later
+    tests on the same xdist worker then count all costs of their session as one
+    turn, and get a warning they don't expect.
+    """
+    from gptme.hooks.cost_awareness import (
+        _pending_warning_var,
+        _turn_start_entry_count_var,
+    )
+
+    _pending_warning_var.set(None)
+    _turn_start_entry_count_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
