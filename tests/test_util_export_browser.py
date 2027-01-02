@@ -124,6 +124,9 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "<think>\nplan with <path>\n</think>\nthe answer",
         "<think>\nstrip `</think>`\n```\n</think>\n```\nplan with <path></think>\nthe answer",
         "<think>\n~~~\n</think>\n~~~\nplan with <path>\n</think>\nthe answer",
+        "<think>\nplan with <path> in ``` fences\n</think>\nthe answer\n```py\nx\n```",
+        "<think>\n```\nplan with <path>\n</think>\nthe answer\n```py\nx\n```",
+        "<think>\n</details>\nplan with <path>\n</think>\nthe answer",
         "Sure.\n<thinking>plan with <path></thinking> the answer",
         "<details>\n<summary>Log</summary>\n\n**plan** with <path>\n\n</details>\n\nthe answer",
     ]
@@ -144,8 +147,8 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
     for text, got in zip(plain, shown[: len(plain)], strict=True):
         assert " ".join(text.split()) in got
     for i in range(len(plain), len(plain) + len(sections)):
-        section = messages[i].locator("details")
-        assert section.count() == 1
+        # A code block with a language is a section of its own.
+        section = messages[i].locator("details").first
         assert "plan with <path>" in (section.text_content() or "")
         assert "the answer" not in (section.text_content() or "")
         assert "the answer" in shown[i]

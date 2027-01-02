@@ -32,19 +32,22 @@ marked.use({
       tokenizer(src) {
         const open = /^ {0,3}<(think|thinking)>/.exec(src);
         if (!open) return undefined;
-        // The first closing tag that isn't quoted in code ends it.
-        const next = new RegExp(`\`\`\`[^]*?\`\`\`|~~~[^]*?~~~|\`[^\`\\n]*\`|</${open[1]}>`, "g");
+        // The first closing tag that isn't quoted in code ends it, or else the first.
+        const tag = `</${open[1]}>`;
+        const next = new RegExp(
+          `^ {0,3}(\`{3}|~{3})[^]*?^ {0,3}\\1|\`[^\`\\n]*\`|${tag}`,
+          "gm"
+        );
         next.lastIndex = open[0].length;
         let close = next.exec(src);
-        while (close && !close[0].startsWith("</")) close = next.exec(src);
-        if (!close) return undefined;
-        return {
-          type: "thinking",
-          raw: src.slice(0, next.lastIndex),
-          tokens: this.lexer.blockTokens(
-            src.slice(open[0].length, close.index).trim()
-          ),
-        };
+        while (close && close[0] !== tag) close = next.exec(src);
+        const end = close ? close.index : src.indexOf(tag);
+        if (end < 0) return undefined;
+        const { state } = this.lexer;
+        state.inThinking = true;
+        const tokens = this.lexer.blockTokens(src.slice(open[0].length, end).trim());
+        state.inThinking = false;
+        return { type: "thinking", raw: src.slice(0, end + tag.length), tokens };
       },
       renderer(token) {
         const body = this.parser.parse(token.tokens);
@@ -54,6 +57,8 @@ marked.use({
   ],
   tokenizer: {
     html(src) {
+      // A stray </details> in there would end the section early.
+      if (this.lexer.state.inThinking) return undefined;
       const raw = /^ {0,3}(?:<details>\s*<summary>[^<]*<\/summary>|<\/details>)/i.exec(
         src
       )?.[0];
