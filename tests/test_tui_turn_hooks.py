@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("textual")
 
 from click.testing import CliRunner
+from textual.screen import Screen
 
 from gptme.config import setup_config_from_cli
 from gptme.constants import DECLINED_CONTENT
@@ -246,15 +247,21 @@ async def test_typing_shows_while_a_compacted_chat_is_drawn(
 ):
     """The chat is drawn in parts, the screen after each, and queued prompts stay."""
     app, go = compact_after_tool
+    paints = 0
     drawn = []
-    real = GptmeApp._render_messages
+    real_paint, real_render = Screen._compositor_refresh, GptmeApp._render_messages
+
+    def paint(self):
+        nonlocal paints
+        paints += 1
+        real_paint(self)
 
     def render(self, msgs):
         if self.generating:
-            # Textual paints nothing while this is above zero
-            drawn.append((len(msgs), self._batch_count, len(_shown(self, "compacted"))))
-        return real(self, msgs)
+            drawn.append((len(msgs), paints, len(_shown(self, "compacted"))))
+        return real_render(self, msgs)
 
+    monkeypatch.setattr(Screen, "_compositor_refresh", paint)
     monkeypatch.setattr(GptmeApp, "_render_messages", render)
     async with app.run_test(size=(100, 40)) as pilot:
         await _send(app, pilot, "hello")
@@ -265,7 +272,8 @@ async def test_typing_shows_while_a_compacted_chat_is_drawn(
         await _until(pilot, lambda: not app.generating and not app.prompt_queue)
         assert len(drawn) > 3
         assert all(count <= 5 for count, _, _ in drawn)
-        assert all(batches == 0 for _, batches, _ in drawn)
+        painted = [count for _, count, _ in drawn]
+        assert all(a < b for a, b in zip(painted, painted[1:])), painted
         assert [shown for _, _, shown in drawn] == sorted(s for _, _, s in drawn)
         assert len(_shown(app, "compacted")) == 30
         assert not _shown(app, "original")
