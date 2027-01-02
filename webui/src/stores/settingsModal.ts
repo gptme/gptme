@@ -1,6 +1,7 @@
 import { observable } from '@legendapp/state';
 
 export const SETTINGS_CATEGORIES = [
+  'you',
   'servers',
   'appearance',
   'audio',

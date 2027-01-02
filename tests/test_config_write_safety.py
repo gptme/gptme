@@ -1316,7 +1316,7 @@ def test_onboard_recovery_restores_defaults_for_both_config_shapes(
     rewritten = tomlkit.loads(main.read_text(encoding="utf-8")).unwrap()
     assert rewritten["models"]["default"] == "openai/new"
     assert rewritten["user"]["name"] == "User"
-    assert "gptme" in rewritten["prompt"]["project"]
+    assert "about" not in rewritten["user"]
 
 
 @posix_only
