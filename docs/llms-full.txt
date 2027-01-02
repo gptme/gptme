@@ -19841,7 +19841,8 @@ Stop or a cancel still discard the attempt, and its tool must not run. Server
 custom streaming has a separate early-break path that doesn't read the rest.
 
 `ToolUse._iter_from_tool` requires a complete JSON boundary before parsing;
-Responses native calls are withheld until reconciliation. Neither syntactic
+Responses native calls are withheld until reconciliation. Except for the lost
+tail above, where a complete call was already seen, neither syntactic
 completeness nor natural iterator exhaustion proves provider completion.
 Chat Completions requires a non-null `finish_reason`, Anthropic requires
 `message_stop`, and Responses requires a terminal completed/done/incomplete
@@ -24061,7 +24062,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 423,444 source lines · 679,215 test lines · generated 2027-01-02T04:26:35+00:00
+Profile: **monorepo** · 423,478 source lines · 679,376 test lines · generated 2027-01-02T04:50:02+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24114,8 +24115,8 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 163,782 | 12,095 | 7% | 2027-01-02 |
-| Tools | 75,010 | 0 | 0% | 2027-01-02 |
+| Core | 163,797 | 12,095 | 7% | 2027-01-02 |
+| Tools | 75,029 | 0 | 0% | 2027-01-02 |
 | Web UI | 70,238 | 83,163 | 54% | 2027-01-01 |
 | Server | 35,072 | 0 | 0% | 2027-01-02 |
 | Eval | 33,786 | 153 | 0% | 2027-01-02 |
@@ -24125,7 +24126,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 739 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 583,104 | 100% | 2027-01-02 |
+| Tests | 0 | 583,265 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24138,7 +24139,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 4e01273c26 | 423,444 | 679,215 | `gptme/server/api_v2.py` (7,239) |
+| 2026-W53 | c81e600bba | 423,478 | 679,376 | `gptme/server/api_v2.py` (7,239) |
 
 
    :parser: myst_parser.parsers.docutils_
