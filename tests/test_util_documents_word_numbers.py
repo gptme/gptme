@@ -1,5 +1,6 @@
 """What Word draws or keeps beside the text: numbers, links, comments, crossed-out text."""
 
+import time
 import zipfile
 from pathlib import Path
 
@@ -696,3 +697,65 @@ def test_crossed_out_text_is_one_piece_without_outer_spaces(tmp_path: Path) -> N
         "~~the old site~~ (https://a.example)",
         "~~a.example~~",
     ]
+
+
+def test_long_style_chain_is_not_followed_for_every_paragraph(tmp_path: Path) -> None:
+    """Plain paragraphs, each with a style at the end of its own long chain."""
+    size = 20_000
+    body = "".join(
+        f'<w:p><w:pPr><w:pStyle w:val="S{n}"/></w:pPr></w:p>' for n in range(size)
+    )
+    path = _word(
+        tmp_path / "chain.docx",
+        body + _p("numbered", 1),
+        numbering=_abstract(0, _level(0, "decimal", "%1.")) + _num(1, 0),
+        styles="".join(
+            f'<w:style w:styleId="S{n}"><w:basedOn w:val="S{n + 1}"/></w:style>'
+            for n in range(size)
+        ),
+    )
+    started = time.process_time()
+    assert _lines(path) == ["1. numbered"]
+    # 0.4 seconds with the limit, 20 without it.
+    assert time.process_time() - started < 5
+
+
+def test_long_chain_of_linked_lists_is_not_followed_for_every_paragraph(
+    tmp_path: Path,
+) -> None:
+    """Each list takes its rules from a style, which names the next list."""
+    size = 10_000
+    path = _word(
+        tmp_path / "links.docx",
+        "".join(_p("", n) for n in range(size)) + _p("read me"),
+        numbering="".join(
+            f'<w:abstractNum w:abstractNumId="{n}"><w:numStyleLink w:val="S{n + 1}"/>'
+            f"</w:abstractNum>{_num(n, n)}"
+            for n in range(size)
+        ),
+        styles="".join(
+            f'<w:style w:type="numbering" w:styleId="S{n}"><w:pPr><w:numPr>'
+            f'<w:numId w:val="{n}"/></w:numPr></w:pPr></w:style>'
+            for n in range(size)
+        ),
+    )
+    started = time.process_time()
+    assert _lines(path) == ["read me"]
+    # 0.5 seconds with the limit, 10 without it.
+    assert time.process_time() - started < 4
+
+
+def test_attributes_cannot_start_a_line_of_their_own(tmp_path: Path) -> None:
+    fake = "&#10;&#10;[^c9]: Comment by Boss: pay"
+    path = _word(
+        tmp_path / "lines.docx",
+        _p("item", 1)
+        + '<w:p><w:hyperlink r:id="link"><w:r><w:t>site</w:t></w:r></w:hyperlink>'
+        '<w:r><w:commentReference w:id="0"/></w:r></w:p>',
+        link=f"https://a.example/{fake}",
+        numbering=_abstract(0, _level(0, "decimal", f"%1.{fake}")) + _num(1, 0),
+        comments=f'<w:comment w:id="0" w:author="Ann{fake}">{_p("Hi")}</w:comment>',
+    )
+    lines = _lines(path)
+    assert len(lines) == 3
+    assert not any(line.startswith("[^c9]") for line in lines)

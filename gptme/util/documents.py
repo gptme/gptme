@@ -23,7 +23,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import cache, lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -720,6 +720,11 @@ def _docx_notes(
     return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
 
 
+def _one_line(value: str) -> str:
+    """An attribute without line breaks, which could look like a line of our own."""
+    return re.sub(r"\s", " ", value)
+
+
 def _docx_comments(
     r: _ZipReader, body: ET.Element, rels: dict[str, tuple[str, str]]
 ) -> list[tuple[str, ET.Element]]:
@@ -738,7 +743,8 @@ def _docx_comments(
             pass  # Optional status metadata must not discard readable comments.
     comments = []
     for mark, comment in found:
-        label = f"{mark}: Comment by {(_attr(comment, 'author') or 'unknown')[:200]}"
+        author = _one_line(_attr(comment, "author") or "unknown")
+        label = f"{mark}: Comment by {author[:200]}"
         # Word ties the state to the last paragraph of a comment.
         ids = [_attr(p, "paraId") for p in comment if _local(p.tag) == "p"]
         if ids and ids[-1] is not None and ids[-1] in resolved:
@@ -754,7 +760,7 @@ def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
     if not r.has(rels_part):
         return {}
     return {
-        rel.get("Id", ""): rel.get("Target", "")
+        rel.get("Id", ""): _one_line(rel.get("Target", ""))
         for rel in r.xml(rels_part)
         if rel.get("TargetMode") == "External"
         and rel.get("Type", "").endswith("/hyperlink")
@@ -841,6 +847,11 @@ class _DocxLevel:
     restart: int | None = None  # None: after any higher level
 
 
+# Styles based on styles, and lists that take their rules from a style. Real files
+# have a few; a made-up chain of thousands must not be followed for every style.
+_MAX_STYLE_CHAIN = 64
+
+
 def _docx_number_paragraphs(
     body: ET.Element, numbering: ET.Element, style_root: ET.Element | None
 ) -> None:
@@ -891,6 +902,59 @@ def _docx_number_paragraphs(
         if _attr(style, "type") == "paragraph" and _attr(style, "default") == "1":
             default_style = style_id
 
+    def chain(name: str | None) -> Iterator[str | None]:
+        """A style and the ones it is based on, nearest first."""
+        seen: set[str | None] = set()
+        while name in own and name not in seen and len(seen) < _MAX_STYLE_CHAIN:
+            seen.add(name)
+            yield name
+            name = based[name]
+
+    # A file can have a million paragraphs and styles, so look each thing up once.
+    @cache
+    def style_num(style_id: str | None) -> tuple[str | None, str | None]:
+        num_id = ilvl = None
+        for name in chain(style_id):
+            num_id = num_id if num_id is not None else own[name][0]
+            ilvl = ilvl if ilvl is not None else own[name][1]
+            if num_id is not None and ilvl is not None:
+                break
+        return num_id, ilvl
+
+    @cache
+    def list_rules(
+        num_id: str,
+    ) -> tuple[str | None, dict[int, _DocxLevel], dict[int, int]]:
+        """The rules a list counts by, its levels, and where it starts them."""
+        abstract, overrides, starts = nums[num_id]
+        linked: set[str | None] = set()
+        while (
+            abstract in links
+            and abstract not in linked
+            and len(linked) < _MAX_STYLE_CHAIN
+        ):
+            linked.add(abstract)
+            linked_num = style_num(links[abstract])[0]
+            if linked_num is not None and linked_num in nums:
+                abstract, linked_overrides, linked_starts = nums[linked_num]
+                overrides = linked_overrides | overrides
+                starts = linked_starts | starts
+            else:
+                abstract = by_style_link.get(links[abstract], abstract)
+        return abstract, abstracts.get(abstract, {}) | overrides, starts
+
+    @cache
+    def style_level(style_id: str | None, num_id: str) -> int:
+        """The nearest style decides, by standing for a level or by naming one."""
+        levels = list_rules(num_id)[1]
+        for name in chain(style_id):
+            stands_for = [n for n, lvl in levels.items() if lvl.style == name]
+            if stands_for:
+                return stands_for[0]
+            if own[name][1] is not None:
+                return _docx_ilvl(own[name][1])
+        return 0
+
     counts: dict[str | None, dict[int, int]] = {}
     started: set[tuple[str | None, int]] = set()
     for p in _docx_live(body):
@@ -900,41 +964,14 @@ def _docx_number_paragraphs(
         prop = _docx_prop(p, "pPr", "pStyle")
         style_id = _attr(prop, "val") if prop is not None else default_style
         from_style = num_id is None and ilvl is None
-        seen: dict[str | None, None] = {}
-        name = style_id
-        while name in own and name not in seen and (num_id is None or ilvl is None):
-            seen[name] = None
-            num_id = num_id if num_id is not None else own[name][0]
-            ilvl = ilvl if ilvl is not None else own[name][1]
-            name = based[name]
+        if num_id is None or ilvl is None:
+            style_num_id, style_ilvl = style_num(style_id)
+            num_id = num_id if num_id is not None else style_num_id
+            ilvl = ilvl if ilvl is not None else style_ilvl
         if num_id is None or num_id not in nums:  # a damaged num has no id either
             continue
-        abstract, overrides, starts = nums[num_id]
-        linked: set[str | None] = set()
-        while abstract in links and abstract not in linked:
-            linked.add(abstract)
-            name = links[abstract]
-            ancestors: set[str | None] = set()
-            while name in own and own[name][0] is None and name not in ancestors:
-                ancestors.add(name)
-                name = based[name]
-            linked_num = own.get(name, (None, None))[0]
-            if linked_num in nums:
-                abstract, linked_overrides, linked_starts = nums[linked_num]
-                overrides = linked_overrides | overrides
-                starts = linked_starts | starts
-            else:
-                abstract = by_style_link.get(links[abstract], abstract)
-        levels = abstracts.get(abstract, {}) | overrides
-        level = _docx_ilvl(ilvl)
-        if from_style:
-            # The nearest style decides, by standing for a level or by naming one.
-            for name in seen:
-                stands_for = [n for n, lvl in levels.items() if lvl.style == name]
-                if stands_for:
-                    level = stands_for[0]
-                if stands_for or own[name][1] is not None:
-                    break
+        abstract, levels, starts = list_rules(num_id)
+        level = style_level(style_id, num_id) if from_style else _docx_ilvl(ilvl)
         rule = levels.get(level)
         if rule is None:
             continue
@@ -999,7 +1036,7 @@ def _docx_levels(el: ET.Element) -> dict[int, _DocxLevel]:
         if "numFmt" in props:
             level.fmt = _attr(props["numFmt"], "val") or "decimal"
         if "lvlText" in props:
-            level.text = (_attr(props["lvlText"], "val") or "")[:100]
+            level.text = _one_line((_attr(props["lvlText"], "val") or "")[:100])
         if "lvlPicBulletId" in props or "lvlText" not in props:
             # A picture, or a bullet that doesn't say which: still a bullet.
             level.text = level.text or ("\u2022" if level.fmt == "bullet" else "")
