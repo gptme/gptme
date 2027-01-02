@@ -23,6 +23,10 @@ from test_cli_resume_model_tool_format import (
 
 from gptme.config import ChatConfig, setup_config_from_cli
 from gptme.profiles import get_profile
+from gptme.tools._allowlist import (
+    apply_spec_to_profile_tools,
+    expand_tool_allowlist_presets,
+)
 
 
 @pytest.mark.parametrize("applied", ["at the start", "on a resume"])
@@ -1209,3 +1213,73 @@ def test_excluding_complete_from_the_saved_profiles_list_lasts(tmp_path):
         )
         assert cfg.chat is not None
         assert cfg.chat.tools == ["read", "chats"]
+
+
+@pytest.mark.parametrize("owned_spec", ["", None])
+def test_library_tool_override_of_a_profiles_list_keeps_the_tools_before_it(
+    tmp_path, owned_spec
+):
+    ws, logdir = _start(tmp_path, ANTHROPIC, tool_allowlist="-shell")
+    setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="explorer")
+    assert _saved(logdir)["tools_before_profile"] == ["-shell"]
+    ChatConfig.load_or_create(
+        logdir,
+        cli_config=ChatConfig(tools=["read", "chats"], profile_tool_spec=owned_spec),
+    ).save()
+    expected = ["-shell"] if owned_spec == "" else None
+    assert _saved(logdir).get("tools_before_profile") == expected
+
+
+def test_leaving_a_deleted_profile_never_widens_the_tools(tmp_path):
+    """What it brought can't be checked any more, so its tools stay."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text('name = "custom"\ndescription = "test"\ntools = ["read"]\n')
+    for args in (["--tools=-chats"], ["--agent-profile", "custom"]):
+        run = _run_cli(tmp_path, "-m", "mock/echo", *args, "hi", tools=None)
+        assert run.returncode == 0, run.stderr
+    profile.unlink()
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert _saved(tmp_path / "logs" / "resume-fmt")["tools"] == ["read"]
+
+
+@pytest.mark.parametrize(
+    ("chosen", "change", "expected"),
+    [
+        ("-shell", "+todo", ["-shell,+todo"]),
+        ("-shell", "-chats", ["-shell,chats"]),
+        ("-shell", "+shell", ["+shell"]),
+        ("read,save", "+todo", ["read", "save", "todo"]),
+        ("read,save", "-chats", ["read", "save"]),
+        ("read,save", "-read", ["save"]),
+        ("", "+todo", ["todo"]),
+        ("", "-chats", []),
+        ("read-only", "-chats,+todo", None),
+    ],
+)
+@pytest.mark.parametrize("together", [True, False])
+def test_a_change_to_the_profiles_list_applies_to_the_tools_before_it(
+    tmp_path, chosen, change, expected, together
+):
+    """An excluded tool must not come back because another one was added."""
+    ws, logdir = _start(tmp_path, ANTHROPIC, tool_allowlist=chosen)
+    if expected is None:  # a preset, applied as its own names
+        preset = expand_tool_allowlist_presets([chosen]) or []
+        expected = [t for t in preset if t != "chats"] + ["todo"]
+    if together:
+        setup_config_from_cli(
+            workspace=ws,
+            logdir=logdir,
+            agent_profile="explorer",
+            tool_allowlist=apply_spec_to_profile_tools(
+                change, _profile_tools("explorer")
+            ),
+            profile_tool_spec=change,
+        )
+    else:
+        setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="explorer")
+        setup_config_from_cli(workspace=ws, logdir=logdir, tool_allowlist=change)
+    setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
+    assert _saved(logdir)["tools"] == expected

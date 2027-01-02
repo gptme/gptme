@@ -33,6 +33,7 @@ from ..tools._allowlist import (
     matching_allowlist_tools,
     parse_tool_specs,
     relative_spec_additions,
+    relative_spec_exclusions,
     relative_tool_selector,
     tool_allowlist_deferral,
 )
@@ -185,10 +186,10 @@ def _tools_after_leaving(
     """Whether leaving a profile changes the saved tools, and what to save then.
 
     Only what the profile gave goes: its own list becomes ``before``, the tools
-    it replaced (None: the defaults), and a ``+x``/``-x`` typed on top of it is a
-    newer choice that applies to the defaults. A list the user chose (no
-    ``profile_tool_spec``), or one replaced since (``/tools load``), stays: an
-    explicit restriction is never widened on a guess.
+    it replaced (None: the defaults), and a ``+x``/``-x`` typed on top of it
+    applies to those. A list the user chose (no ``profile_tool_spec``), or one
+    replaced since (``/tools load``), stays: an explicit restriction is never
+    widened on a guess.
     """
     if profile_tool_spec is None:
         return False, saved
@@ -199,7 +200,28 @@ def _tools_after_leaving(
         return False, saved
     if not profile_tool_spec:
         return True, before
-    return True, [canonicalize_relative_spec(profile_tool_spec)]
+    if before is None:
+        return True, [canonicalize_relative_spec(profile_tool_spec)]
+    try:
+        return True, _apply_to_own_tools(profile_tool_spec, before)
+    except ValueError:
+        return False, saved
+
+
+def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
+    """``tools`` with a ``+x``/``-x`` applied, in the form they are saved in."""
+    if relative_tool_selector(tools) is None:
+        # Excluding what the profile had and these tools don't changes nothing.
+        names = {*(expand_tool_allowlist_presets(tools) or []), "complete"}
+        excluded = [t for t in relative_spec_exclusions(spec) if t in names]
+        added = relative_spec_additions(spec)
+        if excluded:
+            spec = "-" + ",".join([*excluded, *(f"+{t}" for t in added)])
+        elif added:
+            spec = "+" + ",".join(added)
+        else:
+            return tools
+    return _saved_form_strict(tools, spec)
 
 
 def _tools_before_profile(
@@ -708,8 +730,7 @@ def setup_config_from_cli(
             agent_profile,
             saved_tools if tools_for_this_run else config.chat.tools,
         )
-        # A +x/-x typed on top of the profile is a newer choice than that list.
-        if existing_chat_config and saved_profile_tool_spec == ""
+        if existing_chat_config and saved_profile_tool_spec is not None
         else None
     )
     # Persist hint for later save() of this live object (auto-naming, etc.).

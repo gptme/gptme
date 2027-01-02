@@ -136,7 +136,7 @@ another profile: its instructions go, and so do the tools it brought. The tools
 you had chosen before that profile come back, or else the defaults. A list you
 typed with ``--tools`` stays, even one identical to the profile's. A change you
 made to the profile's list (``--tools +todo`` or ``-chats``, also when resuming
-without ``--agent-profile``) applies to the default tools from then on. Conversations saved by older versions don't record
+without ``--agent-profile``) applies to those tools from then on. Conversations saved by older versions don't record
 where their tools came from and keep them.
 
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that

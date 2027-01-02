@@ -1290,7 +1290,13 @@ class ChatConfig:
                 config,
                 implicit_watch=cli_config.implicit_watch,
                 profile_tool_spec=cli_config.profile_tool_spec,
-                tools_before_profile=cli_config.tools_before_profile,
+                # Still a profile's list: what it replaced stays known.
+                tools_before_profile=(
+                    config.tools_before_profile
+                    if cli_config.tools_before_profile is None
+                    and cli_config.profile_tool_spec is not None
+                    else cli_config.tools_before_profile
+                ),
             )
 
         # Auto-detect agent if not explicitly set
