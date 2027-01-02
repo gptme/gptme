@@ -626,3 +626,31 @@ def test_comment_on_a_slide_is_not_text_of_the_slide(tmp_path: Path) -> None:
     assert _lines(tmp_path, body, kind="presentation") == [
         *("--- Slide 1 ---", "Results", "[Comments]", "Eva: Too high", "Ask Bo"),
     ]
+
+
+def test_comment_inside_footnote_is_kept(tmp_path: Path) -> None:
+    note = (
+        '<text:note text:note-class="footnote">'
+        "<text:note-citation>1</text:note-citation>"
+        "<text:note-body><text:p>Net"
+        "<office:annotation><dc:creator>Eva</dc:creator>"
+        "<text:p>Check VAT</text:p></office:annotation>"
+        "</text:p></text:note-body></text:note>"
+    )
+    body = f"<text:p>Fee{note}</text:p>"
+    assert _lines(tmp_path, body) == [
+        "Fee[^1]",
+        "[^1]: Net[^c1]",
+        "[^c1]: Comment by Eva: Check VAT",
+    ]
+
+
+def test_struck_paragraph_does_not_split_around_self_showing_link(
+    tmp_path: Path,
+) -> None:
+    body = (
+        '<text:p text:style-name="Old">See '
+        '<text:a xlink:href="https://a.example/t">a.example/t</text:a>'
+        " now</text:p>"
+    )
+    assert _lines(tmp_path, body, _STRUCK) == ["~~See a.example/t now~~"]

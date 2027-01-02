@@ -50,6 +50,7 @@ from .images import on_white
 from .odt_marks import (
     odf_comment,
     ods_comments,
+    odt_link_addresses,
     odt_mark_links,
     odt_mark_struck,
     odt_numberer,
@@ -1981,14 +1982,13 @@ def _odf(r: _ZipReader) -> DocumentText:
         # The styles of content.xml are not for the page parts in styles.xml, which
         # may have others with the same names.
         for part, styles in ((root, (shared, root)), (shared, (shared,))):
-            odt_mark_struck(part, *styles)
-            # After the strikes, which stop at a link that gets an address: the
-            # address is ours, not part of the crossed-out text.
-            odt_mark_links(part, _address_behind, MAX_CHARS // 2)
+            links = odt_link_addresses(part, _address_behind, MAX_CHARS // 2)
+            odt_mark_struck(part, *styles, marked_links=links)
+            odt_mark_links(part, _address_behind, MAX_CHARS // 2, addresses=links)
         odt_numberer(shared, root)(root)
         headers, footers = _odf_headers_footers(shared, root, odt_numberer(shared))
-        notes = odt_take_notes(root, _odf_text)
-        notes += odt_take_comments([*headers, root, *footers], _odf_text)
+        comments = odt_take_comments([*headers, root, *footers], _odf_text)
+        notes = odt_take_notes(root, _odf_text) + comments
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:

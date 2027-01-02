@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, TypeAlias
 from .docx_numbers import _attr, _docx_count, _local, _one_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
     from xml.etree import ElementTree as ET
 
 _MAX_LEVEL = 10  # of a list, as in LibreOffice
@@ -273,7 +273,11 @@ def odt_numberer(
     return number
 
 
-def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
+def odt_mark_struck(
+    root: ET.Element,
+    *parts: ET.Element,
+    marked_links: Collection[ET.Element] | None = None,
+) -> None:
     """Put ``~~`` around text that is crossed out but still in the document."""
     lines: dict[tuple[str | None, str | None], tuple[bool | None, str | None]] = {}
     for part in parts:
@@ -326,7 +330,11 @@ def odt_mark_struck(root: ET.Element, *parts: ET.Element) -> None:
             # A note or a text box has paragraphs of its own.
             if kind not in ("note", "annotation", "frame", "number", "p", "h"):
                 yield from texts(child, inner)
-            if kind == "a" and _shows_address(child):
+            if kind == "a" and (
+                child in marked_links
+                if marked_links is not None
+                else _shows_address(child)
+            ):
                 yield child, "address", None
             yield child, "tail", struck
 
@@ -380,19 +388,37 @@ def _shows_address(link: ET.Element) -> bool:
     )
 
 
-def odt_mark_links(
+def odt_link_addresses(
     root: ET.Element, behind: Callable[[str, str], str], room: int
-) -> None:
-    """Write the address behind the text of each link that does not show it."""
+) -> dict[ET.Element, str]:
+    """Map each link that gets a non-empty address within ``room`` to that address."""
+    addresses: dict[ET.Element, str] = {}
     for link in root.iter():
         if _local(link.tag) != "a" or not _shows_address(link):
             continue
         target = _one_line(_attr(link, "href") or "")
         shown = "".join(_words(link)).strip()
         address = behind(shown, target)
+        if not address:
+            continue
         room -= len(address)
         if room < 0:  # the addresses alone already fill the output
-            return
+            break
+        addresses[link] = address
+    return addresses
+
+
+def odt_mark_links(
+    root: ET.Element,
+    behind: Callable[[str, str], str],
+    room: int,
+    *,
+    addresses: Mapping[ET.Element, str] | None = None,
+) -> None:
+    """Write the address behind the text of each link that does not show it."""
+    if addresses is None:
+        addresses = odt_link_addresses(root, behind, room)
+    for link, address in addresses.items():
         if len(link):
             link[-1].tail = (link[-1].tail or "") + address
         else:
