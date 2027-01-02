@@ -8,6 +8,7 @@ import atexit
 import errno
 import hashlib
 import importlib
+import itertools
 import json
 import logging
 import os
@@ -3596,6 +3597,9 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     # legacy section instead of sending both versions to the model.
     # Scoped to known section kinds: a generic first-line prefix match could
     # drop an unrelated user-authored section that happens to share the header.
+    # The core prompt is never such a section: it holds the user's --system text,
+    # which may start with the same header. Before v0.34.0 a profile was added
+    # after the core prompt; since then it is joined into it.
     SECTION_HEADER_BY_KEY = {"agent_profile": "# Agent Profile:"}
     drop_prefixes = {
         SECTION_HEADER_BY_KEY[key] for key in latest if key in SECTION_HEADER_BY_KEY
@@ -3618,11 +3622,15 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
                     return False
             return True
 
+        startup = list(itertools.takewhile(lambda m: m.role == "system", remaining))
+        # A failed start can log an unpinned error before the core prompt.
+        core = next((m for m in startup if m.pinned), startup[0] if startup else None)
+        sections = {id(m) for m in startup if m is not core}
         remaining = [
             m
-            for i, m in enumerate(remaining)
+            for m in remaining
             if not (
-                i < leading_len
+                id(m) in sections
                 and isinstance(m.content, str)
                 # A prompt that records its profile needs no guess from its text.
                 and "prompt_profile" not in (m.metadata or {})

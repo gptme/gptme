@@ -830,6 +830,39 @@ def test_repeating_saved_profile_keeps_unstamped_custom_system(tmp_path, record)
     assert "EXPLORER mode" in context
 
 
+@pytest.mark.parametrize(
+    ("before", "after"), [("", ""), ("", "NEW-BODY"), ("OLD-BODY", "NEW-BODY")]
+)
+def test_unstamped_custom_system_with_a_profile_heading_is_kept(
+    tmp_path, before, after
+):
+    """``--system`` text that starts like a profile section still reaches the model."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+
+    def write_profile(body: str) -> None:
+        (profiles / "custom.toml").write_text(
+            'name = "custom"\ndescription = "CLI regression"\n'
+            + (f'system_prompt = "{body}"\n' if body else "")
+        )
+
+    write_profile(before)
+    profile = ["--agent-profile", "custom"]
+    custom = "# Agent Profile: custom\n\nMY RULES"
+    start = ["-m", "mock/echo", *profile, "--system", custom]
+    first = _run_cli(tmp_path, *start, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+
+    write_profile(after)
+    for args in ([], profile, []):
+        again = _run_cli(tmp_path, *args, "again", tools=None)
+        assert again.returncode == 0, again.stderr
+        context = _provider_context(tmp_path)
+        assert "MY RULES" in context
+        assert after in context
+
+
 def test_switching_profile_on_an_unstamped_log_still_replaces_it(tmp_path):
     """A different ``--agent-profile`` still replaces a prompt without the stamp."""
     custom = "MY RULES stay"
