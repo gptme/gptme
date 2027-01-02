@@ -185,3 +185,32 @@ def test_acp_load_keeps_profile_read_only(tmp_path):
     agent._cleanup_session("reviewed")
     assert "reviewed" not in agent._read_only_sessions
     set_read_only_session(False)
+
+
+def test_acp_load_fails_closed_when_profile_cannot_be_read(tmp_path):
+    """An unreadable profile loads the session read-only and keeps the workspace."""
+    pytest.importorskip("acp")
+    from gptme.acp.agent import GptmeAgent
+
+    _conversation("unreadable", tmp_path, "reviewer")
+    agent = GptmeAgent()
+    agent._tools = list(init_tools(["read", "shell", "save"], include_mcp=False))
+
+    async def run():
+        agent._conn = MagicMock(session_update=AsyncMock())
+        with (
+            patch(
+                "gptme.acp.agent.is_read_only_profile", side_effect=OSError("denied")
+            ),
+            patch.object(
+                agent, "_create_session_mcp_tools", AsyncMock(return_value=([], {}))
+            ),
+        ):
+            # No cwd from the client: it falls back to the saved workspace.
+            assert await agent.load_session(session_id="unreadable", cwd="")
+
+    asyncio.run(run())
+    assert "unreadable" in agent._read_only_sessions
+    assert {t.name for t in agent._session_tools["unreadable"]} == {"read"}
+    assert agent._registry.get("unreadable").cwd == str(tmp_path.resolve())
+    agent._cleanup_session("unreadable")

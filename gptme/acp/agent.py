@@ -2564,13 +2564,25 @@ class GptmeAgent:
             return None
 
         read_only = False
+        chat_config = None
         try:
             chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
-            read_only = is_read_only_profile(chat_config.agent_profile)
             if not cwd and chat_config.workspace:
                 cwd = str(chat_config.workspace)
         except Exception as e:
             logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+        if chat_config is not None:
+            try:
+                read_only = is_read_only_profile(chat_config.agent_profile)
+            except Exception as e:
+                # Fail closed: a profile we cannot read may be read-only.
+                logger.warning(
+                    "load_session: cannot read profile %r for %s, loading read-only: %s",
+                    chat_config.agent_profile,
+                    session_id[:16],
+                    e,
+                )
+                read_only = True
 
         # Cancellation clears the model along with the session. Reapply the
         # workspace override before preparing tools or sending the open banner.
