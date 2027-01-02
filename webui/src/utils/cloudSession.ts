@@ -64,7 +64,7 @@ export function isSignInEnded(client: CloudClient, response: Response, body: unk
   if (status !== 401 || !hasAppPass(client)) return false;
   // Production's gateway answers a refused pass with its own HTML page, so the code never arrives.
   const type = response.headers?.get('Content-Type');
-  if (type && !type.includes('json')) return true;
+  if (type?.includes('text/html')) return true;
   const code = (body as { error?: unknown } | null)?.error;
   return code === 'token_revoked' || code === 'token_expired' || code === 'invalid_token';
 }

@@ -256,9 +256,10 @@ describe('the pass of the app for gptme.ai', () => {
     expect(client.lastConnectionResult$.get()).toMatchObject({ ok: false, message: ENDED });
   });
 
-  it('does not take a 401 in JSON without a reason for the end, and not an HTML 403', async () => {
+  it('does not take a 401 in JSON or plain text without a reason for the end, and not an HTML 403', async () => {
     for (const [status, type] of [
       [401, 'application/json'],
+      [401, 'text/plain'],
       [403, 'text/html'],
     ] as const) {
       global.fetch = fetchMock = jest.fn().mockResolvedValue({
