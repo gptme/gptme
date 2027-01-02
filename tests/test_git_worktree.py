@@ -611,6 +611,73 @@ def test_cleanup_keeps_a_recreated_branch_when_head_reflog_is_gone(
     assert "sub" in contained
 
 
+def test_cleanup_does_not_keep_an_untouched_branch_from_another_worktree(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Opening from another worktree's commit is not new work of its own."""
+    feature = create_worktree(
+        git_repo, branch_name="feature", worktree_base=tmp_path / "wts"
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "feature"],
+        cwd=feature,
+        check=True,
+    )
+    primary = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    opened = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=feature,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert opened != primary
+
+    sub = create_worktree(feature, branch_name="sub", worktree_base=tmp_path / "wts")
+    assert cleanup_worktree(sub, git_repo, keep_branch_if_changed=True) is None
+    branches = subprocess.run(
+        ["git", "branch", "--format=%(refname:short)"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "sub" not in branches
+
+
+def test_old_marker_does_not_use_the_primary_worktree_head(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """A marker with only the branch name does not compare against primary HEAD."""
+    feature = create_worktree(
+        git_repo, branch_name="feature", worktree_base=tmp_path / "wts"
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "feature"],
+        cwd=feature,
+        check=True,
+    )
+    sub = create_worktree(feature, branch_name="sub", worktree_base=tmp_path / "wts")
+    git_dir = Path(
+        subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=sub,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    (git_dir / "gptme-created-branch").write_text("sub\n", encoding="utf-8")
+
+    assert cleanup_worktree(sub, git_repo, keep_branch_if_changed=True) is None
+
+
 def test_cleanup_keeps_the_folder_when_commits_cannot_be_saved(
     git_repo: Path, tmp_path: Path
 ) -> None:

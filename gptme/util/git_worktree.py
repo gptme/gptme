@@ -632,12 +632,51 @@ def create_worktree(
     )
 
     try:
-        _worktree_branch_marker(worktree_path).write_text(branch_name, encoding="utf-8")
+        marker = _worktree_branch_marker(worktree_path)
+        # The second line is the commit this worktree was opened on. Cleanup
+        # compares against it. The primary worktree's HEAD is a different
+        # commit when this was called from another worktree. The branch name
+        # is still recorded when that commit cannot be read.
+        body = branch_name
+        try:
+            opened = subprocess.run(
+                [*git_inspect_cmd(), "rev-parse", "--verify", "HEAD^{commit}"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+                env=git_inspect_env(),
+            ).stdout.strip()
+            if opened:
+                body = f"{branch_name}\n{opened}\n"
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            pass
+        marker.write_text(body, encoding="utf-8")
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.warning(f"Could not record worktree branch ownership: {e}")
 
     logger.info(f"Created git worktree at {worktree_path} (branch: {branch_name})")
     return worktree_path
+
+
+def _opening_commit(worktree_path: Path) -> str | None:
+    """The commit this worktree was created from, if the marker recorded one.
+
+    The first line is the branch name. A marker written before the opening
+    commit was recorded has no second line.
+    """
+    try:
+        lines = (
+            _worktree_branch_marker(worktree_path)
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    if len(lines) < 2 or not lines[1].strip():
+        return None
+    return lines[1].strip()
 
 
 def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
@@ -676,30 +715,15 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
 
     # A recreated branch's reflog starts at the new tip, and deleting HEAD's
     # log makes `git reflog HEAD` show that same line. Neither is the commit
-    # this worktree was opened on. The main worktree's HEAD is: a commit it
-    # does not contain was made here.
-    main_head = ""
+    # this worktree was opened on, and neither is the primary worktree's HEAD
+    # when the caller was another worktree. The marker records that commit.
+    # An older marker has no second line: fall back to has_changes.
+    opened = _opening_commit(worktree_path)
 
     def already_here(commit: str) -> bool:
-        nonlocal main_head
-        if not main_head:
-            common = git(
-                "rev-parse", "--path-format=absolute", "--git-common-dir"
-            ).stdout.strip()
-            main_head = (
-                git(
-                    "--git-dir",
-                    common,
-                    "rev-parse",
-                    "--verify",
-                    "HEAD^{commit}",
-                    ok=(0, 1),
-                ).stdout.strip()
-                or "-"
-            )
-        if main_head == "-":
-            return False
-        return contains(main_head, commit)
+        if not opened:
+            return True
+        return contains(opened, commit)
 
     owned_ref = f"refs/heads/{owned}"
     head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
@@ -707,6 +731,9 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
     if head_ref == owned_ref:
         if has_changes(worktree_path) or not already_here(head):
             return owned
+        # A commit made while detached, then left by checking this branch out
+        # again, sits only in the HEAD reflog. That is also where an amend or
+        # a rebase leaves the commit it replaced, so it is not kept.
         return None
     tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
     # A renamed branch takes its reflog along. Without one, assume commits.
@@ -803,10 +830,14 @@ def cleanup_worktree(
     # basename nor the current HEAD identifies the branch gptme created.
     branch_name: str | None = None
     try:
-        branch_name = (
-            _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").strip()
-            or None
+        marker_lines = (
+            _worktree_branch_marker(worktree_path)
+            .read_text(encoding="utf-8")
+            .splitlines()
         )
+        # First line only. A second line is the opening commit, not the name.
+        branch_name = marker_lines[0].strip() if marker_lines else ""
+        branch_name = branch_name or None
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(
             f"Worktree branch ownership unavailable; leaving branch refs alone: {e}"
