@@ -218,6 +218,16 @@ def test_damaged_numbering_still_reads_the_text(tmp_path):
         ("https://a.example/report", "report", "report (https://a.example/report)"),
         ("https://www.a.example/", "a.example", "a.example"),
         ("mailto:ann@a.example", "ann@a.example", "ann@a.example"),
+        ("mailto:ann@a.example", "Mail (ann@a.example).", "Mail (ann@a.example)."),
+        # The address is part of another one: the reader must see where it leads.
+        *(
+            ("https://a.example", label, f"{label} (https://a.example)")
+            for label in (
+                "https://a.example.evil.test",
+                "https://not-a.example",
+                "https://a.example/login",
+            )
+        ),
     ],
 )
 def test_links_show_where_they_lead(tmp_path, link, label, shown):
@@ -513,3 +523,18 @@ def test_cyclic_numbering_style_link_still_reads_text(tmp_path: Path) -> None:
         '<w:numId w:val="1"/></w:numPr></w:pPr></w:style>',
     )
     assert _lines(path) == ["- read me"]
+
+
+@pytest.mark.parametrize("style", ["", "ListParagraph"])
+def test_level_without_a_label_gets_no_bullet(tmp_path: Path, style: str) -> None:
+    """Word draws nothing in front of it. Real bullets stay."""
+    path = _word(
+        tmp_path / "none.docx",
+        _p("plain", 1, 0, style) + _p("point", 1, 1, style) + _p("unknown", 9),
+        numbering=_abstract(0, _level(0, "none", ""), _level(1, "bullet", "\uf0b7"))
+        + _num(1, 0),
+    )
+    assert _lines(path) == ["plain", "  - point", "- unknown"]
+    convert_file(path, tmp_path / "none.md")
+    converted = (tmp_path / "none.md").read_text().splitlines()
+    assert [line for line in converted if line] == ["plain", "- point", "- unknown"]

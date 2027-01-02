@@ -760,6 +760,20 @@ def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
     }
 
 
+def _bare_address(text: str) -> str:
+    """An address without the parts that people leave out when they write it."""
+    return re.sub(r"^(mailto:|https?://)?(www\.)?", "", text).rstrip("/")
+
+
+def _docx_shows_address(shown: str, target: str) -> bool:
+    """Whether the link text has the whole address, not one that only contains it.
+
+    ``https://a.example.evil.test`` does not show that a link leads to ``a.example``.
+    """
+    words = (word.strip("()[]<>\"',;:.") for word in shown.split())
+    return _bare_address(target) in map(_bare_address, (shown, *words))
+
+
 def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
     """Write the address behind the text of each link that does not show it."""
     room = MAX_CHARS  # one long address can be used by any number of links
@@ -769,8 +783,7 @@ def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
         target = targets.get(_attr(link, "id") or "", "")
         texts = [e for e in _docx_live(link) if _local(e.tag) == "t" and e.text]
         shown = "".join(e.text or "" for e in texts).strip()
-        bare = re.sub(r"^(mailto:|https?://)?(www\.)?", "", target).rstrip("/")
-        if not shown or not bare or bare in shown:
+        if not shown or not target or _docx_shows_address(shown, target):
             continue
         room -= len(target)
         if room < 0:
@@ -1328,11 +1341,16 @@ def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
     num_id, _ = _docx_num_pr(p)
     para.number = p.get(_DOCX_NUMBER, "")
     para.level = int(p.get(_DOCX_LEVEL, "0"))
-    # numId 0 takes the paragraph out of the list its style puts it in.
-    para.is_list = num_id != "0" and (
-        "list" in style
-        or _DOCX_LEVEL in p.attrib
-        or _docx_prop(p, "pPr", "numPr") is not None
+    # numId 0 takes the paragraph out of the list its style puts it in. A level
+    # that draws an empty number shows no marker in Word, so it gets no bullet.
+    para.is_list = (
+        num_id != "0"
+        and p.get(_DOCX_NUMBER) != ""
+        and (
+            "list" in style
+            or _DOCX_LEVEL in p.attrib
+            or _docx_prop(p, "pPr", "numPr") is not None
+        )
     )
     return para
 
