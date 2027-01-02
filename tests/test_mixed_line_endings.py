@@ -254,6 +254,14 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         (b"a\nx\nx\r\nb\n", "a\nx\nx\nb", "A\nx\nb", None),
         (b"x\r\ny\n", "x\n", "x\nx\n", None),
         (b"a\nx\r\ny\n", "a\nx\ny", "A\nx\nx\ny", None),
+        # Mixed-ending count changes remain conservatively refused even when
+        # the replacement spells CRLF explicitly (not an ending-conversion API).
+        (b"a\nb\r\n", "a\nb\n", "A\r\nB\r\nC\r\n", None),
+        # Equal first/last endings do not rule out a different middle copy.
+        (b"x\nx\r\nx\n", "x\nx\nx\n", "x\n", None),
+        (b"a\nx\nx\r\nx\nb\n", "a\nx\nx\nx\nb", "A\nx\nB", None),
+        # Keeping every duplicate in order preserves even their mixed endings.
+        (b"x\nx\r\nx\nb\n", "x\nx\nx\nb", "x\nx\nx\nB", b"x\nx\r\nx\nB\n"),
         # The same repeated-line edits are safe when both readings agree.
         (b"x\nx\nb\n", "x\nx\nb", "x\nb", b"x\nb\n"),
         (b"x\ny\n", "x\n", "x\nx\n", b"x\nx\ny\n"),

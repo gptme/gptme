@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 
 
@@ -201,8 +202,26 @@ def _restore_lines(
     line they replace (one for one, or all the same ending). A new line ending
     in CR is an explicit CRLF, unless it replaces a line with a literal CR.
     """
+    opcodes = _line_opcodes(old, new, reverse=reverse)
+    possible_endings: dict[str, set[str]] = {}
+    for line, ending in zip(old, endings, strict=True):
+        possible_endings.setdefault(line, set()).add(ending)
+    old_counts, new_counts = Counter(old), Counter(new)
+    kept_counts = Counter(
+        line for tag, i1, i2, _, _ in opcodes if tag == "equal" for line in old[i1:i2]
+    )
+    # First/last alignments can agree while an interior copy has another ending.
+    # Mixed-ending duplicates are safe only when every copy is kept in order;
+    # otherwise conservatively refuse rather than pick one of those copies.
+    if any(
+        len(options) > 1
+        and new_counts[line]
+        and not (old_counts[line] == kept_counts[line] == new_counts[line])
+        for line, options in possible_endings.items()
+    ):
+        raise ValueError(_AMBIGUOUS_ENDINGS)
     restored = []
-    for tag, i1, i2, j1, j2 in _line_opcodes(old, new, reverse=reverse):
+    for tag, i1, i2, j1, j2 in opcodes:
         if tag == "delete":
             continue
         block = new[j1:j2]
