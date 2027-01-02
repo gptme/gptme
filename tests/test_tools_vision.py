@@ -183,12 +183,10 @@ class TestViewImageModes:
             assert attached.format == ("JPEG" if large else "PNG")
             assert attached.mode == ("RGB" if large else "P")
             if large:
-                # JPEG drops alpha, retaining palette colors even at alpha 0/128,
-                # consistently with the existing RGBA compression policy.
-                for point, expected in [
-                    ((300, 500), (255, 0, 0)),
-                    ((900, 500), (0, 0, 255)),
-                ]:
+                # JPEG has no alpha: see-through parts are shown on white.
+                left = (255, 0, 0) if transparency is None else (255, 255, 255)
+                right = (127, 127, 255) if transparency == b"\x00\x80" else (0, 0, 255)
+                for point, expected in [((300, 500), left), ((900, 500), right)]:
                     actual = attached.getpixel(point)
                     assert isinstance(actual, tuple)
                     assert all(abs(a - b) <= 3 for a, b in zip(actual, expected))
@@ -200,6 +198,55 @@ class TestViewImageModes:
         assert set(tmp_path.iterdir()) == {source, output}
         vision._cleanup_temp_files()
         assert set(tmp_path.iterdir()) == {source}
+
+    def test_large_transparent_diagram_is_shown_on_white(self, tmp_path: Path) -> None:
+        """Black on transparent must not reach the model as a black picture."""
+        img = Image.new("RGBA", (1200, 1000), (0, 0, 0, 0))
+        img.paste((0, 0, 0, 255), (600, 0, 1200, 1000))
+        source = tmp_path / "diagram.png"
+        img.save(source, compress_level=0)
+
+        output = view_image(source).files[0]
+
+        assert isinstance(output, Path)
+        with Image.open(output) as attached:
+            assert attached.format == "JPEG"
+            grey = attached.convert("L")
+        assert grey.getpixel((300, 500)) == pytest.approx(255, abs=3)
+        assert grey.getpixel((900, 500)) == pytest.approx(0, abs=3)
+
+    @pytest.mark.parametrize(("name", "size"), [("a.tif", 300), ("a.png", 1200)])
+    def test_16bit_scan_keeps_its_greys(
+        self, tmp_path: Path, name: str, size: int
+    ) -> None:
+        img = Image.new("I;16", (size, size), 0x8000)
+        img.paste(0x2000, (0, 0, size // 2, size))
+        source = tmp_path / name
+        img.save(source, compress_level=0)
+
+        output = view_image(source).files[0]
+
+        assert isinstance(output, Path)
+        with Image.open(output) as attached:
+            grey = attached.convert("L")
+        assert grey.getpixel((size // 4, size // 2)) == pytest.approx(0x20, abs=3)
+        assert grey.getpixel((size * 3 // 4, size // 2)) == pytest.approx(0x80, abs=3)
+
+    @pytest.mark.parametrize("mode", ["I", "I;16"])
+    @pytest.mark.parametrize(
+        ("value", "shown"), [(200, 200), (300, 150), (4000, 250), (60000, 234)]
+    )
+    def test_deep_greyscale_is_neither_black_nor_clipped(
+        self, tmp_path: Path, mode: str, value: int, shown: int
+    ) -> None:
+        source = tmp_path / "counts.tif"
+        Image.new(mode, (100, 100), value).save(source)
+
+        output = view_image(source).files[0]
+
+        assert isinstance(output, Path)
+        with Image.open(output) as attached:
+            assert attached.convert("L").getpixel((50, 50)) == shown
 
     def test_palette_alpha_survives_normalizing(self, tmp_path: Path) -> None:
         """A misnamed palette PNG is re-encoded and must stay see-through."""

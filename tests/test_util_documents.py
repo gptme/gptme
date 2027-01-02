@@ -3,6 +3,7 @@
 import zipfile
 import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1439,6 +1440,42 @@ def test_scan_reaches_a_model_that_can_see_as_pictures(tmp_path, monkeypatch, vi
     )
     for file in pictures:
         assert Image.open(file).size == (600, 800)
+
+
+def test_scan_with_a_transparency_mask_is_shown_on_white(tmp_path):
+    from PIL import Image
+    from pypdf import PdfWriter
+    from pypdf.generic import NameObject, StreamObject
+
+    from gptme.util.documents import pdf_page_images
+
+    path = _scan(tmp_path / "masked.pdf", pages=1)
+    writer = PdfWriter(clone_from=path)
+    resources: Any = writer.pages[0]["/Resources"]
+    ((name, reference),) = resources["/XObject"].items()
+    picture = reference.get_object()
+    width, height = picture["/Width"], picture["/Height"]
+    # The picture itself is black; the mask shows only its right half.
+    half = width // 2
+    black = StreamObject()
+    black.set_data(b"\0" * (width * height))
+    mask = StreamObject()
+    mask.set_data((b"\0" * half + b"\xff" * (width - half)) * height)
+    for stream in (black, mask):
+        for key in ("/Type", "/Subtype", "/Width", "/Height"):
+            stream[NameObject(key)] = picture[key]
+        stream[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+        stream[NameObject("/BitsPerComponent")] = type(width)(8)
+    black[NameObject("/SMask")] = writer._add_object(mask)
+    resources["/XObject"][name] = writer._add_object(black)
+    writer.write(path)
+
+    (shown,) = pdf_page_images(path)
+
+    with Image.open(shown) as image:
+        grey = image.convert("L")
+    assert grey.getpixel((width // 4, height // 2)) == pytest.approx(255, abs=5)
+    assert grey.getpixel((width * 3 // 4, height // 2)) == pytest.approx(0, abs=5)
 
 
 def test_read_tool_attaches_a_scan(tmp_path):
