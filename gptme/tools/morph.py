@@ -26,7 +26,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    file_newline,
+    detect_newline,
     get_path,
     read_text_lf,
 )
@@ -231,6 +231,33 @@ def _normalize_response(response: str, source: str) -> str:
     return "\n".join(lines)
 
 
+def _mixed_ending_output(raw: str, source: str, text: str) -> str | None:
+    """Preserve separators for in-place replacements only.
+
+    A whole-file response has no edit spans. If a changed line occurs on
+    the other side, it may have moved, even when the line count is unchanged.
+    """
+    # A trailing empty split field is a terminator, not an extra line.
+    if source.endswith("\n") != text.endswith("\n"):
+        return None
+    before = source.removesuffix("\n").split("\n")
+    after = text.removesuffix("\n").split("\n")
+    if len(before) != len(after) or "\r" in source or "\r" in text:
+        return None
+    old_lines, new_lines = set(before), set(after)
+    for old, new in zip(before, after, strict=True):
+        if old != new and (old in new_lines or new in old_lines):
+            return None
+
+    physical = raw.split("\n")
+    if text.endswith("\n"):
+        after.append("")
+    for i in range(len(after) - 1):
+        if physical[i].endswith("\r"):
+            after[i] += "\r"
+    return "\n".join(after)
+
+
 def execute_morph_impl(
     content: str,
     path: Path | None,
@@ -247,7 +274,9 @@ def execute_morph_impl(
             return
 
         # Read current content to verify it hasn't changed
-        current_content = read_text_lf(path)
+        data = path.read_bytes()
+        raw = data.decode("utf-8")
+        current_content = raw.replace("\r\n", "\n")
 
         # Verify that the file hasn't changed since we generated the patch
         if current_content != expected_original_content:
@@ -266,6 +295,21 @@ def execute_morph_impl(
             )
             return
 
+        if 0 < data.count(b"\r\n") < data.count(b"\n"):
+            preserved = _mixed_ending_output(raw, current_content, text)
+            if preserved is None:
+                yield Message(
+                    "system",
+                    "Morph: ambiguous mixed line endings. No changes written. "
+                    "Use hashline_edit with explicit line numbers.",
+                )
+                return
+            output = preserved
+            newline = ""
+        else:
+            output = text
+            newline = detect_newline(data)
+
         # Generate diff for feedback
         diff_lines = list(
             difflib.unified_diff(
@@ -277,12 +321,10 @@ def execute_morph_impl(
             )
         )
 
-        # Write the edited content back to file, keeping its line endings
-        newline = file_newline(path)
         # Validate UTF-8 before touching the file, then replace it atomically so an
         # encode error or a full disk cannot leave the target truncated.
-        text.encode("utf-8")
-        write_text_preserving_original(path, text, newline=newline)
+        output.encode("utf-8")
+        write_text_preserving_original(path, output, newline=newline)
 
         # Provide detailed success message with diff
         if diff_lines:

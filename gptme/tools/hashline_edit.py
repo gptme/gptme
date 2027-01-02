@@ -61,8 +61,7 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    file_newline,
-    read_text_lf,
+    detect_newline,
 )
 
 if TYPE_CHECKING:
@@ -320,7 +319,9 @@ def _collect_content(lines: list[str], start_idx: int) -> tuple[int, list[str]]:
 # ---------------------------------------------------------------------------
 
 
-def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
+def _apply_operations(
+    content: str, ops: list[HashlineOp], *, raw: bytes | None = None
+) -> str:
     """Apply *ops* to *content*, resolving all line references before mutating.
 
     Line numbers reference the ORIGINAL content.  Operations are applied
@@ -336,13 +337,25 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
     if content.startswith("\ufeff"):
         # The byte order mark belongs to the file, not to its first line, which an
         # operation can replace, move or put another line before.
-        return keep_bom(content, _apply_operations(content[1:], ops))
+        return keep_bom(content, _apply_operations(content[1:], ops, raw=raw))
     # Line boundaries match str.splitlines() (and therefore the read tool's line
     # numbers), but every original line keeps its own terminator. Rejoining with
     # "\n" would turn untouched "\f", "\v", "\x85", lone "\r", ... into newlines.
     file_lines, original_endings = _split_keep_endings(content)
+    newline = "\n"
+    if raw is not None:
+        # Keep read's line numbers. Splitting raw text directly would count a
+        # content CR followed by CRLF as two separate lines.
+        newline = detect_newline(raw)
+        physical = iter(raw.split(b"\n"))
+        for i, ending in enumerate(original_endings):
+            if ending.endswith("\n") and next(physical).endswith(b"\r"):
+                original_endings[i] = ending[:-1] + "\r\n"
     total = len(file_lines)
     final_ending = original_endings[-1] if original_endings else ""
+    if final_ending == "\r\r\n":
+        # An appended line inherits the separator, never the preceding content CR.
+        final_ending = "\r\n"
     # None marks a line without an original terminator (new content).
     endings: list[str | None] = list(original_endings)
 
@@ -510,6 +523,18 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
             new_endings = [None] * len(new_lines)
         if op.kind == "replace":
             replaced_endings = endings[s:e]
+            if raw is not None and op.resolved_register_lines is None:
+                # The closing separator belongs to the record, not to its
+                # internal lines (e.g. LF inside a CRLF-terminated CSV row).
+                internal = set(replaced_endings[:-1])
+                if "\r\r\n" in replaced_endings and (e - s > 1 or len(new_lines) > 1):
+                    raise ValueError("ambiguous content CR in multiline replacement")
+                if internal and len(new_lines) > 1:
+                    if internal not in ({"\n"}, {"\r\n"}):
+                        raise ValueError(
+                            "ambiguous line endings in multiline replacement"
+                        )
+                    new_endings[:-1] = [replaced_endings[0]] * (len(new_lines) - 1)
             file_lines[s:e] = new_lines
             endings[s:e] = new_endings
             # New content inherits the terminator of the line it replaces. Without
@@ -518,9 +543,9 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
             # (e.g. turning a lone "\r" inside a string literal into "\n").
             if (
                 new_lines
-                and new_lines[-1] != ""
                 and new_endings[-1] is None
                 and replaced_endings
+                and (new_lines[-1] or replaced_endings[-1] in ("\n", "\r\n"))
             ):
                 endings[s + len(new_lines) - 1] = replaced_endings[-1]
         elif op.kind == "insert_before":
@@ -541,16 +566,21 @@ def _apply_operations(content: str, ops: list[HashlineOp]) -> str:
             # An originally unterminated file stays unterminated. Otherwise a
             # surviving or moved line keeps its own separator ("a\fb\n" minus
             # "b" is "a\f"); new content takes the file's final terminator.
-            parts.append(line + (ending or final_ending if final_ending else ""))
+            if final_ending:
+                parts.append(line + (ending or final_ending))
+            else:
+                # Drop the separator, but keep any literal CR before it.
+                parts.append(line + ("\r" if ending == "\r\r\n" else ""))
         else:
             # New lines, and an unterminated last line that is no longer last,
-            # get "\n".
-            parts.append(line + (ending or "\n"))
-    # Adjacent CR and LF from distinct logical lines become one CRLF break.
+            # take the file's default newline.
+            parts.append(line + (ending or newline))
+    # A blank CRLF line also becomes LF when read back, so either kind of
+    # blank line can collapse with a preceding lone CR.
     # Reject rather than rewrite an untouched separator or lose a blank line
     # in the LF representation of the edited file.
     if any(
-        left.endswith("\r") and right.startswith("\n")
+        left.endswith("\r") and right.startswith(("\n", "\r\n"))
         for left, right in zip(parts, parts[1:])
     ):
         raise ValueError(
@@ -889,7 +919,9 @@ def execute_hashline_edit(
         return
 
     try:
-        live_content = read_text_lf(resolved)
+        raw = resolved.read_bytes()
+        live_content = raw.decode("utf-8").replace("\r\n", "\n")
+        mixed = 0 < raw.count(b"\r\n") < raw.count(b"\n")
     except (UnicodeDecodeError, PermissionError, OSError) as e:
         yield Message("system", f"hashline_edit: cannot read file: {e}")
         return
@@ -921,7 +953,15 @@ def execute_hashline_edit(
     # edit silently overwrite the wrong lines.
     assert snapshot_content is not None
     merge_recovered = False
+    physical_output = None
     if live_content != snapshot_content:
+        if mixed:
+            yield Message(
+                "system",
+                "hashline_edit: mixed-ending file changed since snapshot. "
+                "Read the file again before editing.",
+            )
+            return
         # Phase 2: attempt 3-way merge recovery so concurrent external changes
         # are preserved rather than forcing an unconditional re-read.
         # Limitation: merge is purely textual — semantic interactions between
@@ -948,7 +988,11 @@ def execute_hashline_edit(
     else:
         # Apply operations normally — file is unchanged since snapshot.
         try:
-            updated = _apply_operations(live_content, ops)
+            if mixed or b"\r\r\n" in raw:
+                physical_output = _apply_operations(live_content, ops, raw=raw)
+                updated = physical_output.replace("\r\n", "\n")
+            else:
+                updated = _apply_operations(live_content, ops)
         except ValueError as e:
             yield Message("system", f"hashline_edit: {e}")
             return
@@ -971,6 +1015,15 @@ def execute_hashline_edit(
         and confirm_result.edited_content is not None
     ):
         edited = confirm_result.edited_content
+        if mixed and edited != updated:
+            yield Message(
+                "system",
+                "hashline_edit: edited preview has ambiguous mixed line endings. "
+                "Retry with explicit line operations.",
+            )
+            return
+        if not mixed:
+            physical_output = None
         if "\r\n" in updated:
             # A CRLF-only edit of a mixed preview is ambiguous: its CRs could
             # be editor separators rather than file content. Do not double them.
@@ -993,11 +1046,11 @@ def execute_hashline_edit(
     # Re-read before every write: ordinary and merge-recovered targets can both
     # change while confirmation is open, including when the user edits the preview.
     try:
-        post_confirm_content = read_text_lf(resolved)
+        post_confirm_content = resolved.read_bytes()
     except (UnicodeDecodeError, PermissionError, OSError) as e:
         yield Message("system", f"hashline_edit: cannot re-read file before write: {e}")
         return
-    if post_confirm_content != live_content:
+    if post_confirm_content != raw:
         yield Message(
             "system",
             f"hashline_edit: file changed again during confirmation for {resolved}. "
@@ -1008,10 +1061,13 @@ def execute_hashline_edit(
     # Write via the shared atomic writer (stage beside the target, then
     # os.replace), keeping the file's line endings. Like patch/save, it refuses
     # hard-linked targets instead of silently splitting them from their aliases.
-    # Expand LF to the target ending without stripping content CRs.
     try:
-        newline = file_newline(resolved)
-        write_text_preserving_original(resolved, updated, newline=newline)
+        if physical_output is not None:
+            write_text_preserving_original(resolved, physical_output, newline="")
+        else:
+            write_text_preserving_original(
+                resolved, updated, newline=detect_newline(raw)
+            )
     except (UnicodeEncodeError, ValueError, OSError) as e:
         yield Message("system", f"hashline_edit: write failed: {e}")
         return
