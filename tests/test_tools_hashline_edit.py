@@ -885,7 +885,7 @@ class TestExecuteHashlineEdit:
     ):
         """Trailing spaces on the final '+' line must survive the edit."""
         f = tmp_path / "f.txt"
-        f.write_text("alpha\nbeta\n")
+        f.write_bytes(b"alpha\nbeta\n")
         tag = store_snapshot(str(f.resolve()), f.read_text())
         block = f"[{f.resolve()}#{tag}]\nPUT 2.=2:\n+s = '''end   "
         if trailing_newline:
@@ -1960,3 +1960,92 @@ def test_edit_of_the_first_line_keeps_the_byte_order_mark(tmp_path, ops, expecte
 
     assert "applied" in msgs[-1], msgs
     assert path.read_bytes() == ("\ufeff" + expected).encode()
+
+
+@pytest.mark.parametrize(
+    ("original", "ops", "expected"),
+    [
+        (
+            b'h\r\n1,"x\ny"\r\n2,z\r\n',
+            'PUT 2.=3:\n+1,"p\n+q\n+r"',
+            b'h\r\n1,"p\nq\nr"\r\n2,z\r\n',
+        ),
+        (
+            b"start\nx\nx\r\nend\n",
+            "PUT 1.=1:\n+START\nCUT 2.=2\nPUT 4.=4:\n+END",
+            b"START\nx\r\nEND\n",
+        ),
+        (
+            b'id,name\r\n1,"a\nb"\r\n2,c\n',
+            'PUT 2.=3:\n+1,"ab"',
+            b'id,name\r\n1,"ab"\r\n2,c\n',
+        ),
+        (
+            b"id,name\r\n1,a\n2,c\r\n3,d",
+            'PUT 2.=2:\n+1,"a\n+b"',
+            b'id,name\r\n1,"a\r\nb"\n2,c\r\n3,d',
+        ),
+        (b"a\nb\r\r\nc\n", "PUT <2:\n+new\nPUT 3.=3:\n+C", b"a\nnew\nb\r\r\nC\n"),
+        (b"a\nb\r\r\n", "PUT >2:\n+new", b"a\nb\r\r\nnew\r\n"),
+        (b"a\r\nb\r\r\n", "PUT >2:\n+new", b"a\r\nb\r\r\nnew\r\n"),
+        (b"a\nb\r\r\nc", "CUT 3.=3", b"a\nb\r"),
+        (b"a\nb\r\nc\n", "PUT 2.=2:\n+", b"a\n\r\nc\n"),
+        (b"a\nx\r\nb\nc", "CUT 2.=2 @r\nPUT >3 @r", b"a\nb\nx\r\nc"),
+    ],
+)
+def test_hashline_mixed_endings(
+    tmp_path: Path, original: bytes, ops: str, expected: bytes
+):
+    path = tmp_path / "data.csv"
+    path.write_bytes(original)
+    list(execute_read(None, [str(path)], None))
+    key = str(path.resolve())
+    tag = get_stored_tag(key)
+    assert tag is not None
+    block = f"[{key}#{tag}]\n{ops}\n"
+    msgs = _msgs(execute_hashline_edit(block, [str(path)], None))
+    assert "applied" in msgs[-1], msgs
+    assert path.read_bytes() == expected
+    new_tag = get_stored_tag(key)
+    assert new_tag is not None
+    assert lookup_snapshot(key, new_tag) == (True, read_text_lf(path))
+
+
+@pytest.mark.parametrize(
+    "mode", ["stale", "edit", "concurrent", "literal-cr", "uniform-cr"]
+)
+def test_hashline_ambiguous_endings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+):
+    from gptme.hooks import ConfirmationResult
+
+    path = tmp_path / "file.txt"
+    original = b"a\nb\r\r\nc\n"
+    if mode == "uniform-cr":
+        original = b"a\r\nb\r\r\nc\r\n"
+    path.write_bytes(original)
+    list(execute_read(None, [str(path)], None))
+    key = str(path.resolve())
+    tag = get_stored_tag(key)
+    assert tag is not None
+    ops = "PUT 1.=1:\n+A"
+    if mode == "stale":
+        path.write_bytes(b"changed\nb\r\r\nc\n")
+    if mode in ("literal-cr", "uniform-cr"):
+        ops = "PUT 1.=3:\n+A\n+new\n+b\n+C"
+
+    def confirm(*, preview: str, default_confirm: bool) -> ConfirmationResult:
+        assert mode in ("edit", "concurrent")
+        assert preview == "A\nb\r\nc\n"
+        if mode == "edit":
+            return ConfirmationResult.edit("A\nb\nC\n")
+        path.write_bytes(b"a\r\nb\r\r\nc\n")
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    block = f"[{key}#{tag}]\n{ops}\n"
+    msgs = _msgs(execute_hashline_edit(block, [str(path)], None))
+    assert "changed" in msgs[-1] or "ambiguous" in msgs[-1], msgs
+    assert get_stored_tag(key) == tag
+    expected = {"stale": b"changed\nb\r\r\nc\n", "concurrent": b"a\r\nb\r\r\nc\n"}
+    assert path.read_bytes() == expected.get(mode, original)
