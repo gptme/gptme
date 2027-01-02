@@ -27,7 +27,9 @@ marked.use({
       name: "thinking",
       level: "block",
       start(src) {
-        return /^ {0,3}<think(?:ing)?>/m.exec(src)?.index;
+        // `src` lacks the first character of the block, so its start is no line start.
+        const index = src.search(/\n {0,3}<think(?:ing)?>/);
+        return index < 0 ? undefined : index + 1;
       },
       tokenizer(src) {
         const open = /^ {0,3}<(think|thinking)>/.exec(src);

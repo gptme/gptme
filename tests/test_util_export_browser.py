@@ -119,6 +119,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "a <b>tag</b> and <script>alert(1)</script> and <img src=x onerror=alert(1)>",
         "say <details> in a sentence, then the rest",
         "say <think>so</think> in a sentence",
+        "I <think>so</think> too",
     ]
     sections = [
         "<think>\nplan with <path>\n</think>\nthe answer",
@@ -146,6 +147,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
     shown = [" ".join((m.text_content() or "").split()) for m in messages]
     for text, got in zip(plain, shown[: len(plain)], strict=True):
         assert " ".join(text.split()) in got
+    assert messages[len(plain) - 1].locator("p").count() == 1
     for i in range(len(plain), len(plain) + len(sections)):
         # A code block with a language is a section of its own.
         section = messages[i].locator("details").first
