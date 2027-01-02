@@ -268,8 +268,19 @@ def read_stdin(wait: bool = False) -> str:
     return _decode(b"".join(parts))
 
 
+def _parent_reads_from(stdin: os.stat_result) -> bool:
+    """Whether the process that started gptme has the same stdin (known on Linux only)."""
+    try:
+        return os.path.samestat(stdin, os.stat(f"/proc/{os.getppid()}/fd/0"))
+    except OSError:
+        return False
+
+
 def piped_text_left() -> bool:
-    """Whether text piped to stdin was never read. Doesn't read any of it."""
+    """Whether text piped to gptme was never read. Doesn't read any of it.
+
+    In ``list | while read x; do gptme tools; done`` the pipe belongs to the loop.
+    """
     if os.name != "posix":
         return False
     import array
@@ -278,7 +289,8 @@ def piped_text_left() -> bool:
 
     try:
         fd = sys.stdin.fileno()
-        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        stdin = os.fstat(fd)
+        if not stat.S_ISFIFO(stdin.st_mode) or _parent_reads_from(stdin):
             return False
         waiting = array.array("i", [0])
         fcntl.ioctl(fd, termios.FIONREAD, waiting)

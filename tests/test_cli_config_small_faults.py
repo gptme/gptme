@@ -294,3 +294,13 @@ def test_piped_text_a_command_did_not_read_gets_a_hint(
 ):
     result = _run(tmp_path, "gptme", "-n", "tools", stdin=stdin)
     assert ("gptme -- tools" in result.stderr) is hint
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_no_piped_text_hint_for_the_lines_of_a_shell_loop(tmp_path: Path):
+    """The unread lines belong to the loop, not to gptme."""
+    loop = "printf 'a\\nb\\n' | while read line; do gptme -n tools; done"
+    result = _run(tmp_path, "/bin/sh", "-c", loop)
+    both = result.stdout + result.stderr
+    assert both.count("Usage: gptme tools") == 2, both
+    assert "gptme -- tools" not in result.stderr
