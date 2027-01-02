@@ -1088,9 +1088,13 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
             out.add("(sheet data missing)\n")
             continue
         parts = dict(_docx_rels(r, target).values())
-        if people is None and "threadedComment" in parts:
-            people = _office_people(r, "xl/persons/", "displayName")
-        comments = _xlsx_comments(r, parts, people or {})
+        comments: dict[str, list[str]] = {}
+        try:
+            if people is None and "threadedComment" in parts:
+                people = _office_people(r, "xl/persons/", "displayName")
+            comments = _xlsx_comments(r, parts, people or {})
+        except Exception:  # as for SmartArt: the cells are still worth reading
+            out.add("[The comments of this sheet could not be read]\n")
         commented: dict[str, str] = {}
         for row in r.xml(target).iter():
             if _local(row.tag) != "row":
@@ -1344,9 +1348,7 @@ def _add_chart(root: ET.Element, out: _Out) -> None:
     out.add(f"[Chart: {title_text}]" if title_text else "[Chart]")
     date1904 = any(_local(e.tag) == "date1904" and _docx_on(e) for e in root)
     tables: list[tuple[dict[int, str], list[tuple[str, dict[int, str]]]]] = []
-    for ser in root.iter():
-        if _local(ser.tag) != "ser":
-            continue
+    for ser in _chart_series(root):
         data = {
             _local(e.tag): _chart_points(e, date1904)
             for e in ser
@@ -1367,6 +1369,15 @@ def _add_chart(root: ET.Element, out: _Out) -> None:
             cells = [categories.get(i, ""), *(v.get(i, "") for _, v in series)]
             if not out.add_row(cells):
                 return
+
+
+def _chart_series(el: ET.Element) -> Iterator[ET.Element]:
+    """The series that are drawn. Those filtered out are kept in an ``extLst``."""
+    for child in el:
+        if _local(child.tag) == "ser":
+            yield child
+        elif _local(child.tag) != "extLst":
+            yield from _chart_series(child)
 
 
 def _chart_points(el: ET.Element, date1904: bool) -> dict[int, str]:
@@ -1487,12 +1498,15 @@ def _pptx(r: _ZipReader) -> DocumentText:
             out.add("[Speaker notes]")
             _pptx_shapes(r, notes, out, {})
         for part in [part for kind, part in rels.values() if kind == "comments"]:
-            if people is None:
-                people = _office_people(r, "ppt/commentAuthors", "name")
-                people |= _office_people(r, "ppt/authors", "name")
             out.add("[Comments]")
-            for comment in _pptx_comments(r, part, people):
-                out.add(comment)
+            try:
+                if people is None:
+                    people = _office_people(r, "ppt/commentAuthors", "name")
+                    people |= _office_people(r, "ppt/authors", "name")
+                for comment in _pptx_comments(r, part, people):
+                    out.add(comment)
+            except Exception:  # as for SmartArt: the slides are still worth reading
+                out.add("[These comments could not be read]")
         out.add("")
         if out.truncated:
             break

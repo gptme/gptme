@@ -135,6 +135,54 @@ def test_scatter_series_keep_their_own_x(tmp_path):
     ]
 
 
+def test_series_filtered_out_of_a_chart_is_not_shown(tmp_path):
+    def series(name: str) -> str:
+        return (
+            _points("tx", name) + _points("cat", "Q1") + _points("val", "5", code="0")
+        )
+
+    filtered = (
+        "<c:extLst><c:ext><c:filteredBarSeries><c:ser>"
+        + series("South")
+        + "</c:ser></c:filteredBarSeries></c:ext></c:extLst>"
+    )
+    chart = _chart(series("North")).replace("</c:chart>", filtered + "</c:chart>")
+    assert _chart_lines(tmp_path, chart) == ["[Chart]", "|  | North |", "| Q1 | 5 |"]
+
+
+def test_damaged_comments_do_not_lose_the_file(tmp_path):
+    deck = _deck(
+        tmp_path / "d.pptx",
+        "",
+        _rels((f"{_OFFICE}/comments", "../comments/comment1.xml")),
+        **{"comments/comment1": "<broken"},
+    )
+    assert document_to_text(deck).text.splitlines()[1:] == [
+        "Sales",
+        "[Comments]",
+        "[These comments could not be read]",
+    ]
+    book = _zip(
+        tmp_path / "b.xlsx",
+        {
+            "xl/workbook.xml": f'<workbook {_S} xmlns:r="{_OFFICE}"><sheets>'
+            '<sheet name="Budget" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": _rels(("x/worksheet", "worksheets/s.xml")),
+            "xl/worksheets/s.xml": f"<worksheet {_S}><sheetData><row>"
+            '<c r="A1"><v>7</v></c></row></sheetData></worksheet>',
+            "xl/worksheets/_rels/s.xml.rels": _rels(
+                (f"{_OFFICE}/comments", "../comments1.xml")
+            ),
+            "xl/comments1.xml": "<broken",
+        },
+    )
+    assert [line for line in document_to_text(book).text.splitlines() if line] == [
+        "## Sheet 1 of 1: Budget",
+        "[The comments of this sheet could not be read]",
+        "| 7 |",
+    ]
+
+
 def test_damaged_and_newer_charts_say_so(tmp_path):
     path = _deck(
         tmp_path / "d.pptx",
