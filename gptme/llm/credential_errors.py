@@ -237,8 +237,6 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 # The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
-# Too short to be a secret: a made-up key for a local server, such as "x".
-
 
 def _spellings(key: str) -> set[str]:
     """The ways a server or an SDK can write *key* back into a message.
@@ -296,6 +294,11 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     return redact_keys(
         text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
     )
+
+
+def error_text(error: BaseException) -> str:
+    """``str(error)`` without the API key, for errors that may be a provider's."""
+    return without_sent_key(str(error), getattr(error, PROVIDER_ATTR, ""), error)
 
 
 def _provider_text(error: BaseException) -> str:

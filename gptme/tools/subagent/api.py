@@ -1579,11 +1579,15 @@ def _spawn_subagent(
                 except RequestAborted:
                     return
                 except Exception as e:
+                    from ...llm.credential_errors import error_text
+
                     # If subagent creation fails, notify with error status
-                    logger.error(f"Subagent {agent_id} failed during execution: {e}")
+                    logger.error(
+                        f"Subagent {agent_id} failed during execution: {error_text(e)}"
+                    )
                     cached = set_subagent_result_if_absent(
                         agent_id,
-                        ended_now("failure", str(e), _subagent_launch_time),
+                        ended_now("failure", error_text(e), _subagent_launch_time),
                         attempt=_own_run[0] if _own_run else None,
                     )
                     # Preserve the location even when timeout/cancel won the cache
@@ -1604,7 +1608,7 @@ def _spawn_subagent(
                         notify_completion(
                             agent_id,
                             "failure",
-                            f"Execution failed: {e}{notice}",
+                            f"Execution failed: {error_text(e)}{notice}",
                             parent_logdir=parent_logdir,
                             parent_branch=parent_branch,
                             run=sa,
@@ -2637,8 +2641,12 @@ def subagent_continue(
             except RequestAborted:
                 return
             except Exception as e:
-                logger.error(f"Subagent {agent_id} continuation failed: {e}")
-                result = ended_now("failure", str(e), continuation_started_at)
+                from ...llm.credential_errors import error_text
+
+                logger.error(
+                    f"Subagent {agent_id} continuation failed: {error_text(e)}"
+                )
+                result = ended_now("failure", error_text(e), continuation_started_at)
             else:
                 if sa.execution_mode == "thread":
                     with _subagents_lock:

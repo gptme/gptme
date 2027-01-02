@@ -2660,19 +2660,24 @@ def _run_planner(
                 except Exception as e:
                     # Without a saved result a restarted parent shows the time
                     # since the start as the run's duration, still growing.
+                    from ...llm import is_provider_error
+                    from ...llm.credential_errors import error_text
+
+                    reason = error_text(e)
                     logger.error(
-                        f"Executor {executor_agent_id} thread failed: {e}",
-                        exc_info=True,
+                        f"Executor {executor_agent_id} thread failed: {reason}",
+                        # The traceback of a provider's error can hold the key.
+                        exc_info=not is_provider_error(e),
                     )
                     if set_subagent_result_if_absent(
                         executor_agent_id,
-                        ended_now("failure", str(e), cleanup_subagent.started_at),
+                        ended_now("failure", reason, cleanup_subagent.started_at),
                         attempt=own_run[0],
                     ):
                         notify_completion(
                             executor_agent_id,
                             "failure",
-                            f"Executor thread failed: {e}",
+                            f"Executor thread failed: {reason}",
                             parent_logdir=cleanup_subagent.parent_logdir,
                             parent_branch=cleanup_subagent.parent_branch,
                             run=own_run[0],
