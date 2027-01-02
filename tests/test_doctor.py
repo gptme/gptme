@@ -521,7 +521,7 @@ class TestCheckPythonDeps:
         # Should check common optional deps (extras)
         # Names from info.py EXTRAS list (synced with pyproject.toml)
         assert any("browser" in name for name in dep_names)
-        assert any("dspy" in name for name in dep_names)
+        assert any("server" in name for name in dep_names)
 
     @pytest.mark.parametrize(
         ("method", "missing", "noted"),
