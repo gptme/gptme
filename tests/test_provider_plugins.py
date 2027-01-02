@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -672,14 +673,19 @@ class TestStartWithPluginModel:
                 ModelMeta(provider="unknown", model="acme/turbo-v1", context=32_000)
             ],
         )
-        try:
+
+        def start():
             with patch(
                 "importlib.metadata.entry_points",
                 return_value=[_make_entry_point(plugin)],
             ):
                 init_model(model, interactive=False)
-                default = get_default_model()
-                client = get_client(CustomProvider("acme"))
+                return get_default_model(), get_client(CustomProvider("acme"))
+
+        try:
+            # The default model and its selection trace are context variables:
+            # set them in a copy, so later tests don't see this plugin's model.
+            default, client = copy_context().run(start)
             assert default is not None
             assert default.full == model
             assert client.api_key == "acme-key"
