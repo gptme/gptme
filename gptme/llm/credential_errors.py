@@ -259,6 +259,11 @@ def _spellings(key: str) -> set[str]:
     return {spelling for spelling in spellings if spelling}
 
 
+# A shorter key is one made up for a local server, such as "x" or "test", and also an
+# ordinary piece of text.
+_MIN_SECRET_LENGTH = 8
+
+
 def redact_keys(text: str, keys: Iterable[object]) -> str:
     """*text* with every spelling of *keys* taken out; non-keys are ignored."""
     secrets = {
@@ -270,32 +275,52 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
         text = text.replace(key, "[REDACTED]")
-        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        if "…" not in text:
+            continue
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key.
+        # In a traceback the cut text ends a line, not the whole text. There, one to
+        # three letters are more likely the end of a cut word ("task…").
         for length in range(len(key) - 1, 0, -1):
-            if text.endswith(f"{key[:length]}…"):
-                text = text[: -length - 1] + "[REDACTED]…"
-                break
+            cut = f"{key[:length]}…"
+            if cut in text:
+                end = "$" if length > 3 else r"\Z"
+                text = re.sub(f"(?m){re.escape(cut)}{end}", "[REDACTED]…", text)
     return text
 
 
-def without_sent_key(text: str, provider: str, error: BaseException) -> str:
-    """*text* with the key of ``provider``'s request taken out.
+def _keys_for(provider: str, error: BaseException) -> list[str]:
+    """The keys that *error* can contain.
 
     The key is the one the request carried (``sent_keys``), because the cached
     client may hold another one by now. The client is read too, for an error that
     did not pass through ``recover_generation``. Not from ``error.request``:
     the SDK leaves the key out of it.
+
+    An error that names neither its provider nor its key can come from any of them,
+    so it gets the keys of all clients. Only real ones: "test" is a word.
     """
     from . import llm_anthropic, llm_openai
 
+    sent = sent_keys(error)
+    unknown = not provider and not sent
     clients = (
-        llm_openai.clients.get(cast("Provider", provider)),
+        *(
+            llm_openai.clients.values()
+            if unknown
+            else [llm_openai.clients.get(cast("Provider", provider))]
+        ),
+        llm_anthropic._anthropic if unknown else None,
         llm_anthropic.get_client() if provider == "anthropic" else None,
-        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
+        llm_anthropic._anthropic_gptme if unknown or provider == "gptme" else None,
     )
-    return redact_keys(
-        text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
-    )
+    keys = [*sent, *(getattr(c, "api_key", None) for c in clients)]
+    shortest = _MIN_SECRET_LENGTH if unknown else 1
+    return [k for k in keys if isinstance(k, str) and len(k) >= shortest]
+
+
+def without_sent_key(text: str, provider: str, error: BaseException) -> str:
+    """*text* with the key of ``provider``'s request taken out (see ``_keys_for``)."""
+    return redact_keys(text, _keys_for(provider, error))
 
 
 def _provider_text(error: BaseException) -> str:
@@ -500,6 +525,7 @@ _PYTHON_TEXT = re.compile(
     r"(?:Exception Group )?Traceback \(most recent call last\):"
     r"|During handling of the above exception, another exception occurred:"
     r"|The above exception was the direct cause of the following exception:"
+    r"|-+ (?:\d+|\.\.\.) -+"
     r")[\s|]*\Z"
 )
 
@@ -528,12 +554,32 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
         )
     }
     type_name = re.compile(
-        rf"(?m)^([ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$))"
+        rf"(?m)(^[ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$)"
+        # How an exception group ends its message
+        r"| \(\d+ sub-exceptions?\)$)"
     )
 
+    # The message of an error that can hold a key loses all of it. Elsewhere in the
+    # chain a short key is only taken out as a word: "x" is a part of many others.
+    messages: dict[str, str] = {}
+    long_keys: set[str] = set()
+    short_keys: set[str] = set()
+    for e in errors:
+        keys = _keys_for(getattr(e, PROVIDER_ATTR, ""), e)
+        for line in str(e).splitlines():
+            if (redacted := redact_keys(line, keys)) != line:
+                messages[line] = redacted
+        for key in keys:
+            (short_keys if len(key) < _MIN_SECRET_LENGTH else long_keys).add(key)
+
     def without_keys(text: str) -> str:
-        for e in errors:
-            text = without_sent_key(text, getattr(e, PROVIDER_ATTR, ""), e)
+        for line, redacted in messages.items():
+            whole_line = rf"(?m)(^[ |]*|: ){re.escape(line)}$"
+            escaped = redacted.replace("\\", r"\\")
+            text = re.sub(whole_line, rf"\g<1>{escaped}", text)
+        text = redact_keys(text, long_keys)
+        for key in short_keys - _PUBLIC_PLACEHOLDERS:
+            text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
         return text
 
     original = traceback.format_exception(error)

@@ -6,6 +6,7 @@ from enum import Enum
 import requests
 
 from . import PROVIDER_DEFAULT_MODELS
+from .credential_errors import redact_keys
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +158,8 @@ def validate_api_key_status(
             # Unknown or custom provider, skip validation
             logger.info(f"No validation available for provider: {provider}")
             return ApiKeyValidationStatus.UNSUPPORTED, ""
+        # Some of these messages are the provider's own words, which can repeat the key.
+        message = redact_keys(message, [api_key])
         if is_valid:
             return ApiKeyValidationStatus.VALID, message
         return ApiKeyValidationStatus.INVALID, message
@@ -173,10 +176,12 @@ def validate_api_key_status(
         )
         return ApiKeyValidationStatus.UNREACHABLE, message
     except requests.exceptions.RequestException as e:
-        logger.exception(f"Unexpected error validating {provider} API key")
+        # A key with a line break can't be sent, and the error quotes the whole key.
+        reason = redact_keys(str(e), [api_key])
+        logger.error(f"Unexpected error validating {provider} API key: {reason}")
         return (
             ApiKeyValidationStatus.UNREACHABLE,
-            f"{VALIDATION_PROVIDER_ERROR_PREFIX} {e}",
+            f"{VALIDATION_PROVIDER_ERROR_PREFIX} {reason}",
         )
 
 

@@ -6,9 +6,15 @@ from builtins import ExceptionGroup
 import pytest
 import requests
 
-from gptme.cli.fatal_error import _log_fatal_error
-from gptme.llm.credential_errors import tag_provider, traceback_without_sent_keys
+from gptme.cli.fatal_error import _format_fatal_error, _log_fatal_error
+from gptme.llm import llm_openai
+from gptme.llm.credential_errors import (
+    redact_keys,
+    tag_provider,
+    traceback_without_sent_keys,
+)
 from gptme.llm.sent_keys import capture_sent_keys, record_sent_key
+from gptme.llm.validate import validate_api_key_status
 
 KEY = "sk-made-up-4711"
 
@@ -54,6 +60,7 @@ def test_missing_model_keeps_its_advice(caplog):
 
     traceback_text, advice = [r.getMessage() for r in caplog.records[1:]]
     assert KEY not in traceback_text
+    assert KEY not in advice
     assert "retired gpt-4o" in advice
 
 
@@ -141,3 +148,107 @@ def test_one_letter_key_leaves_the_name_of_the_error_alone(in_group):
     assert "requests.exceptions.HTTPError: " in text
     if in_group:
         assert "ExceptionGroup: two" in text
+
+
+@pytest.mark.parametrize("key", ["x", "1", "2"])
+def test_short_key_is_only_taken_out_as_a_word(key):
+    """It is part of most words, and "1" is how Python numbers a group's errors."""
+    try:
+        raise RuntimeError("gave up, next 12 tries") from _server_answer(key)
+    except RuntimeError as error:
+        text = traceback_without_sent_keys(ExceptionGroup("two", [error]))
+
+    assert text
+    assert "and key [REDACTED] today" in text
+    assert "RuntimeError: gave up, next 12 tries\n" in text
+    assert "ExceptionGroup: two (1 sub-exception)\n" in text
+    assert "---------------- 1 ----------------\n" in text
+    assert text.count("[REDACTED]") == 1
+
+
+def test_short_key_inside_a_word_is_taken_out_of_the_error_that_holds_it():
+    """A password such as "hunter2" can be written as key_hunter2."""
+    first = _server_answer("hunter2")
+    first.args = ("bad key_hunter2\nfor you",)
+    try:
+        raise RuntimeError("gave up") from first
+    except RuntimeError as error:
+        text = traceback_without_sent_keys(ExceptionGroup("two", [error]))
+
+    assert text
+    assert "HTTPError: bad key_[REDACTED]\n" in text
+    assert "hunter2" not in text
+
+
+def test_key_cut_off_at_the_end_of_a_message_is_taken_out(caplog):
+    error = _server_answer()
+    error.args = (f"refused {KEY[:9]}…",)
+
+    logged = _logged(error, caplog)
+
+    assert "refused [REDACTED]…\n" in logged
+    assert KEY[:9] not in logged
+
+
+def test_cut_word_that_ends_like_the_key_begins_is_kept():
+    assert redact_keys("some tas…\nmore", [KEY]) == "some tas…\nmore"
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+def test_message_is_left_out_when_the_check_for_the_key_fails(
+    caplog, monkeypatch, verbose: bool
+):
+    """If the logging raised, Python would print the error itself, with the key."""
+
+    def broken(*args: object) -> str:
+        raise ImportError("no such module")
+
+    monkeypatch.setattr("gptme.llm.credential_errors._keys_for", broken)
+    error = _server_answer()
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(error, verbose=verbose)
+
+    assert KEY not in caplog.text
+    assert "HTTPError (its message is left out" in caplog.text
+    assert KEY not in _format_fatal_error(error)
+
+
+def test_key_of_a_client_is_taken_out_of_an_error_that_names_no_provider(
+    caplog, monkeypatch
+):
+    """Such as one raised while checking a key or listing models."""
+    clients = {"openai": _Client(KEY), "local": _Client("nothing")}
+    monkeypatch.setattr("gptme.llm.llm_openai.clients", clients)
+
+    logged = _logged(ValueError(f"nothing for {KEY}"), caplog)
+
+    assert KEY not in logged
+    assert "ValueError: nothing for [REDACTED]" in logged
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_checking_a_key_that_cannot_be_sent_does_not_show_it(caplog, provider):
+    """A line break pasted into the key: requests quotes the whole header."""
+    _, message = validate_api_key_status(f"{KEY}\n{KEY}", provider)
+
+    assert KEY not in message
+    assert KEY not in caplog.text
+
+
+def test_listing_models_does_not_show_the_key(caplog, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", f"{KEY}\n{KEY}")
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    llm_openai.get_available_models.cache_clear()
+    llm_openai.forget_catalog_failure()
+    try:
+        # Both times: the second one is the remembered error.
+        for _ in range(2):
+            with pytest.raises(requests.RequestException) as caught:
+                llm_openai.get_available_models("openrouter")
+            _logged(caught.value, caplog)
+    finally:
+        llm_openai.forget_catalog_failure()
+
+    assert "Failed to retrieve models" in caplog.text
+    assert KEY not in caplog.text
