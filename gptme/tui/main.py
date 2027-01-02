@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..cli.fatal_error import ReportLogsDirError
+from ..cli.piped_input import piped_at_a_terminal, read_stdin, say_nothing_was_piped
 from ..commands.resume_prompt import (
     ResumePromptArgs,
     append_cli_resume_prompt,
@@ -34,6 +35,7 @@ from ..message import set_output_format
 from ..prompts import get_prompt
 from ..tools import get_tools
 from ..util.auto_naming import generate_conversation_id
+from ..util.context import md_codeblock
 from ..util.conversation_ids import (
     conversation_id_error,
     conversation_id_lookup_error,
@@ -356,8 +358,39 @@ class _TuiCommand(ReportLogsDirError):
         return super().parse_args(ctx, args)
 
 
+def _take_piped_input() -> str:
+    """Text piped in (``make test | gptme-tui "fix it"``), read to its end.
+
+    Textual reads keys from stdin, so stdin is the terminal again afterwards.
+    """
+    if sys.platform == "win32" or sys.stdin.isatty() or not sys.stdout.isatty():
+        return ""  # nothing piped, or no terminal to run in
+    typed = piped_at_a_terminal()
+    piped = read_stdin(wait=typed)
+    if typed and not piped:
+        say_nothing_was_piped()
+    try:
+        terminal = os.open("/dev/tty", os.O_RDWR)
+    except OSError as e:
+        raise click.ClickException(f"Cannot read keys from the terminal: {e}") from e
+    os.dup2(terminal, 0)
+    os.close(terminal)
+    return piped
+
+
+def _add_piped_input(prompts: list[str], piped: str) -> list[str]:
+    """Put piped input after the first prompt, as ``gptme`` does."""
+    if not piped:
+        return prompts
+    first, rest = prompts[:1], prompts[1:]
+    return ["\n\n".join([*first, md_codeblock("stdin", piped)]), *rest]
+
+
 def _run_acp(
-    acp: str, workspace: str | None, resume: str | None, prompts: tuple[str, ...]
+    acp: str,
+    workspace: str | None,
+    resume: str | None,
+    prompts: tuple[str, ...],
 ) -> None:
     # The agent owns model selection, tools, execution and persistence.
     # Do not initialize a second gptme session in the client.
@@ -421,7 +454,12 @@ def _run_acp(
     except OSError as e:
         raise click.ClickException(f"Cannot enter workspace: {e}") from e
     try:
-        client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
+        client_app = AcpApp(
+            command,
+            directory,
+            resume,
+            _add_piped_input(group_prompt_args(prompts), _take_piped_input()),
+        )
         client_app.run()
     finally:
         if previous is not None:
@@ -568,6 +606,7 @@ def main(
             raise click.UsageError(str(e)) from e
 
     click.get_current_context().call_on_close(undo_unfinished_model_switch)
+    piped = _take_piped_input()
     try:
         config = setup_config_from_cli(
             workspace=workspace_path,
@@ -657,7 +696,7 @@ def main(
         auto_confirm=no_confirm,
         inline=inline,
         experimental_jelly_errors=experimental_jelly_errors,
-        initial_prompts=group_prompt_args(prompts),
+        initial_prompts=_add_piped_input(group_prompt_args(prompts), piped),
     )
     with ending_on_termination(app.stop_turn):
         if inline:

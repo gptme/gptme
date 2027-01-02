@@ -1156,12 +1156,30 @@ class _UserMarkdownIt(MarkdownIt):
         return _keep_line_breaks(super().parse(_end_lists(src), env))
 
 
+# Neither Textual nor Rich draws HTML: "replace <name>" would lose its `<name>`, and
+# an unfenced `<Button>` its whole block. Read it as the text it is instead.
+_HTML_AS_TEXT = {"html": False}
+
+
+def _parser() -> MarkdownIt:
+    return MarkdownIt("gfm-like", _HTML_AS_TEXT)  # what Textual's Markdown uses
+
+
 def _user_parser() -> MarkdownIt:
-    return _UserMarkdownIt("gfm-like")  # what Textual's Markdown uses
+    return _UserMarkdownIt("gfm-like", _HTML_AS_TEXT)
+
+
+def _rich_markdown(content: str) -> RichMarkdown:
+    markdown = RichMarkdown("")
+    markdown.markup = content
+    # the parser Rich uses, except for HTML
+    parser = MarkdownIt("commonmark", _HTML_AS_TEXT).enable(["strikethrough", "table"])
+    markdown.parsed = parser.parse(content)
+    return markdown
 
 
 def _user_rich_markdown(content: str) -> RichMarkdown:
-    markdown = RichMarkdown(_end_lists(content))
+    markdown = _rich_markdown(_end_lists(content))
     _keep_line_breaks(markdown.parsed)
     return markdown
 
@@ -1175,6 +1193,7 @@ class ChatMarkdown(Markdown):
     """
 
     def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("parser_factory", _parser)
         super().__init__(*args, **kwargs)
         self.rendered = asyncio.Event()
 
@@ -1517,7 +1536,7 @@ class StreamProse(Vertical):
             self._finished += finished
             if "]:" in finished:
                 env = {"references": self._references}
-                MarkdownIt("gfm-like").parse(finished, env)  # adds the new ones
+                _parser().parse(finished, env)  # adds the new ones
         else:  # not a continuation: start over
             self._finished = ""
             self._references = {}
@@ -1963,19 +1982,19 @@ def renderables_for_message(
         has_thinking = any(is_think for is_think, _ in think_segs)
 
         if not has_tool_calls and not has_thinking:
-            items.append(Padding(RichMarkdown(content), (0, 0, 0, 2)))
+            items.append(Padding(_rich_markdown(content), (0, 0, 0, 2)))
         else:
             for is_think, text in think_segs:
                 if is_think and not show_thinking:
                     items.append(Text(_thinking_stub(text), style="dim"))
                 elif is_think:
                     items.append(
-                        Panel(RichMarkdown(text), title="Thinking", expand=False)
+                        Panel(_rich_markdown(text), title="Thinking", expand=False)
                     )
                 else:
                     for is_tool, fmt, seg in _split_all_tool_calls(text):
                         if not is_tool:
-                            items.append(Padding(RichMarkdown(seg), (0, 0, 0, 2)))
+                            items.append(Padding(_rich_markdown(seg), (0, 0, 0, 2)))
                         elif fmt == "tool":
                             title, code, lang = _tool_call_renderable(seg)
                             items.append(
@@ -2025,7 +2044,7 @@ def renderables_for_message(
     summary.stylize("dim")
     renderables: list = [summary]
     if expanded:
-        body = Text(content) if "\n" not in content else RichMarkdown(content)
+        body = Text(content) if "\n" not in content else _rich_markdown(content)
         renderables.append(Padding(body, (0, 0, 0, 2)))
     renderables.append(Text())
     return renderables
@@ -2346,7 +2365,8 @@ class ChatInput(TextArea):
         if self._tab_candidates:
             self._clear_completions()
         if event.key == "up":
-            row, _ = self.cursor_location
+            # rows as shown: one long line can be several
+            row = self.wrapped_document.location_to_offset(self.cursor_location).y
             if row == 0 and self._history:
                 event.stop()
                 event.prevent_default()
@@ -2371,9 +2391,8 @@ class ChatInput(TextArea):
                     self._set_text(self._history_edits.get(orig, orig))
                 return
         if event.key == "down":
-            lines = self.text.split("\n")
-            row, _ = self.cursor_location
-            if row == len(lines) - 1 and self._history_idx >= 0:
+            row = self.wrapped_document.location_to_offset(self.cursor_location).y
+            if row == self.wrapped_document.height - 1 and self._history_idx >= 0:
                 event.stop()
                 event.prevent_default()
                 history = self._history_filter or self._history
@@ -2441,9 +2460,11 @@ class ChatInput(TextArea):
             if len(candidates) == 1:
                 self._set_text(candidates[0])
                 self._tab_candidates = []
-            elif prefix and prefix != self.text:
+            elif len(prefix) > len(self.text):
                 self._set_text(prefix)
             else:
+                # Nothing to add. The common part can even be shorter than what was
+                # typed: names with a space are quoted, and "./" goes before others.
                 self._tab_index = 0
                 self._set_text(candidates[0])
         completed = (
@@ -3107,6 +3128,17 @@ class AnswerInput(Input):
 
     submitted_at = 0.0
 
+    # The field is one line high. A pasted line break shows as this sign in it, and
+    # is one again in the answer.
+    LINE_BREAK = "\N{SYMBOL FOR NEWLINE}"
+
+    def _on_paste(self, event: events.Paste) -> None:
+        lines = event.text.strip("\r\n").splitlines()
+        # prevent_default: else Input's own handler pastes the first line as well
+        event.prevent_default()
+        super()._on_paste(events.Paste(self.LINE_BREAK.join(lines)))
+        event.stop()
+
     async def action_submit(self) -> None:
         self.submitted_at = getattr(self.app, "pressed_at", 0.0)
         await super().action_submit()
@@ -3350,7 +3382,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         enter_at = cast(AnswerInput, event.input).submitted_at
         if untouched and self._is_pressed_again(enter_at=enter_at):
             return
-        value = event.value if self.request.type == "secret" else event.value.strip()
+        value = event.value.replace(AnswerInput.LINE_BREAK, "\n")
+        if self.request.type != "secret":
+            value = value.strip()
         if not value and self.request.default is not None:
             value = str(self.request.default)
         self.dismiss(
