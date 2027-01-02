@@ -239,3 +239,26 @@ def test_reduce_log_leaves_the_log_alone_when_a_recount_shows_it_fits(monkeypatc
     out = list(reduce_log(msgs, limit=limit))
 
     assert out == msgs
+
+
+def test_tool_use_is_parsed_once_per_message_and_tool_set(monkeypatch):
+    """A compaction asks about each message many times; the answer follows the tools."""
+    from gptme.tools import init_tools, tools_loaded_as
+    from gptme.tools.base import ToolUse
+
+    init_tools(["shell"])
+    parsed = []
+    real = ToolUse.iter_from_content
+
+    def counted(content, **kwargs):
+        parsed.append(content)
+        return real(content, **kwargs)
+
+    monkeypatch.setattr(ToolUse, "iter_from_content", counted)
+    reduce_mod._contains_tool_use.cache_clear()
+    msg = Message("assistant", "```shell\nls\n```")
+    assert all(message_contains_tool_use(msg) for _ in range(5))
+    assert len(parsed) == 1
+    with tools_loaded_as([]):
+        assert not message_contains_tool_use(msg)
+    assert message_contains_tool_use(msg)

@@ -180,6 +180,8 @@ logger = logging.getLogger(__name__)
 
 # Max messages rendered when resuming a long conversation
 MAX_INITIAL_MESSAGES = 100
+# Messages drawn at once when compaction replaces the chat during a turn
+REDRAW_BATCH = 5
 # Max lines of the inline queued-prompts view (matches #queued max-height)
 MAX_QUEUED_SHOWN = 5
 
@@ -4480,6 +4482,16 @@ class GptmeApp(App):
         self._conversation_name = self._read_conversation_name()
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
+        self.watch(
+            self.query_one("#chat", VerticalScroll),
+            "scroll_y",
+            lambda: (
+                self.call_next(self._rebuild_when_back)
+                if self._rebuild_pending
+                else None
+            ),
+            init=False,
+        )
         # confirmation dialog for tool execution; takes precedence over the
         # CLI hook (priority 0) registered by init(), but runs after the shell
         # and watch allowlists (10), so read-only commands need no answer
@@ -4890,6 +4902,12 @@ class GptmeApp(App):
             close_mcp_clients()
 
     def _render_history(self) -> None:
+        self._render_messages(self._start_history())
+        self.query_one("#chat", VerticalScroll).anchor(False)  # for the new content
+        self.call_after_refresh(self._anchor_chat)
+
+    def _start_history(self) -> list[Message]:
+        """Prepare an empty chat for the log. Returns the messages to show in it."""
         chat = self.query_one("#chat", VerticalScroll)
         msgs = [m for m in self.manager.log if self.show_hidden or not m.hide]
         if len(msgs) > MAX_INITIAL_MESSAGES:
@@ -4902,6 +4920,15 @@ class GptmeApp(App):
         self._flow_prev = None
         self._turn_step = None
         self._watch_burst = None
+        return msgs
+
+    def _render_messages(
+        self, msgs: list[Message]
+    ) -> list[tuple[Widget, Awaitable[object]]]:
+        """Add messages to the chat. Returns what was mounted, to wait for it."""
+        mounted: list[tuple[Widget, Awaitable[object]]] = []
+        chat = self.query_one("#chat", VerticalScroll)
+        before = self._chat_insert_point()
         for msg in msgs:
             if self._join_watch_burst(msg):
                 continue
@@ -4911,13 +4938,12 @@ class GptmeApp(App):
             self._watch_burst = widget if isinstance(widget, WatchBurst) else None
             slot = self._place_in_turn(widget, _flow_kind(msg), msg)
             if slot is None:
-                chat.mount(widget)
+                mounted.append((widget, chat.mount(widget, before=before)))
             elif slot.is_attached:
-                slot.mount(widget)
+                mounted.append((widget, slot.mount(widget)))
             else:
                 slot.pending.append(widget)
-        chat.anchor(False)  # re-evaluated for the new content
-        self.call_after_refresh(self._anchor_chat)
+        return mounted
 
     def _anchor_chat(self, *_: object) -> None:
         """Anchor the chat to the bottom once its content overflows.
@@ -6017,25 +6043,18 @@ class GptmeApp(App):
         self.prompt_queue.extend(rest)
         self._start_generation()
 
-    def _rebuild_chat(self, *, between_steps: bool = False) -> None:
+    def _rebuild_chat(self) -> None:
         if self.inline:
             # scrollback can't be rewritten; the change is noted via output
             return
-        if self.generating and not between_steps:
+        if self.generating:
             # the live stream/tool widgets would be removed from under the
             # running turn: rebuild once it ends (_generation_done)
             self._rebuild_pending = True
             return
-        if between_steps:
-            # The worker waits synchronously here after finalizing the step.
-            # Drop its widget references before rendering the new view and
-            # letting the next step start. No active stream can be removed.
-            self._clear_stream_view()
-            self._clear_tool_placeholder()
-            self._provisional_assistant = None
-            self._message_pre_rendered = False
         notices, self._notices_since_pending = self._notices_since_pending, []
         self._rebuild_pending = False
+        self._queued_widgets.clear()  # removed with the rest, mounted again below
         chat = self.query_one("#chat", VerticalScroll)
         chat.remove_children()
         self._render_history()
@@ -6043,6 +6062,67 @@ class GptmeApp(App):
         # e.g. the error that ended the turn: not in the log, keep it shown
         for text, error in notices:
             self._show_info(text, error=error)
+
+    def _redraw_compacted(self) -> None:
+        """Show the compacted log between two steps. In the worker.
+
+        Drawn a few messages at a time: a long chat takes a second or more,
+        and the user may be typing.
+        """
+        msgs = self.call_from_thread(self._start_redraw)
+        for start in range(0, len(msgs), REDRAW_BATCH):
+            if self._quitting:
+                return
+            self.call_from_thread(  # type: ignore[arg-type]
+                self._redraw_batch, msgs[start : start + REDRAW_BATCH]
+            )
+
+    def _start_redraw(self) -> list[Message]:
+        if self.inline:
+            return []
+        if self._reading_back():
+            self._rebuild_pending = True  # see _rebuild_when_back
+            return []
+        # The step is over, so nothing streams into the widgets removed here.
+        self._clear_stream_view()
+        self._clear_tool_placeholder()
+        self._provisional_assistant = None
+        self._message_pre_rendered = False
+        chat = self.query_one("#chat", VerticalScroll)
+        chat.remove_children(
+            [w for w in chat.children if w not in self._queued_widgets]
+        )
+        chat.anchor(False)
+        return self._start_history()
+
+    async def _redraw_batch(self, msgs: list[Message]) -> None:
+        widgets = []
+        for widget, mounted in self._render_messages(msgs):
+            await mounted
+            widgets.append(widget)
+        self.call_after_refresh(self._anchor_chat)
+        # Textual paints nothing while any Markdown is being built. Without a
+        # pause between batches, typed keys would show only after the last one.
+        markdowns = [
+            md.rendered.wait()
+            for widget in widgets
+            for md in widget.query(ChatMarkdown)
+        ]
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                _rendered(self.query_one("#chat"), markdowns), REVEAL_TIMEOUT
+            )
+
+    def _reading_back(self) -> bool:
+        """Whether the user has scrolled up, away from the end of the chat."""
+        chat = self.query_one("#chat", VerticalScroll)
+        # is_anchored stays true while the user has scrolled up
+        return chat.is_anchored and chat._anchor_released
+
+    def _rebuild_when_back(self) -> None:
+        """Do a rebuild that waited for the user to scroll back to the end."""
+        if self._rebuild_pending and not self.generating and not self._reading_back():
+            self._rebuild_chat()
 
     def _remount_queued_prompts(self) -> None:
         """Queued prompts live only in the TUI, not the log.
@@ -6524,7 +6604,7 @@ class GptmeApp(App):
             self._terminal_outcome = "idle"
             manager.append(Message("system", INTERRUPT_CONTENT))
         if manager.current_view != view:  # compacted: the log is another one
-            self.call_from_thread(self._rebuild_chat, between_steps=True)
+            self._redraw_compacted()
         else:
             for msg in manager.log.messages[before:]:
                 self.call_from_thread(self._on_step_message, msg)
@@ -6837,8 +6917,7 @@ class GptmeApp(App):
         self._stop_running_tool()
         self._provisional_assistant = None
         self._settle_tool_placeholder(running)
-        if self._rebuild_pending:
-            self._rebuild_chat()  # a display change made during the turn
+        self._rebuild_when_back()  # a display change made during the turn
         await self._dispatch_queue()
 
     def _settle_tool_placeholder(self, running: _RunningTool | None) -> None:

@@ -24,7 +24,12 @@ from gptme.logmanager import LogManager
 from gptme.message import Message, get_output_format, set_output_format
 from gptme.tools import init_tools
 from gptme.tools.complete import SessionCompleteException
-from gptme.tui.app import AssistantMessage, ChatInput, GptmeApp
+from gptme.tui.app import (
+    AssistantMessage,
+    ChatInput,
+    GptmeApp,
+    UserMessage,
+)
 
 
 @pytest.fixture
@@ -179,6 +184,93 @@ async def test_long_conversation_is_compacted(make_app, monkeypatch, hook):
         finally:
             release.set()
             await _until(pilot, lambda: not app.generating)
+
+
+@pytest.fixture
+def compact_after_tool(make_app, hook):
+    """An app whose next prompt switches to a compacted view once ``go`` is set."""
+    go = Event()
+
+    def switch(manager, **kwargs):
+        if not manager.current_view:
+            assert go.wait(20), "test did not release the hook"
+            view = [Message("system", "You are a bot")] + [
+                Message("assistant", f"compacted {i}\n\n- a\n- b") for i in range(30)
+            ]
+            manager.create_view("short", view)
+            manager.switch_view("short")
+        yield from ()
+
+    hook(HookType.STEP_POST, switch)
+    history = [
+        Message(role, f"original {i}\n\n" + "some words " * 100)
+        for i in range(20)
+        for role in ("user", "assistant")
+    ]
+    yield make_app([Message("system", "You are a bot"), *history]), go
+    go.set()
+
+
+def _shown(app: GptmeApp, text: str) -> list[str]:
+    return [w.content for w in app.query(AssistantMessage) if text in w.content]
+
+
+@pytest.mark.asyncio
+async def test_compaction_leaves_the_history_you_are_reading(compact_after_tool):
+    """Scrolled up, the chat stays as it is until you are back at the end."""
+    app, go = compact_after_tool
+    async with app.run_test(size=(100, 40)) as pilot:
+        chat = app.query_one("#chat")
+        await _until(pilot, lambda: chat.is_anchored and chat.scroll_y > 100)
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: app.generating)
+        chat.scroll_to(y=100, animate=False, immediate=True)
+        await pilot.pause()
+        before = _screen(app).splitlines()[:20]
+        assert "some words" in "".join(before)
+        go.set()
+        await _until(pilot, lambda: not app.generating)
+        await pilot.pause()
+        assert app.manager.current_view == "short"
+        assert chat.scroll_y == 100
+        assert _screen(app).splitlines()[:20] == before
+
+        chat.scroll_end(animate=False, immediate=True)
+        await _until(pilot, lambda: _shown(app, "compacted"))
+        assert not _shown(app, "original")
+
+
+@pytest.mark.asyncio
+async def test_typing_shows_while_a_compacted_chat_is_drawn(
+    compact_after_tool, monkeypatch
+):
+    """The chat is drawn in parts, the screen after each, and queued prompts stay."""
+    app, go = compact_after_tool
+    drawn = []
+    real = GptmeApp._render_messages
+
+    def render(self, msgs):
+        if self.generating:
+            # Textual paints nothing while this is above zero
+            drawn.append((len(msgs), self._batch_count, len(_shown(self, "compacted"))))
+        return real(self, msgs)
+
+    monkeypatch.setattr(GptmeApp, "_render_messages", render)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: app.generating)
+        await _send(app, pilot, "queued while it compacts")
+        await _until(pilot, lambda: app._queued_widgets)
+        go.set()
+        await _until(pilot, lambda: not app.generating and not app.prompt_queue)
+        assert len(drawn) > 3
+        assert all(count <= 5 for count, _, _ in drawn)
+        assert all(batches == 0 for _, batches, _ in drawn)
+        assert [shown for _, _, shown in drawn] == sorted(s for _, _, s in drawn)
+        assert len(_shown(app, "compacted")) == 30
+        assert not _shown(app, "original")
+        prompts = [w for w in app.query(UserMessage) if "queued while" in w.content]
+        assert len(prompts) == 1
 
 
 @pytest.mark.asyncio
