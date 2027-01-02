@@ -1048,12 +1048,20 @@ def main(
             if util_exec := _same_env_executable("gptme-util"):
                 env = {**os.environ, "GPTME_PARENT_PROG": "gptme"}
                 returncode = subprocess.call([util_exec, *prompts], env=env)
-                if len(prompts) == 1 and piped_text_left():
+                # `cat err.log | gptme explain` ran the command and lost the log.
+                # Fail, so a script doesn't take the command's output for an
+                # answer; only warn where a shell loop might own the text.
+                left = piped_text_left() if len(prompts) == 1 else False
+                if left is not False:
+                    lost = left and returncode == 0
                     print(
-                        f"Note: '{prompts[0]}' is a gptme command, and it did not read "
-                        f"the piped text. To send it as a prompt: gptme -- {prompts[0]}",
+                        f"{'Error' if lost else 'Note'}: '{prompts[0]}' is a gptme "
+                        "command, and it did not read the piped text. "
+                        f"To send it as a prompt: gptme -- {prompts[0]}",
                         file=sys.stderr,
                     )
+                    if lost:
+                        returncode = 2
                 sys.exit(returncode)
             else:
                 print(

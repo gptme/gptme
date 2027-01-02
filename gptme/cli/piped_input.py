@@ -268,18 +268,23 @@ def read_stdin(wait: bool = False) -> str:
     return _decode(b"".join(parts))
 
 
-def _parent_reads_from(stdin: os.stat_result) -> bool:
-    """Whether the process that started gptme has the same stdin (known on Linux only)."""
+def _parent_reads_from(stdin: os.stat_result) -> bool | None:
+    """Whether the process that started gptme has the same stdin.
+
+    None where that can't be seen (no /proc, or another user's process).
+    """
     try:
         return os.path.samestat(stdin, os.stat(f"/proc/{os.getppid()}/fd/0"))
     except OSError:
-        return False
+        return None
 
 
-def piped_text_left() -> bool:
-    """Whether text piped to gptme was never read. Doesn't read any of it.
+def piped_text_left() -> bool | None:
+    """Whether text piped or redirected to gptme was never read. Doesn't read any of it.
 
-    In ``list | while read x; do gptme tools; done`` the pipe belongs to the loop.
+    In ``list | while read x; do gptme tools; done`` the pipe belongs to the loop,
+    so the answer is False. None means text is waiting but gptme can't tell
+    whether such a loop owns it.
     """
     if os.name != "posix":
         return False
@@ -290,10 +295,19 @@ def piped_text_left() -> bool:
     try:
         fd = sys.stdin.fileno()
         stdin = os.fstat(fd)
-        if not stat.S_ISFIFO(stdin.st_mode) or _parent_reads_from(stdin):
-            return False
-        waiting = array.array("i", [0])
-        fcntl.ioctl(fd, termios.FIONREAD, waiting)
+        if stat.S_ISREG(stdin.st_mode):
+            # `gptme explain < err.log`: a command that read the file moved the
+            # offset, since it shares the open file with gptme.
+            left = os.lseek(fd, 0, os.SEEK_CUR) < stdin.st_size
+        elif stat.S_ISFIFO(stdin.st_mode) or stat.S_ISSOCK(stdin.st_mode):
+            waiting = array.array("i", [0])
+            fcntl.ioctl(fd, termios.FIONREAD, waiting)
+            left = waiting[0] > 0
+        else:
+            return False  # a terminal, /dev/null or another device
     except (AttributeError, OSError, ValueError):
         return False  # no stdin, or a replaced one
-    return waiting[0] > 0
+    if not left:
+        return False
+    parent_reads = _parent_reads_from(stdin)
+    return None if parent_reads is None else not parent_reads

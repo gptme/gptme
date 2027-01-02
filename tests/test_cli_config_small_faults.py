@@ -1,5 +1,6 @@
 """Small CLI and config faults, each walked through the real commands."""
 
+import contextlib
 import json
 import os
 import shlex
@@ -294,6 +295,89 @@ def test_piped_text_a_command_did_not_read_gets_a_hint(
 ):
     result = _run(tmp_path, "gptme", "-n", "tools", stdin=stdin)
     assert ("gptme -- tools" in result.stderr) is hint
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize("how", ["pipe", "file", "socket"])
+def test_text_a_one_word_command_did_not_read_fails_the_run(tmp_path: Path, how: str):
+    """`cat err.log | gptme explain` printed help topics and exited 0 (gptme#8261)."""
+    import socket
+
+    text = b"Traceback: boom\n"
+    log = tmp_path / "err.log"
+    log.write_bytes(text)
+    home = tmp_path / "home"
+    (home / ".config/gptme").mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        if how == "pipe":
+            read_end, write_end = os.pipe()
+            os.write(write_end, text)
+            os.close(write_end)
+            stdin = stack.enter_context(open(read_end, "rb")).fileno()
+        elif how == "file":
+            stdin = stack.enter_context(log.open("rb")).fileno()
+        else:
+            ours, theirs = socket.socketpair()
+            stack.enter_context(ours)
+            stdin = stack.enter_context(theirs).fileno()
+            ours.sendall(text)
+            ours.shutdown(socket.SHUT_WR)
+        result = subprocess.run(
+            [str(Path(sys.executable).parent / "gptme"), "-n", "explain"],
+            env={"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "dumb"},
+            cwd=tmp_path,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    assert result.returncode == 2, result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+    assert "gptme -- explain" in result.stderr
+
+
+@pytest.mark.parametrize("stdin", ["", "Traceback: boom\n"])
+def test_literal_prompt_after_dashes_keeps_working(tmp_path: Path, stdin: str):
+    """With '--' the word is a prompt, and the piped text goes with it."""
+    result = _run(
+        tmp_path,
+        "gptme",
+        "-n",
+        "-m",
+        "mock/echo",
+        "--tools",
+        "none",
+        "--name",
+        "c",
+        "--",
+        "explain",
+        stdin=stdin,
+    )
+    assert result.returncode == 0, result.stderr
+    log = (tmp_path / "home/.local/share/gptme/logs/c/conversation.jsonl").read_text()
+    assert "explain" in log
+    assert ("Traceback: boom" in log) is bool(stdin)
+    assert "did not read the piped text" not in result.stderr
+
+
+def test_command_that_reads_stdin_gets_no_hint(tmp_path: Path):
+    result = _run(tmp_path, "gptme", "-n", "batch", stdin="hello\n")
+    assert "did not read the piped text" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize("redirect", ["", "< lines.txt"])
+def test_one_word_command_in_a_shell_loop_keeps_its_exit_code(
+    tmp_path: Path, redirect: str
+):
+    """A loop over a pipe or a file owns the lines gptme leaves unread."""
+    (tmp_path / "lines.txt").write_text("a\nb\n")
+    feed = "" if redirect else "printf 'a\\nb\\n' | "
+    loop = f'{feed}while read x; do gptme -n explain >/dev/null; echo "rc=$?"; done {redirect}'
+    result = _run(tmp_path, "/bin/sh", "-c", loop)
+    assert result.stdout.split() == ["rc=0", "rc=0"], result.stdout + result.stderr
+    assert "did not read the piped text" not in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
