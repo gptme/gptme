@@ -4,6 +4,7 @@ Creates structured summaries of conversations using LLM, extracts
 context files, and manages conversation resumption.
 """
 
+import codecs
 import errno
 import logging
 import os
@@ -397,10 +398,14 @@ def _load_context_files(
         try:
             if full_path.exists() and full_path.is_file():
                 with full_path.open("rb") as f:
-                    if b"\0" in f.read(8192):
-                        logger.info("Skipping binary context file: %s", file_path)
-                        continue
-                content = full_path.read_text(encoding="utf-8", errors="replace")
+                    start = f.read(8192)
+                encoding = "utf-8"
+                if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                    encoding = "utf-16"
+                elif b"\0" in start:
+                    logger.info("Skipping binary context file: %s", file_path)
+                    continue
+                content = full_path.read_text(encoding=encoding, errors="replace")
 
                 # Truncate if too long
                 tokens = len_tokens(content, "gpt-4")
@@ -1885,7 +1890,7 @@ def _resume_via_llm(
         if len(loaded_files) > 5:
             files_loaded_str += f"  ... and {len(loaded_files) - 5} more\n"
     elif suggested_files:
-        files_loaded_str = f"• Suggested files not found: {len(suggested_files)}\n"
+        files_loaded_str = f"• Suggested files not loaded (missing, binary or not allowed): {len(suggested_files)}\n"
 
     view_note = ""
     if use_view_branch:

@@ -7,7 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from gptme import llm
-from gptme.llm.models import get_default_model, get_model, set_default_model
+from gptme.llm.models import (
+    _default_model_var,
+    get_default_model,
+    get_model,
+    set_default_model,
+)
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.prompts import get_prompt
@@ -21,10 +26,9 @@ SUMMARY = "## Objective\nx\n\n## Open Items\n1. y\n"
 @pytest.fixture(autouse=True)
 def _restore(monkeypatch):
     monkeypatch.delenv("GPTME_CONTEXT_BUDGET", raising=False)
-    before = get_default_model()
+    token = _default_model_var.set(get_default_model())
     yield
-    if before is not None:
-        set_default_model(before)
+    _default_model_var.reset(token)
 
 
 def _small_model(context: int):
@@ -131,6 +135,19 @@ def test_binary_file_is_left_out(tmp_path, monkeypatch):
     assert not any("\ufffd" in m.content for m in log)
     assert any("blåbär" in m.content for m in log)
     assert "Context files loaded: 1" in status
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_utf16_file_is_read_as_text(tmp_path, monkeypatch, codec):
+    files = [("export.csv", "\ufeffname;blåbär\n".encode(codec))]
+    log, _, status = _compact(tmp_path, monkeypatch, files)
+    assert any("name;blåbär" in m.content for m in log)
+    assert "Context files loaded: 1" in status
+
+
+def test_only_binary_files_are_not_called_missing(tmp_path, monkeypatch):
+    _, _, status = _compact(tmp_path, monkeypatch, [("a.bin", b"\x00\x01" * 50)])
+    assert "Suggested files not loaded (missing, binary or not allowed): 1" in status
 
 
 def test_instructions_reach_every_summary_request(tmp_path, monkeypatch):
