@@ -502,7 +502,7 @@ Behavior:
 
 Register above every built-in ``TOOL_CONFIRM`` hook that can return a non-None
 result (see :ref:`confirmation-hooks-and-deny-decisions`). The example uses
-priority ``250``, which out-ranks ``guardrails`` (200), ``guardrails_advice`` (190),
+priority ``250``, which out-ranks ``guardrails`` (200),
 ``watch.sleep_poll_guard`` (150),
 ``server_confirm`` (100), ``shell.allowlist`` / ``watch.allowlist`` (10),
 ``tui_confirm`` (5), and ``cli_confirm`` / ``auto_confirm`` (0). Verify

@@ -37,9 +37,8 @@ BELOW the model and ABOVE the OS that:
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
-**Advice** (``_ADVICE_RULES``) is refused in ``shadow`` mode too, by a hook of its
-own (``advice_hook``): a search of the whole disk is slow, not dangerous, and the
-model only has to name a narrower one.
+What ``_ADVICE_RULES`` match is refused in ``shadow`` mode too (``_advise``): a search
+of the whole disk is slow, not dangerous, and the model only has to name a narrower one.
 
 **Priority** is 200 — higher than ``server_confirm`` (100) and ``cli_confirm``
 (0), so the guardrail fires before any interactive prompt in server/CLI mode
@@ -145,7 +144,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Rules of ``gptme.guards`` about slow commands, not about safety: see ``advice_hook``.
+# Rules of ``gptme.guards`` about slow commands, not about safety: see ``_advise``.
 _ADVICE_RULES = frozenset({"wide-search"})
 
 
@@ -1334,13 +1333,14 @@ def guardrail_hook(
         block_reason = "guardrail check failed internally (fail closed)"
 
     if block_reason is None:
-        return None  # Allow — fall through to next hook
+        return _advise(tool_use, preview, workspace)
 
     if mode == "shadow" and not _blocks_in_shadow(tool_use):
         warned = _warned_call.get()
         if warned is None or warned[0] is not tool_use or warned[1] != block_reason:
             _warn_not_blocked(block_reason)
-        return None  # Shadow mode: log but don't actually block
+        # Shadow mode: log but don't actually block
+        return _advise(tool_use, preview, workspace)
 
     # Enforce mode — policy_block_message logs the block once at WARNING
     message = f"Blocked by guardrail: {block_reason}"
@@ -1413,10 +1413,8 @@ def _advice_reason(
     return None
 
 
-def advice_hook(
-    tool_use: "ToolUse",
-    preview: str | None = None,
-    workspace: Path | None = None,
+def _advise(
+    tool_use: "ToolUse", preview: str | None, workspace: Path | None
 ) -> ConfirmationResult | None:
     """Refuse a needlessly slow command, such as a search of the whole disk.
 
@@ -1425,7 +1423,7 @@ def advice_hook(
     The model gets the reason alone. A policy block would tell it not to reach the
     same outcome another way, and count towards ending the session.
     """
-    if _get_mode() == "off" or getattr(tool_use, "_human_approved", False):
+    if getattr(tool_use, "_human_approved", False):
         return None
     try:
         reason = _advice_reason(tool_use, preview, workspace)
@@ -1488,21 +1486,23 @@ def guardrail_warning(tool_use: "ToolUse") -> str | None:
     that asks for the approval elsewhere (the web UI) needs the reason before that.
     Paths resolve against the current workspace.
 
-    Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    ``enforce`` refuses the call itself, except for what ``_advise`` lets an approved
+    call do, and ``off`` says nothing.
     Nor does a ``HOOK_ALLOWLIST`` without the guardrail. It is read here because hooks
     are registered per context, and a server request thread has none to look at.
     """
     from ..config import get_config
 
-    if _get_mode() != "shadow":
+    mode = _get_mode()
+    if mode == "off":
         return None
     allowlist = get_config().get_env("HOOK_ALLOWLIST")
     if allowlist and "guardrails" not in allowlist.split(","):
         return None
     try:
-        block_reason = _tool_block_reason(tool_use, None, None) or _advice_reason(
-            tool_use, None, None
-        )
+        block_reason = (
+            _tool_block_reason(tool_use, None, None) if mode == "shadow" else None
+        ) or _advice_reason(tool_use, None, None)
     except Exception:
         logger.exception("Guardrail check failed")
         block_reason = "guardrail check failed internally"
@@ -1646,13 +1646,6 @@ def register() -> None:
         hook_type=HookType.TOOL_CONFIRM,
         func=guardrail_hook,
         priority=200,  # above server_confirm (100) and cli_confirm (0)
-        enabled=True,
-    )
-    register_hook(
-        name="guardrails_advice",
-        hook_type=HookType.TOOL_CONFIRM,
-        func=advice_hook,
-        priority=190,  # after guardrails, before any prompt
         enabled=True,
     )
     # read never reaches TOOL_CONFIRM, so its secret-path policy lives on the

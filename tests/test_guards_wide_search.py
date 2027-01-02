@@ -12,7 +12,7 @@ from gptme import guards
 from gptme.guards.shell import Stdin, tokenize
 from gptme.guards.wide_search import BIG_INDEX, detect
 from gptme.hooks.confirm import ConfirmAction
-from gptme.hooks.guardrails import advice_hook, guardrail_hook, guardrail_warning
+from gptme.hooks.guardrails import guardrail_hook, guardrail_warning
 from gptme.tools.base import ToolUse
 
 HOME = "/home/sam"
@@ -352,27 +352,29 @@ def test_gptme_refuses_by_default(
     monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     if mode:
         monkeypatch.setenv("GPTME_GUARDRAILS", mode)
-    # Not a policy block, which forbids another way to the same answer and counts
-    # towards ending the session.
-    assert guardrail_hook(call) is None
-    result = advice_hook(call)
+    result = guardrail_hook(call)
     assert result is not None and result.action == ConfirmAction.SKIP
     assert not result.ends_turn
     message = result.message or ""
     assert message.startswith("Blocked: `find / -name foo` searches the whole disk")
     assert "[rule: wide-search]" in message
+    # That would forbid another way to the same answer, and count towards ending
+    # the session.
     assert "[policy-block]" not in message
 
 
-def test_gptme_lets_a_person_search_everything(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+def test_gptme_lets_a_person_search_everything(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_GUARDRAILS", mode)
     monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     call = ToolUse("shell", [], "find / -name foo")
-    assert advice_hook(replace(call, _human_approved=True)) is None
+    assert guardrail_hook(replace(call, _human_approved=True)) is None
     # The card that asks for the approval says what it will cost.
     assert "searches the whole disk" in (guardrail_warning(call) or "")
     monkeypatch.setenv("GPTME_GUARDRAILS", "off")
-    assert advice_hook(call) is None
+    assert guardrail_hook(call) is None
     assert guardrail_warning(call) is None
 
 
@@ -380,12 +382,17 @@ def test_the_other_rules_still_only_warn(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
     monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     call = ToolUse("shell", [], "git add . && cat ~/.ssh/id_rsa; ls")
-    assert advice_hook(call) is None
     assert guardrail_hook(call) is None
     # A warning about a secret file doesn't hide the slow search next to it.
     both = ToolUse("shell", [], "cat ~/.ssh/id_rsa; find / -name foo")
-    assert advice_hook(both) is not None
+    result = guardrail_hook(both)
+    assert result is not None and "[rule: wide-search]" in (result.message or "")
     assert "Secret path" in (guardrail_warning(both) or "")
+    # Told to enforce, it is a policy block.
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    result = guardrail_hook(both)
+    assert result is not None and "[policy-block]" in (result.message or "")
+    assert guardrail_warning(call) is None
 
 
 def test_a_bug_in_the_rule_does_not_stop_work(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,7 +401,7 @@ def test_a_bug_in_the_rule_does_not_stop_work(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr("gptme.guards.wide_search.detect", boom)
     assert guards.check("find / -name foo").action == "allow"
-    assert advice_hook(ToolUse("shell", [], "find / -name foo")) is None
+    assert guardrail_hook(ToolUse("shell", [], "find / -name foo")) is None
 
 
 @pytest.mark.parametrize(

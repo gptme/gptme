@@ -85,11 +85,7 @@ def _register_chain(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     hooks = get_hooks(HookType.TOOL_CONFIRM)
     assert any(h.name == "auto_confirm" and h.enabled for h in hooks)
     if mode != "off":
-        assert [h.name for h in hooks] == [
-            "guardrails",
-            "guardrails_advice",
-            "auto_confirm",
-        ]
+        assert [h.name for h in hooks] == ["guardrails", "auto_confirm"]
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=["printenv", "bash-xtrace"])

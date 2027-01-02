@@ -85,8 +85,8 @@ the same rules gptme does.
 ``wide-search`` is about slow commands, not dangerous ones, and works like the
 refusal of ``sleep N; check``. It refuses in ``shadow`` mode too, for the ``shell``,
 ``watch`` and ``tmux`` tools, and tells the model how to search instead. A command
-you typed yourself (``/shell``) or approved in the web UI runs. Only
-``GPTME_GUARDRAILS=off`` turns it off.
+you typed yourself (``/shell``) or approved in the web UI runs.
+``GPTME_GUARDRAILS=off`` turns it off, with the other rules.
 
 .. _reading-tool-calls:
 

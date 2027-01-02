@@ -36,7 +36,6 @@ hol_guard_shell_hook = hol_guard.hol_guard_shell_hook
 # user prompt. Keep this list in sync with gptme.hooks / ToolSpec registrations.
 BUILTIN_TOOL_CONFIRM_PRIORITIES = {
     "guardrails": 200,
-    "guardrails_advice": 190,
     "anomaly_watchdog.confirm": 150,
     "watch.sleep_poll_guard": 150,
     "server_confirm": 100,
