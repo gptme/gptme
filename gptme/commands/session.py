@@ -94,6 +94,8 @@ def _follow_fork(source: Path, dest: Path) -> None:
 @command("fork", completer=_complete_fork)
 def cmd_fork(ctx: CommandContext) -> None:
     """Fork the conversation."""
+    from ..util.program_status import set_conversation  # fmt: skip
+
     # Every word, like /rename: a name may contain spaces
     new_name = " ".join(ctx.args) or input("New name: ").strip()
     source = ctx.manager.logdir
@@ -105,6 +107,8 @@ def cmd_fork(ctx: CommandContext) -> None:
     except FileExistsError:
         print(f"❌ There is already a conversation named {new_name!r}")
         return
+    # manager.fork() already switched: report the new ID even if following fails
+    set_conversation(ctx.manager.logdir.name)
     _follow_fork(source, ctx.manager.logdir)
     print(f"✅ Forked conversation to: {ctx.manager.logdir}")
 
@@ -658,10 +662,16 @@ def _edit_until_valid(text: str) -> list["Message"] | None:
 def _rename(manager: "LogManager", new_name: str) -> None:
     """Rename a conversation."""
     from ..config import ChatConfig  # fmt: skip
+    from ..config.chat import chat_config_lock  # fmt: skip
+    from ..config.title import TitleConflictError, TitleOrigin  # fmt: skip
     from ..logmanager import prepare_messages  # fmt: skip
     from ..util.auto_naming import generate_llm_name  # fmt: skip
 
+    origin: TitleOrigin = "manual"
+    revision = None
     if new_name in ["", "auto"]:
+        origin = "auto"
+        revision = ChatConfig.from_logdir(manager.logdir).title.revision
         msgs = prepare_messages(manager.log.messages)[1:]  # skip system message
         new_name = generate_llm_name(msgs)
         if " " in new_name:
@@ -680,8 +690,15 @@ def _rename(manager: "LogManager", new_name: str) -> None:
             return
 
     # Load or create chat config and update the name
-    chat_config = ChatConfig.from_logdir(manager.logdir)
-    chat_config.name = new_name
-    chat_config.save()
+    with chat_config_lock(manager.logdir):
+        chat_config = ChatConfig.from_logdir(manager.logdir)
+        try:
+            chat_config.title.require(revision)
+        except TitleConflictError as e:
+            print(f"Not renamed: {e}")
+            return
+        # Asking for a name, or confirming a generated one, is a choice: pin it.
+        chat_config.set_title(new_name, origin=origin, pinned=True)
+        chat_config.save()
 
     print(f"Renamed conversation to: {new_name}")

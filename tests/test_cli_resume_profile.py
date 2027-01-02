@@ -6,6 +6,8 @@ Its instructions and tools change together, and a start that fails undoes both.
 import errno
 import json
 import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -1194,23 +1196,44 @@ def test_configured_tools_still_update_a_recorded_prompt(tmp_path):
     assert "MY RULES stay" in _provider_context(tmp_path)
 
 
+@contextmanager
+def _lock_held_elsewhere(logdir):
+    """Hold the config lock as another process would: not in this thread."""
+    from gptme.config.chat import chat_config_lock
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with chat_config_lock(logdir):
+            held.set()
+            release.wait(30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert held.wait(5)
+        yield
+    finally:
+        release.set()
+        thread.join()
+
+
 def test_a_held_config_lock_ends_the_start_with_a_message(tmp_path, monkeypatch):
     pytest.importorskip("fcntl")
     from gptme.commands.resume_prompt import undo_unfinished_model_switch
     from gptme.config import cli_setup
-    from gptme.config.chat import chat_config_lock
 
     ws, logdir = _start(tmp_path, ANTHROPIC, agent_profile="explorer")
     (logdir / "conversation.jsonl").write_text("{}\n")
     monkeypatch.setattr(cli_setup, "CONFIG_LOCK_TIMEOUT", 0.1)
-    with chat_config_lock(logdir), pytest.raises(click.ClickException) as error:
+    with _lock_held_elsewhere(logdir), pytest.raises(click.ClickException) as error:
         setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
     assert "Another gptme process" in str(error.value)
     assert _saved(logdir)["agent_profile"] == "explorer"
 
     # Free again, it works; then the undo gives up on a held one, too.
     setup_config_from_cli(workspace=ws, logdir=logdir, agent_profile="default")
-    with chat_config_lock(logdir):
+    with _lock_held_elsewhere(logdir):
         undo_unfinished_model_switch()
     assert _saved(logdir)["agent_profile"] == "default"
 

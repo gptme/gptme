@@ -25,8 +25,9 @@ from typing import Any, BinaryIO
 import tomlkit
 
 from ..config import ChatConfig
-from ..config.chat import chat_config_lock
+from ..config.chat import _title_from_text, chat_config_lock
 from ..config.project import get_agent_config
+from ..config.title import ChatTitle, read_title, write_title
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
 from ..util.generate_name import display_name_from_id
@@ -909,20 +910,62 @@ def get_conversation_by_id(
     return get_conversation_meta_direct(conv_id, detail=detail)
 
 
-def rename_conversation(conv_id: str, new_name: str) -> bool:
+def rename_conversation(
+    conv_id: str, new_name: str, *, if_revision: str | None = None
+) -> bool:
     """
     Rename a conversation by updating its display name in the chat config.
+
+    The name is saved as chosen by the user: automatic naming won't replace it.
 
     Args:
         conv_id: The conversation ID to rename
         new_name: The new display name for the conversation
+        if_revision: Only rename if this is still the title's revision
 
     Returns:
         True if renamed successfully, False if not found
+
+    Raises:
+        TitleConflictError: The title changed since ``if_revision`` was read.
+    """
+    return (
+        update_conversation_title(
+            conv_id, name=new_name, pinned=True, if_revision=if_revision
+        )
+        is not None
+    )
+
+
+def get_conversation_title(conv_id: str) -> ChatTitle | None:
+    """The saved title of a conversation, or None if there is no such one."""
+    conv = get_conversation_by_id(conv_id)
+    if conv is None:
+        return None
+    config_path = Path(conv.path).parent / "config.toml"
+    if not config_path.exists():
+        return ChatTitle()
+    text = _read_config_text(config_path)
+    title = _title_from_text(text)
+    # None: not valid TOML. Parse again for the error that says where.
+    return title if title is not None else read_title(tomlkit.loads(text))
+
+
+def update_conversation_title(
+    conv_id: str,
+    *,
+    name: str | None = None,
+    pinned: bool,
+    if_revision: str | None = None,
+) -> ChatTitle | None:
+    """Rename a conversation, or without ``name`` only pin or unpin its title.
+
+    Returns the saved title, or None if the conversation does not exist. Raises
+    TitleConflictError if ``if_revision`` is no longer the title's revision.
     """
     conv = get_conversation_by_id(conv_id)
     if conv is None:
-        return False
+        return None
 
     conv_path = Path(conv.path)
     conv_dir = conv_path.parent
@@ -945,9 +988,18 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())
-        chat_section = config_data["chat"]
-        assert isinstance(chat_section, dict)
-        chat_section["name"] = new_name
+        assert isinstance(config_data["chat"], dict)
+        current = read_title(config_data)
+        current.require(if_revision)
+        if name is None and (pinned is None or pinned == current.pinned):
+            return current
+        title = write_title(
+            config_data,
+            current,
+            current.name if name is None else name,
+            current.origin if name is None else "manual",
+            pinned,
+        )
 
         # Keep the original bytes if the read above had to guess the codec.
         _back_up_before_reencoding(config_path)
@@ -1000,7 +1052,7 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             with suppress(FileNotFoundError):
                 os.unlink(tmp_name)
 
-    return True
+    return title
 
 
 def remove_conversation_dir(conv_dir: Path) -> None:

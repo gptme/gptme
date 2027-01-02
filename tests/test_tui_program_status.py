@@ -6,7 +6,12 @@ pytest.importorskip("textual")
 
 from gptme.logmanager import LogManager
 from gptme.tui.app import GptmeApp, UrlConfirmScreen
-from gptme.util.program_status import encode_report
+from gptme.util import program_status
+
+
+def encode_report(state, kind=None):
+    """A report of the conversation these tests open."""
+    return program_status.encode_report(state, kind, "chat")
 
 
 @pytest.mark.asyncio

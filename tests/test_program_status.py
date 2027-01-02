@@ -446,3 +446,29 @@ def test_include_paths_outside_session_no_status_report(output, monkeypatch):
     # _current should stay clear and nothing should have been written.
     assert status._current.get() == ("clear", None)
     assert output.getvalue() == ""
+
+
+def test_reports_name_the_conversation(output):
+    with status.session_status("2026-12-30-calm-fox"):
+        assert output.getvalue().endswith(
+            ":app=gptme:conversation=2026-12-30-calm-fox\033\\"
+        )
+        with status.session_status("subagent"):  # nested: the terminal shows the outer
+            status.set_conversation("subagent-fork")
+            with status.program_status("blocked", "permission"):
+                assert "subagent" not in output.getvalue()
+        status.set_conversation("the-fork")
+        assert output.getvalue().endswith(
+            status.encode_report("idle", conversation="the-fork")
+        )
+    assert output.getvalue().endswith(status.encode_report("clear"))
+    assert "conversation" not in status.encode_report("clear", conversation="x")
+
+
+@pytest.mark.parametrize(
+    "conv_id", ["a:state=error", "a\033\\b", "å", "a b", "a/b", ""]
+)
+def test_unsafe_conversation_id_is_left_out(conv_id):
+    assert status.encode_report("idle", conversation=conv_id) == status.encode_report(
+        "idle"
+    )

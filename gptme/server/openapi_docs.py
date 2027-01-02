@@ -947,6 +947,14 @@ class ConversationConfigResponse(BaseModel):
     degraded_reason: str | None = Field(
         None, description="Recovery instructions for degraded config"
     )
+    title: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "How `chat.name` was chosen: `origin` (auto, manual or unknown), "
+            "`pinned` (automatic naming must not replace it) and `revision`, which "
+            "changes with every title change"
+        ),
+    )
     env: dict[str, str] | None = Field(None, description="Environment overrides")
     mcp: dict[str, Any] | None = Field(None, description="MCP server configuration")
     inherited_mcp: dict[str, Any] | None = Field(
@@ -968,6 +976,16 @@ class ConversationConfigPatchRequest(BaseModel):
     """Partial update of a conversation's chat config."""
 
     chat: ChatConfig | None = Field(None, description="Chat settings to update")
+    title: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Send `pinned` to protect the name or allow automatic naming again. "
+            "An unchanged `pinned` sent with a new `chat.name` is not a choice: a "
+            "rename pins, clearing the name unpins. "
+            "With an outdated `revision`, `chat.name` and `pinned` are ignored and "
+            "the newer title stays"
+        ),
+    )
     env: dict[str, str] | None = Field(None, description="Environment overrides")
     mcp: dict[str, Any] | None = Field(None, description="MCP server configuration")
 

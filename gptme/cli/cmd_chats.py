@@ -388,28 +388,74 @@ def chats_read(
         raise click.ClickException(str(e)) from e
 
 
+class _TitleConflict(click.ClickException):
+    exit_code = 3
+
+
 @chats.command("rename")
 @click.argument("id")
-@click.argument("name")
-def chats_rename(id: str, name: str):
+@click.argument("name", required=False)
+@click.option(
+    "--if-revision",
+    metavar="REVISION",
+    help="Change nothing (exit code 3) if the title is no longer at REVISION.",
+)
+@click.option(
+    "--pin/--unpin",
+    default=None,
+    help="Protect the title from automatic naming (a rename does), or allow it again.",
+)
+@click.option("--json", "output_json", is_flag=True, help="Output the title as JSON.")
+def chats_rename(
+    id: str,
+    name: str | None,
+    if_revision: str | None,
+    pin: bool | None,
+    output_json: bool,
+):
     """Rename a conversation's display name.
 
     Updates the conversation's display name without moving files.
-    The conversation ID remains unchanged.
+    The conversation ID remains unchanged. A running TUI shows the new name.
+
+    With --json and no NAME, prints the current title: its name, origin (auto,
+    manual or unknown), whether it is pinned, and its revision. Pass that revision
+    to --if-revision so that a newer rename is never overwritten.
     """
     from tomlkit.exceptions import TOMLKitError  # fmt: skip
 
+    from ..config.title import TitleConflictError  # fmt: skip
     from ..config.user import InvalidConfigError  # fmt: skip
-    from ..logmanager import rename_conversation  # fmt: skip
+    from ..logmanager.conversations import (  # fmt: skip
+        get_conversation_title,
+        update_conversation_title,
+    )
 
     # Display names are single-line: a newline would break `chats list`
     # output, and a blank name would make the chat unidentifiable.
-    name = " ".join(name.split())
-    if not name:
-        raise click.UsageError("NAME must not be blank.")
+    if name is not None:
+        name = " ".join(name.split())
+        if not name:
+            raise click.UsageError("NAME must not be blank.")
+    elif pin is None and not output_json:
+        raise click.UsageError("Missing argument 'NAME'.")
+    elif pin is None and if_revision is not None:
+        raise click.UsageError("--if-revision needs NAME, --pin or --unpin.")
 
     try:
-        renamed = _is_valid_id(id) and rename_conversation(id, name)
+        if not _is_valid_id(id):
+            title = None
+        elif name is None and pin is None:
+            title = get_conversation_title(id)
+        else:
+            title = update_conversation_title(
+                id,
+                name=name,
+                pinned=True if pin is None else pin,
+                if_revision=if_revision,
+            )
+    except TitleConflictError as e:
+        raise _TitleConflict(f"Did not change '{id}': {e}.") from e
     except InvalidConfigError as e:
         # Subclasses TOMLKitError, but may come from another file (the saved
         # agent's gptme.toml). Its message names the file that failed.
@@ -423,9 +469,14 @@ def chats_rename(id: str, name: str):
             f"Cannot rename '{id}': its config.toml is not valid TOML ({e}). "
             "Repair the file first."
         ) from e
-    if not renamed:
-        print(f"Chat '{id}' not found")
+    if title is None:
+        # stdout is for the JSON
+        print(f"Chat '{id}' not found", file=sys.stderr if output_json else None)
         sys.exit(1)
+    elif output_json:
+        click.echo(json.dumps({"id": id, **title.to_dict()}, indent=2))
+    elif name is None:
+        print(f"{'Pinned' if title.pinned else 'Unpinned'} the title of '{id}'")
     else:
         print(f"Renamed '{id}' to '{name}'")
 

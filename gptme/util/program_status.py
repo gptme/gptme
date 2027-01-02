@@ -2,11 +2,13 @@
 
 The wire format is supported by herdr-core. tmux needs an output consumer
 (e.g. pipe-pane); passthrough alone does not expose reports to tmux formats.
-Only fixed state/kind tokens are emitted, never prompts or tool arguments.
+Only fixed state/kind tokens and the conversation ID are emitted, never prompts,
+titles, paths or tool arguments.
 """
 
 import functools
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -33,11 +35,36 @@ _turn_scope: ContextVar["Scope | None"] = ContextVar(
 )
 
 
-def encode_report(state: State, kind: Kind | None = None) -> str:
+# The conversation this terminal shows, included in every report.
+_conversation: ContextVar[str | None] = ContextVar(
+    "program_status_conversation", default=None
+)
+# Characters the protocol allows in a value. An ID with others is left out rather
+# than altered: a consumer must never act on a different conversation.
+_CONVERSATION_ID = re.compile(r"[A-Za-z0-9_.,+=-]{1,128}")
+
+
+def set_conversation(conversation: str) -> None:
+    """Report another conversation from now on, e.g. after /fork."""
+    if _nested.get() or _conversation.get() in (None, conversation):
+        return
+    _conversation.set(conversation)
+    report(*_current.get())
+
+
+def encode_report(
+    state: State, kind: Kind | None = None, conversation: str | None = None
+) -> str:
     """Encode a report for stdout or a UI-owned terminal driver."""
     fields = f"state={state}:app=gptme"
     if state == "blocked" and kind:
         fields += f":kind={kind}"
+    if (
+        state != "clear"
+        and conversation
+        and _CONVERSATION_ID.fullmatch(conversation) is not None
+    ):
+        fields += f":conversation={conversation}"
     return f"\033]7501;{fields}\033\\"
 
 
@@ -52,7 +79,7 @@ def report(state: State, kind: Kind | None = None) -> None:
     ):
         return
     try:
-        sys.stdout.write(encode_report(state, kind))
+        sys.stdout.write(encode_report(state, kind, _conversation.get()))
         sys.stdout.flush()
     except OSError:
         # Optional terminal metadata must not break the conversation.
@@ -128,7 +155,7 @@ def program_status(
 
 
 @contextmanager
-def session_status() -> Iterator[None]:
+def session_status(conversation: str | None = None) -> Iterator[None]:
     """Own the terminal status for a chat session: idle, then clear on exit.
 
     A session started while another one is reporting (e.g. an inline subagent
@@ -137,8 +164,12 @@ def session_status() -> Iterator[None]:
     still reported, since the user has to answer them.
     """
     if _current.get()[0] == "clear":
-        with program_status("idle"):
-            yield
+        shown = _conversation.set(conversation)
+        try:
+            with program_status("idle"):
+                yield
+        finally:
+            _conversation.reset(shown)
         return
     token = _nested.set(True)
     try:

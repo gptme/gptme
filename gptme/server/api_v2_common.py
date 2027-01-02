@@ -325,6 +325,9 @@ def _conversation_config_response(
     """
     config = _redact_conversation_config(chat_config.to_dict())
     config["workspace_path"] = str(chat_config.workspace)
+    config["title"] = {
+        k: v for k, v in chat_config.title.to_dict().items() if k != "name"
+    }
     if chat_config._degraded or chat_config._logdir is None:
         config["degraded"] = True
         config["degraded_reason"] = (

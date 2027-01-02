@@ -360,6 +360,15 @@ def auto_generate_display_name(messages: list[Message], model: str) -> str | Non
     return generate_conversation_name(strategy="llm", messages=messages, model=model)
 
 
+def _has_unsaved_title(config: ChatConfig) -> bool:
+    """Whether the config holds a name or pin that was chosen but not saved yet."""
+    saved = getattr(config, "_title", None)
+    # A config.toml can hold an empty name, which the saved title reads as None.
+    return config._title_change is not None or (config.name or None) != (
+        saved.name if saved is not None else None
+    )
+
+
 def try_auto_name(
     config: ChatConfig,
     messages: list[Message],
@@ -376,8 +385,27 @@ def try_auto_name(
     lock under which it changes and deletes conversations as ``save_lock``; it is
     held to save the name, not during the LLM call.
     """
-    if config.name:
+    # Never overwrite an unsaved name or pin choice, including an explicit clear.
+    if _has_unsaved_title(config):
         return None
+    title = getattr(config, "_title", None)
+    # A rename, pin or undo while the name is generated makes it stale, also when
+    # the conversation is unnamed again by then.
+    logdir = getattr(config, "_logdir", None)
+    if logdir and Path(logdir).exists():
+        # Refresh every saved snapshot before generation, including unnamed ones:
+        # an outside rename followed by a clear may have advanced the revision.
+        try:
+            from ..config import ChatConfig as _ChatConfig
+
+            title = _ChatConfig.from_logdir(Path(logdir), create_workspace=False).title
+            config.name = title.name
+            config._title = title
+        except Exception:
+            logger.debug("Could not read the title before naming", exc_info=True)
+    if config.name or (title is not None and title.pinned):
+        return None
+    revision = title.revision if title is not None else None
 
     if not in_naming_window(messages):
         return None
@@ -385,7 +413,6 @@ def try_auto_name(
     try:
         display_name = auto_generate_display_name(messages, model)
         if display_name:
-            logdir = getattr(config, "_logdir", None)
             if logdir:
                 from ..config import ChatConfig as _ChatConfig
                 from ..config.chat import chat_config_lock
@@ -395,20 +422,38 @@ def try_auto_name(
                         logger.debug("Conversation was deleted while being named")
                         return None
                     with chat_config_lock(Path(logdir)):
+                        # The caller may have renamed or pinned this same config
+                        # while the name was generated or while this waited.
+                        if _has_unsaved_title(config):
+                            return None
                         current = _ChatConfig.from_logdir(Path(logdir))
-                        if current.name:
+                        if (
+                            current.name
+                            or current.title.pinned
+                            or (
+                                revision is not None
+                                and current.title.revision != revision
+                            )
+                        ):
                             logger.debug(
                                 "Conversation was named concurrently; keeping it"
                             )
+                            # Discard this result, not future attempts made with
+                            # the same config after an outside rename or pin.
+                            config.name = current.name
+                            config._title = current.title
                             return None
                         # Write only the name. The caller read its config before the
                         # LLM call, so saving that copy would revert any setting
                         # changed since (model, tools, ...).
-                        current.name = display_name
+                        current.set_title(display_name, origin="auto", pinned=False)
                         current.save()
                 config.name = display_name
+                config._title = current.title
+            elif _has_unsaved_title(config):
+                return None
             else:
-                config.name = display_name
+                config.set_title(display_name, origin="auto", pinned=False)
                 config.save()
             logger.info(f"Auto-generated conversation name: {display_name}")
             return display_name

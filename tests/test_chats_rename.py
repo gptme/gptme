@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_rename
+from gptme.config.title import ChatTitle
 from gptme.logmanager import ConversationMeta, rename_conversation
 
 # --- Helpers ---
@@ -205,10 +206,15 @@ def test_chats_rename_cli_rejects_blank_name():
 
 def test_chats_rename_cli_collapses_whitespace_to_single_line():
     """Newlines/runs of whitespace are collapsed so list output stays one line."""
-    with patch("gptme.logmanager.rename_conversation", return_value=True) as rename:
+    with patch(
+        "gptme.logmanager.conversations.update_conversation_title",
+        return_value=ChatTitle("line1 line2 x", "manual", True, 1),
+    ) as rename:
         result = CliRunner().invoke(chats_rename, ["some-conv", "  line1\nline2   x "])
     assert result.exit_code == 0
-    rename.assert_called_once_with("some-conv", "line1 line2 x")
+    rename.assert_called_once_with(
+        "some-conv", name="line1 line2 x", pinned=True, if_revision=None
+    )
     assert "Renamed 'some-conv' to 'line1 line2 x'" in result.output
 
 

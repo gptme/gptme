@@ -2,6 +2,7 @@
 
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -249,3 +250,152 @@ def test_auto_naming_skipped_outside_window_or_when_named(tmp_path, monkeypatch)
 
     chat_module.maybe_start_auto_naming(unnamed, [user, reply])
     assert started == [unnamed]
+
+
+@pytest.mark.asyncio
+async def test_rename_by_another_process_reaches_the_running_tui(tmp_path, monkeypatch):
+    """`gptme chats rename ID NAME` shows up without a restart or a new ID, and
+    not in another conversation with the same title (#7858)."""
+    from gptme.logmanager import rename_conversation
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    logdir = _named_logdir(tmp_path, "same title")
+    twin = tmp_path / "twin"
+    twin.mkdir()
+    _save_name(twin, "same title")
+    for path in (logdir, twin):
+        (path / "conversation.jsonl").write_text("")
+    app = GptmeApp(LogManager([], logdir=logdir, lock=False), workspace=tmp_path)
+    app._statusline_cmd = "true"
+    payloads: list[dict] = []
+    monkeypatch.setattr(app, "_request_statusline", payloads.append)
+    writes = _spy_driver(monkeypatch)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        focused = app.focused
+        n = len(writes)
+        assert rename_conversation(twin.name, "other")
+        app._poll_conversation_name()
+        assert len(writes) == n
+
+        assert rename_conversation(logdir.name, "from the sidebar")
+        for _ in range(100):  # the app's own timer picks it up
+            if len(writes) > n:
+                break
+            await pilot.pause(0.1)
+        assert writes[n:] == [title_sequence("gptme: from the sidebar")]
+        assert payloads[-1]["session_name"] == "from the sidebar"
+        assert payloads[-1]["session_id"] == logdir.name
+        assert app.focused is focused
+
+
+@pytest.mark.asyncio
+async def test_fork_reports_the_new_conversation_id(tmp_path, monkeypatch):
+    from textual.drivers.headless_driver import HeadlessDriver
+
+    logdir = _named_logdir(tmp_path, "same title")
+    manager = LogManager([], logdir=logdir, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path)
+    app._statusline_cmd = None
+    monkeypatch.delenv("GPTME_PROGRAM_STATUS", raising=False)
+    reports: list[str] = []
+    monkeypatch.setattr(
+        HeadlessDriver,
+        "write",
+        lambda self, data: reports.append(data) if "7501;" in data else None,
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert f":conversation={logdir.name}\x1b" in reports[-1]
+        fork = tmp_path / "forked"
+        fork.mkdir()
+        _save_name(fork, "same title")  # a fork keeps the title
+        manager.logdir = fork
+        app._finish_command("fork", [], _CommandResult(handled=True))
+        assert ":conversation=forked\x1b" in reports[-1]
+
+
+@pytest.mark.asyncio
+async def test_name_is_shown_after_an_unreadable_config_is_readable_again(
+    tmp_path, monkeypatch
+):
+    """chmod changes neither mtime, size nor inode: the poll must not cache the
+    stat of a config it could not read."""
+    logdir = _named_logdir(tmp_path, "old name")
+    app = GptmeApp(LogManager([], logdir=logdir, lock=False), workspace=tmp_path)
+    app._statusline_cmd = None
+    _spy_driver(monkeypatch)
+    config = logdir / "config.toml"
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _save_name(logdir, "new name")
+        config.chmod(0o000)
+        try:
+            if config.open("rb"):  # root ignores the mode: nothing to test
+                pytest.skip("config.toml is readable despite chmod 000")
+        except PermissionError:
+            pass
+        try:
+            app._poll_conversation_name()  # unreadable: shows what it showed
+            assert app._conversation_name == "old name"
+            time.sleep(0.05)  # file times have the kernel's tick as resolution
+        finally:
+            config.chmod(0o644)
+        app._poll_conversation_name()
+        assert app._conversation_name == "new name"
+
+
+@pytest.mark.asyncio
+async def test_fork_reports_the_new_id_even_if_following_the_workspace_fails(
+    tmp_path, monkeypatch
+):
+    from gptme.commands import session
+    from gptme.util import program_status
+
+    logdir = _named_logdir(tmp_path, "same title")
+    manager = LogManager([], logdir=logdir, lock=False)
+    seen: list[str] = []
+    monkeypatch.setattr(program_status, "set_conversation", seen.append)
+
+    def broken(source: Path, dest: Path) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(session, "_follow_fork", broken)
+    ctx = SimpleNamespace(args=["forked"], manager=manager)
+    with pytest.raises(BrokenPipeError):
+        session.cmd_fork(ctx)
+    assert seen == ["forked"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_tried_again_without_the_file_changing(
+    tmp_path, monkeypatch
+):
+    """A transient failure (a sharing violation on Windows) leaves the file's
+    stat as it was: the poll must not take that as 'already read'."""
+    logdir = _named_logdir(tmp_path, "old name")
+    app = GptmeApp(LogManager([], logdir=logdir, lock=False), workspace=tmp_path)
+    app._statusline_cmd = None
+    _spy_driver(monkeypatch)
+    real = ChatConfig.from_logdir
+    fail = [True]
+
+    def flaky(path, **kwargs):
+        if fail[0]:
+            raise PermissionError("sharing violation")
+        return real(path, **kwargs)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _save_name(logdir, "new name")
+        monkeypatch.setattr(ChatConfig, "from_logdir", staticmethod(flaky))
+        app._poll_conversation_name()
+        assert app._conversation_name == "old name"
+        fail[0] = False
+        app._poll_conversation_name()  # the retry is rate limited ...
+        assert app._conversation_name == "old name"
+        app._name_failed = (app._name_failed[0], 0.0)  # ... for a few seconds
+        app._poll_conversation_name()
+        assert app._conversation_name == "new name"

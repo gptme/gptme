@@ -4402,7 +4402,12 @@ class GptmeApp(App):
         self.secret_forms: set[object] = set()
         self.state = "idle"
         self._terminal_outcome: State = "idle"
-        self._last_program_status: tuple[State, Kind | None] | None = None
+        self._last_program_status: tuple[State, Kind | None, str] | None = None
+        self._name_stat: tuple[Path, int, int, int, int] | None = None
+        self._name_failed: tuple[tuple[Path, int, int, int, int] | None, float] = (
+            None,
+            0.0,
+        )
         self._interrupt_event = threading.Event()
         # see _interrupt_step()
         self._generation_thread: int | None = None
@@ -4646,7 +4651,7 @@ class GptmeApp(App):
         self.sub_title = self.manager.logdir.name
         # a resumed conversation may already be named; save the shell's title
         # to restore on exit (see on_unmount)
-        self._conversation_name = self._read_conversation_name()
+        self._conversation_name = self._read_conversation_name()[0]
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
         if not self.inline:  # inline mode has no chat to rebuild
@@ -4704,6 +4709,8 @@ class GptmeApp(App):
         # Peer producers may live in another process; readiness signals alone
         # cannot wake an idle TUI. Poll only at a safe turn boundary.
         self.set_interval(0.5, self._wake_queued_prompts)
+        # e.g. `gptme chats rename` from a terminal sidebar
+        self.set_interval(1.0, self._poll_conversation_name)
         if self._statusline_cmd:
             # durations and other time-based fields change without events
             self.set_interval(STATUSLINE_REFRESH, self._update_status)
@@ -5639,12 +5646,14 @@ class GptmeApp(App):
 
     # ------------------------------------------------- conversation name
 
-    def _read_conversation_name(self) -> str | None:
+    def _read_conversation_name(self) -> tuple[str | None, bool]:
+        """The saved name, and whether config.toml could be read at all."""
         try:
-            return ChatConfig.from_logdir(self.manager.logdir).name or None
+            config = ChatConfig.from_logdir(self.manager.logdir)
         except Exception:  # the name is cosmetic: never break the UI over it
             logger.debug("Failed to read conversation name", exc_info=True)
-            return None
+            return None, False
+        return config.name or None, config._load_failure is None
 
     def _write_title(self, push: bool = False) -> None:
         """Set the terminal title to ``gptme: <name>`` (the ID until named).
@@ -5660,22 +5669,52 @@ class GptmeApp(App):
         except OSError:
             pass  # optional metadata must not break the UI
 
-    def _refresh_conversation_name(self) -> None:
+    def _refresh_conversation_name(self) -> bool:
         """UI thread: show the current conversation's saved name.
 
         Reads config.toml rather than trusting a caller's value: it is the
-        source of truth after /rename, /fork or a concurrent auto-name.
+        source of truth after /rename, /fork or a concurrent auto-name. Returns
+        False when it could not be read; the name shown stays as it was.
         """
         logdir = self.manager.logdir
-        name = self._read_conversation_name()
+        name, readable = self._read_conversation_name()
+        if not readable:
+            return False
         if name == self._conversation_name and logdir == self._named_logdir:
-            return
+            return True
         self._conversation_name = name
         self._named_logdir = logdir
         if self._quitting:  # e.g. a name generated while the app exited
-            return
+            return True
+        self._sync_program_status()  # carries the conversation ID
         self._write_title()
         self._update_status()
+        return True
+
+    def _poll_conversation_name(self) -> None:
+        """UI thread: show a name saved by another process.
+
+        Costs one stat() a second; config.toml is read only after it changed. A
+        file that could not be read is tried again when it changes, and
+        otherwise every few seconds.
+        """
+        logdir = self.manager.logdir
+        try:
+            st = (logdir / "config.toml").stat()
+        except OSError:
+            return
+        # ctime moves on chmod: a config that was unreadable and is readable again
+        # keeps its mtime, size and inode.
+        key = (logdir, st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+        if key == self._name_stat:
+            return
+        if key == self._name_failed[0] and time.monotonic() < self._name_failed[1]:
+            return
+        if self._refresh_conversation_name():
+            self._name_stat = key
+            self._name_failed = (None, 0.0)
+        else:
+            self._name_failed = (key, time.monotonic() + 10)
 
     def _apply_auto_name(self, logdir: Path) -> None:
         """UI thread: an auto-name was saved for *logdir*."""
@@ -5695,11 +5734,12 @@ class GptmeApp(App):
             return
         if os.environ.get("GPTME_PROGRAM_STATUS") == "0":
             return
-        report = (state, kind)
+        conversation = self.manager.logdir.name
+        report = (state, kind, conversation)
         if report == self._last_program_status:
             return
         try:
-            self._driver.write(encode_report(state, kind))
+            self._driver.write(encode_report(state, kind, conversation))
         except OSError:
             return  # optional metadata must not break the UI
         self._last_program_status = report

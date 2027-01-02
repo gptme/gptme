@@ -383,8 +383,8 @@ def test_try_auto_name_keeps_name_saved_concurrently(tmp_path, monkeypatch):
 
     result = auto_naming.try_auto_name(config, messages, "test/model")
     assert result is None
-    assert config.name is None
-    assert ChatConfig.from_logdir(tmp_path).name == "First Name"
+    assert config.name == "First Name"
+    assert config.title == ChatConfig.from_logdir(tmp_path).title
 
 
 def test_try_auto_name_leaves_a_deleted_conversation_deleted(tmp_path, monkeypatch):

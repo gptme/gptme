@@ -482,8 +482,25 @@ input after a completed turn keeps the completed state; startup reports idle,
 as does a turn that was interrupted or whose tool execution was declined.
 Reports are cleared when the chat exits.
 
-Reports contain only the state, agent name, and blocking kind, not prompts or
-tool arguments. They are disabled for redirected output, JSON output, and
+Every report except the final ``clear`` also names the conversation the terminal
+currently shows, as ``conversation=<id>``. The ID stays the same when the
+conversation is renamed or resumed, and the next report carries the new one after a
+fork. IDs with characters the protocol does not allow are left out. A terminal
+sidebar can use it to rename the right conversation; a running TUI shows the new
+name within about a second:
+
+.. code-block:: bash
+
+    gptme chats rename "$ID" --json                        # name, origin, pinned, revision
+    gptme chats rename "$ID" "New name" --if-revision "$REVISION"
+
+The second command changes nothing and exits with code 3 if the title was changed
+since. (A name changed and changed back by an older gptme release or by hand is not
+noticed; it is then the name you read.) A rename pins the title, so automatic naming leaves it alone; ``--unpin``
+allows it again. Treat the association as ended after ``clear``.
+
+Reports contain only the state, agent name, blocking kind and conversation ID, not
+prompts, titles, paths or tool arguments. They are disabled for redirected output, JSON output, and
 quiet mode. Set ``GPTME_PROGRAM_STATUS=0`` to disable them explicitly.
 The TUI sends reports through its terminal driver, including tool and URL
 approval dialogs, background commands, errors, and interruptions. Server UI

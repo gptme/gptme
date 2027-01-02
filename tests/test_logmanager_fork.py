@@ -13,7 +13,16 @@ from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.shell import ShellSession
+from gptme.util.program_status import _conversation, _current, session_status
 from gptme.util.workspace import _shell_var
+
+
+@pytest.fixture(autouse=True)
+def outside_any_session():
+    """Tests that run a turn leave its end state; a session then counts as nested."""
+    token = _current.set(("clear", None))
+    yield
+    _current.reset(token)
 
 
 @pytest.mark.parametrize("branch", ["main", "feature"])
@@ -293,7 +302,9 @@ def test_fork_command_continues_in_the_copied_workspace(
     token = _shell_var.set(shell)
     try:
         manager = _chat(logs)
-        execute_cmd(Message("user", "/fork copy"), manager)
+        with session_status(manager.logdir.name):
+            execute_cmd(Message("user", "/fork copy"), manager)
+            assert _conversation.get() == "copy"
         own = (logs / "copy" / "workspace" / "sub").resolve()
         assert Path.cwd() == own
         if shell:
@@ -315,6 +326,29 @@ def test_fork_command_moves_the_process_when_the_shell_is_elsewhere(
         execute_cmd(Message("user", "/fork copy"), _chat(logs))
         assert Path.cwd() == (logs / "copy" / "workspace").resolve()
         assert shell.get_cwd() == tmp_path
+    finally:
+        _shell_var.reset(token)
+        shell.close()
+
+
+@pytest.mark.slow
+def test_fork_with_an_exited_shell_reports_the_new_conversation(logs, monkeypatch):
+    workspace = _own_workspace(logs)
+    monkeypatch.chdir(workspace)
+    shell = ShellSession()
+    token = _shell_var.set(shell)
+    try:
+        shell.process.kill()
+        shell.process.wait(timeout=5)
+        assert shell.get_cwd() == workspace
+        manager = _chat(logs)
+        with session_status(manager.logdir.name):
+            execute_cmd(Message("user", "/fork copy"), manager)
+            assert manager.logdir.name == "copy"
+            assert _conversation.get() == "copy"
+        own = (logs / "copy" / "workspace").resolve()
+        assert Path.cwd() == own
+        assert shell.run("pwd", output=False)[1].strip() == str(own)
     finally:
         _shell_var.reset(token)
         shell.close()

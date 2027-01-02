@@ -201,7 +201,7 @@ def maybe_start_auto_naming(
     # iterations (each tool step re-enters here), so without this guard every
     # step before the first name lands spawns another thread and the log shows
     # three "Auto-generated conversation name" lines for one conversation.
-    if chat_config.name:
+    if chat_config.name or chat_config.title.pinned:
         return
     _start_auto_naming_thread(
         logdir,
@@ -327,7 +327,7 @@ def chat(
         # _prev_tokens if any setup code above raises before reaching this point.
         _reset_token_accumulator()
         set_output_format(output_format)
-        skill_lifecycle.enter_context(session_status())
+        skill_lifecycle.enter_context(session_status(conv_name))
         if interactive:
             from .util.prompt import idle_prompt_scope
 
