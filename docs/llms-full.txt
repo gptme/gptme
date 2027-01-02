@@ -24062,7 +24062,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 423,843 source lines · 680,313 test lines · generated 2027-01-02T05:43:28+00:00
+Profile: **monorepo** · 423,843 source lines · 680,313 test lines · generated 2027-01-02T05:46:20+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24139,7 +24139,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | d046574b7c | 423,843 | 680,313 | `gptme/server/api_v2.py` (7,239) |
+| 2026-W53 | 7ee068c2ed | 423,843 | 680,313 | `gptme/server/api_v2.py` (7,239) |
 
 
    :parser: myst_parser.parsers.docutils_
