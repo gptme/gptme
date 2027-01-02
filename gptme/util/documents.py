@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
@@ -40,7 +40,7 @@ from .docx_numbers import (
     _docx_int,
     _docx_live,
     _docx_num_pr,
-    _docx_number_paragraphs,
+    _docx_numberer,
     _docx_on,
     _docx_prop,
     _local,
@@ -596,6 +596,8 @@ def _docx_add_block(out: _Out, block: DocxParagraph | DocxTable) -> None:
 # Wrappers that Word puts around ordinary content: content controls (form fields,
 # table of contents, cover page), custom XML, and accepted insertions.
 _DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
+# Takes the name of a part and those of its elements that are shown.
+_Finish: TypeAlias = "Callable[[str, list[ET.Element]], None]"
 # Where a reference to a note keeps the number that is shown for it.
 _DOCX_NOTE_MARK = "gptme-note-mark"
 
@@ -639,26 +641,36 @@ def _docx_blocks(
             if name is not None:
                 styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
     rels = _docx_rels(r, main)
-    notes = [
-        *_docx_notes(r, body, rels, "footnote", ""),
-        *_docx_notes(r, body, rels, "endnote", "e"),
-    ]
+    number = None
     numbering = next((t for kind, t in rels.values() if kind == "numbering"), None)
     if numbering is not None:
         try:
-            _docx_number_paragraphs(body, r.xml(numbering), style_root)
+            number = _docx_numberer(r.xml(numbering), style_root)
         except DocumentError:
             pass  # damaged: the text is still worth reading, as a list without numbers
+
+    def finish(part: str, elements: list[ET.Element]) -> None:
+        """Write into the text of one part what Word draws beside or over it."""
+        if number is not None:
+            number(elements)
+        if marks:
+            for el in elements:
+                _docx_mark_struck(el)
+            # After the strikes: the address is ours, not part of the crossed-out text.
+            _docx_mark_links(elements, _docx_link_targets(r, part))
+
+    notes = [
+        *_docx_notes(r, body, rels, "footnote", "", finish),
+        *_docx_notes(r, body, rels, "endnote", "e", finish),
+    ]
     if marks:
         try:
-            notes += _docx_comments(r, body, rels)
+            notes += _docx_comments(r, body, rels, finish)
         except DocumentError:
             note = ET.Element("comment")
             notes.append(("[The comments of this document could not be read]", note))
-        _docx_mark_struck(body)
-        # After the strikes: the address is ours, not part of the crossed-out text.
-        _docx_mark_links(body, _docx_link_targets(r, main))
-    headers, footers = _docx_headers_footers(r, body, rels, styles)
+    finish(main, [body])
+    headers, footers = _docx_headers_footers(r, body, rels, styles, finish)
     yield from ((block, False) for block in headers)
     yield from ((block, True) for block in _docx_content(body, styles))
     for mark, note in notes:
@@ -702,6 +714,7 @@ def _docx_notes(
     rels: dict[str, tuple[str, str]],
     kind: str,
     prefix: str,
+    finish: _Finish,
 ) -> list[tuple[str, ET.Element]]:
     """The notes the body refers to, numbered in that order, as Word shows them.
 
@@ -716,14 +729,19 @@ def _docx_notes(
         if _local(ref.tag) == f"{kind}Reference" and _attr(ref, "id") in by_id:
             mark = marks.setdefault(_attr(ref, "id"), f"[^{prefix}{len(marks) + 1}]")
             ref.set(_DOCX_NOTE_MARK, mark)
-    return [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+    notes = [(mark, by_id[note_id]) for note_id, mark in marks.items()]
+    finish(part, [note for _, note in notes])
+    return notes
 
 
 def _docx_comments(
-    r: _ZipReader, body: ET.Element, rels: dict[str, tuple[str, str]]
+    r: _ZipReader,
+    body: ET.Element,
+    rels: dict[str, tuple[str, str]],
+    finish: _Finish,
 ) -> list[tuple[str, ET.Element]]:
     """What reviewers wrote in the margin, marked where the commented text ends."""
-    found = _docx_notes(r, body, rels, "comment", "c")
+    found = _docx_notes(r, body, rels, "comment", "c", finish)
     resolved: set[str | None] = set()
     part = next((t for kind, t in rels.values() if kind == "commentsExtended"), None)
     if found and part is not None:
@@ -751,11 +769,13 @@ def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
     """Relationship id -> address, for links that lead out of the document."""
     folder, _, name = part.rpartition("/")
     rels_part = f"{folder}/_rels/{name}.rels".lstrip("/")
-    if not r.has(rels_part):
-        return {}
+    try:
+        links = r.xml(rels_part) if r.has(rels_part) else ()
+    except DocumentError:
+        return {}  # the text is still worth reading without the addresses
     return {
         rel.get("Id", ""): _one_line(rel.get("Target", ""))
-        for rel in r.xml(rels_part)
+        for rel in links
         if rel.get("TargetMode") == "External"
         and rel.get("Type", "").endswith("/hyperlink")
     }
@@ -780,10 +800,10 @@ def _docx_shows_address(shown: str, target: str) -> bool:
     return _bare_address(target) in map(_bare_address, (shown, *words))
 
 
-def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
+def _docx_mark_links(elements: list[ET.Element], targets: dict[str, str]) -> None:
     """Write the address behind the text of each link that does not show it."""
     room = MAX_CHARS  # one long address can be used by any number of links
-    for link in _docx_live(body):
+    for link in (link for el in elements for link in _docx_live(el)):
         if _local(link.tag) != "hyperlink":
             continue
         target = targets.get(_attr(link, "id") or "", "")
@@ -844,6 +864,8 @@ def _docx_note_blocks(
         if first.runs:
             text, bold, italic = first.runs[0]
             first.runs[0] = (text.lstrip(), bold, italic)
+            if first.number:
+                first.runs.insert(0, (first.number + " ", False, False))
         label.runs += first.runs
         yield label
     else:
@@ -858,6 +880,7 @@ def _docx_headers_footers(
     body: ET.Element,
     rels: dict[str, tuple[str, str]],
     styles: dict[str, str],
+    finish: _Finish,
 ) -> tuple[list[DocxParagraph | DocxTable], list[DocxParagraph | DocxTable]]:
     """What stands at the top and the bottom of the pages, each text once.
 
@@ -894,6 +917,7 @@ def _docx_headers_footers(
             seen.add(target)
             read = r.total
             root = r.xml(target)
+            finish(target, [root])
             read = r.total - read
             label = DocxParagraph([(f"[Page {where}]", False, False)])
             # Count labels, separators and table markup too, exactly as _docx
