@@ -4,6 +4,7 @@ import importlib
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -17,7 +18,13 @@ from gptme.message import Message
 from gptme.tools import execute_msg, init_tools
 from gptme.tools import python as python_tool
 from gptme.tools.subagent import api
-from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+from gptme.tools.subagent.types import (
+    Subagent,
+    _subagents,
+    _subagents_lock,
+    ended_now,
+    set_subagent_result_if_absent,
+)
 from gptme.util.interrupt import handle_keyboard_interrupt
 
 pytestmark = pytest.mark.skipif(
@@ -86,11 +93,43 @@ def _assert_child_stopped(started_at: float, finished: Path) -> None:
     assert child.status().result == "Stopped by the user"
     assert child.thread is not None
     assert _wait_for(lambda: not child.thread.is_alive(), 4), "child kept running"
-    # Once its shell is gone the command can't go on. Otherwise give it the time
-    # to reach its end.
+    # The marker is renamed into place only after its complete PID is written.
+    # That shell runs sleep/touch sequentially, so it cannot create `finished`
+    # after it exits. Require exit even when the wait budget is already spent.
     shell = int(finished.with_name("started").read_text())
     _wait_for(lambda: not _is_running(shell), 6 - (time.monotonic() - started_at))
+    assert not _is_running(shell), "the child shell survived Stop"
     assert not finished.exists(), "the child's command ran to its end"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("timeout", [0, -1])
+@pytest.mark.parametrize("running", [False, True])
+def test_stop_assertion_checks_the_shell_even_after_its_wait_budget(
+    tmp_path: Path, timeout: float, running: bool
+) -> None:
+    release = threading.Event()
+    release.set()
+    child = _add_child(tmp_path, "w", release, tmp_path / "parent")
+    assert child.thread is not None
+    child.thread.join(1)
+    set_subagent_result_if_absent(
+        "w",
+        ended_now("cancelled", "Stopped by the user", child.started_at),
+        attempt=child,
+    )
+    # Match the caller's PID marker, but model a stopped shell with a reaped
+    # process and a survivor with this process (which cannot finish mid-check).
+    with subprocess.Popen(["true"]) as process:
+        process.wait()
+        pid = os.getpid() if running else process.pid
+    (tmp_path / "started").write_text(str(pid))
+    started_at = time.monotonic() - 6 + timeout
+    if running:
+        with pytest.raises(AssertionError, match="shell survived Stop"):
+            _assert_child_stopped(started_at, tmp_path / "finished")
+    else:
+        _assert_child_stopped(started_at, tmp_path / "finished")
 
 
 def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch, request):
