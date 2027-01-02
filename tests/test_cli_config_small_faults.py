@@ -37,15 +37,24 @@ def _run(
     )
 
 
-@pytest.mark.parametrize("args", [["list"], ["search", "foo"], ["read", "nope"]])
-def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str]):
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        (["list"], "No conversations found"),
+        (["search", "foo"], "No results found"),
+        (["read", "nope"], "nope"),
+    ],
+)
+def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str], says: str):
     mark = tmp_path / "started"
     script = json.dumps(f"touch {mark}; sleep 1")
     config = (
         '[mcp]\nenabled = true\n[[mcp.servers]]\nname = "slow"\n'
         f'command = "sh"\nargs = ["-c", {script}]\n'
     )
-    _run(tmp_path, "gptme-util", "chats", *args, config=config)
+    result = _run(tmp_path, "gptme-util", "chats", *args, config=config)
+    assert says in result.stdout + result.stderr  # it got as far as the chats
+    assert "Traceback" not in result.stderr
     assert not mark.exists()
 
 
