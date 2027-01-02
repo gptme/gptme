@@ -471,6 +471,9 @@ def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     if tui := sys.modules.get("gptme.tui.app"):
         monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
+        monkeypatch.setattr(tui, "READ_DELAY", 0)
+    if url_confirm := sys.modules.get("gptme.util.url_confirm"):
+        monkeypatch.setattr(url_confirm, "READ_DELAY", 0)
 
 
 @pytest.fixture(autouse=True)
@@ -607,6 +610,7 @@ def trust_project_shell_in_tests(monkeypatch):
     monkeypatch.setattr(trust, "_launcher_trusts_all", True)
     # Server tests call create_app(), which disables prompts process-wide.
     monkeypatch.setattr(trust, "_prompts_disabled", False)
+    monkeypatch.setattr(trust, "_warned_unapproved", set())
 
 
 @pytest.fixture(autouse=True)

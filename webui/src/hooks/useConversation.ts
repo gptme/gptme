@@ -72,6 +72,7 @@ import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandl
 import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
+import { keepPromptState } from '@/lib/editedLog';
 import { markLastReplyInterrupted, settleReplyOnError } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
@@ -1096,7 +1097,13 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onConversationEdited: (data) => {
-              updateBranches(conversationId, data.branches);
+              const branches = { ...data.branches };
+              // Even a truncation can arrive after this window has prepared a
+              // new generation from its HTTP response. Keep surviving prompts.
+              if (branches.main) {
+                branches.main = keepPromptState(conversationId, branches.main);
+              }
+              updateBranches(conversationId, branches);
               setCurrentBranch(conversationId, 'main'); // also replaces data.log
             },
           })
@@ -1793,10 +1800,12 @@ export function useConversation(conversationId: string, serverId?: string) {
         if (positionalMutationBlocked()) return;
         const result = await api.editMessage(conversationId, index, content, truncate, allFiles);
         saved = true;
-        // Use API response directly (SSE event may also arrive, but this is immediate)
-        replaceLog(conversationId, result.log);
+        // HTTP and SSE can arrive in either order. A non-truncating edit must
+        // preserve unchanged prompts here too; truncation prepares a new Retry below.
+        const log = truncate ? result.log : keepPromptState(conversationId, result.log);
+        replaceLog(conversationId, log);
         if (result.branches) {
-          updateBranches(conversationId, result.branches);
+          updateBranches(conversationId, { ...result.branches, main: log });
         }
 
         // After truncation, trigger re-generation unless Stop landed while

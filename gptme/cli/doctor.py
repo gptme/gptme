@@ -803,11 +803,13 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                 )
             )
         else:
+            note_missing = extra.missing_note
+            status = f"Missing {note_missing}" if note_missing else "Not installed"
             results.append(
                 CheckResult(
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
-                    message=f"Not installed - {extra.description}",
+                    message=f"{status} - {extra.description}",
                     fix_hint=get_extras_install_command(extra.name) + note,
                 )
             )
@@ -2690,16 +2692,16 @@ def print_results(
             name = result.name.split(": ", 1)[1] if ": " in result.name else result.name
 
             # Build message with optional details
-            msg = result.message
+            msg = escape(result.message)
             if verbose and result.details:
                 detail_text = (
                     result.details
                     if isinstance(result.details, str)
                     else "\n  ".join(result.details)
                 )
-                msg += f"\n  [dim]{detail_text}[/dim]"
+                msg += f"\n  [dim]{escape(detail_text)}[/dim]"
 
-            table.add_row(emoji, name, msg)
+            table.add_row(emoji, escape(name), msg)
 
             # Show fix hints: always for errors/warnings; also for skipped
             # checks when --verbose (e.g. unconfigured API keys).

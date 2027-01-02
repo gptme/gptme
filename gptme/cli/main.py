@@ -15,13 +15,13 @@ import tempfile
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import click
 from click.core import ParameterSource
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import create_logs_dir, get_logs_dir
+from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from ..util.stdio import reserve_json_stdout
@@ -42,7 +42,16 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .logdir import (
+    _cleanup_aborted_new_logdir,
+    _format_resume_hint,
+    _has_conversation_turn,
+    _should_print_resume_hint,
+    get_logdir,
+    get_logdir_resume,
+)
 from .named_resume import ensure_new_conversation, warn_named_resume
+from .options import NonBlankPath
 from .persist_option import persist_option
 from .piped_input import (
     piped_at_a_terminal,
@@ -481,6 +490,8 @@ class WorkspacePath(click.ParamType):
     def convert(self, value, param, ctx):
         if value == "@log":
             return value
+        if not value.strip():
+            self.fail("value cannot be empty.", param, ctx)
         path = Path(value).expanduser()
         # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
         if not os.path.exists(path):
@@ -802,7 +813,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--agent-path",
     "agent_path",
     default=None,
-    type=click.Path(exists=True, file_okay=False, resolve_path=True),
+    type=NonBlankPath(exists=True, file_okay=False, resolve_path=True),
     help="Path to agent workspace directory.",
 )
 @click.option(
@@ -1147,7 +1158,8 @@ def main(
     # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
     selected_profile, profile_tool_spec = None, None
     tools_from_profile = False
-    if agent_profile:
+    # "" is an unknown profile, not "no profile": that would drop its tool limits.
+    if agent_profile is not None:
         from ..profiles import get_profile
 
         selected_profile = get_profile(agent_profile)
@@ -1899,101 +1911,3 @@ def main(
                 print_exit_stats()
             except Exception:
                 pass
-
-
-def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
-    from ..logmanager import conversation_name_error
-    from ..util.auto_naming import generate_conversation_id
-
-    logs_dir = get_logs_dir()
-    if logdir == "random":
-        logdir = logs_dir / generate_conversation_id(name="random", logs_dir=logs_dir)
-    elif isinstance(logdir, str):
-        error = conversation_name_error(logdir)
-        if error:
-            raise ValueError(error)
-        logdir = logs_dir / logdir
-
-    create_logs_dir(logdir)
-    return logdir
-
-
-def get_logdir_resume(name: str = "random", workspace: Path | None = None) -> Path:
-    from ..logmanager import get_user_conversations
-
-    if name != "random":
-        logdir = get_logs_dir() / name
-        if (logdir / "conversation.jsonl").exists():
-            return logdir
-        raise ValueError(f"No conversation named '{name}' to resume")
-
-    conversations = get_user_conversations(detail=False)
-    if workspace is not None:
-        workspace = workspace.resolve()
-        conversations = (
-            conv
-            for conv in conversations
-            if Path(conv.workspace).resolve() == workspace
-        )
-
-    for conv in conversations:
-        if _has_conversation_turn(Path(conv.path)):
-            return Path(conv.path).parent
-
-    if workspace is not None:
-        raise ValueError(
-            f"No previous conversations to resume for workspace '{workspace}'"
-        )
-    raise ValueError("No previous conversations to resume")
-
-
-def _has_conversation_turn(log_file: Path) -> bool:
-    """Keep startup-only logs out of automatic resume without deleting them."""
-    import json
-
-    try:
-        with log_file.open("rb") as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if isinstance(row, dict) and row.get("role") in ("user", "assistant"):
-                    return True
-    except OSError:
-        # A conversation may disappear or become unreadable during the scan.
-        pass
-    return False
-
-
-def _should_print_resume_hint(logdir: Path, output_format: str) -> bool:
-    if output_format == "json":
-        return False
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        return log_file.stat().st_size > 0
-    except OSError:
-        return False
-
-
-def _format_resume_hint(name: str) -> str:
-    return f"gptme --name {shlex.quote(name)}"
-
-
-def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
-    """Remove logdirs created for a conversation that never actually started."""
-    if preexisting:
-        return
-
-    log_file = logdir / "conversation.jsonl"
-    try:
-        if log_file.exists() and log_file.stat().st_size > 0:
-            return
-    except OSError:
-        return
-
-    try:
-        shutil.rmtree(logdir)
-    except OSError:
-        pass

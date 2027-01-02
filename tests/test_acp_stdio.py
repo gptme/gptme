@@ -39,6 +39,18 @@ class Editor:
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         self.updates.append((session_id, update))
 
+    @property
+    def chunks(self) -> list[str]:
+        return [
+            update.content.text
+            for _, update in self.updates
+            if update.session_update == "agent_message_chunk"
+        ]
+
+    @property
+    def text(self) -> str:
+        return "".join(self.chunks)
+
     async def request_permission(
         self,
         session_id: str,
@@ -58,7 +70,7 @@ class Editor:
 
 @asynccontextmanager
 async def agent(
-    workspace: Path, editor: Editor, *, steps: int = 2
+    workspace: Path, editor: Editor, *, steps: int = 2, **extra_env: str
 ) -> AsyncIterator[ClientSideConnection]:
     # The SDK passes a limited environment. Keep config and persisted chats
     # local to the test, but share them between launches in the same workspace.
@@ -72,6 +84,7 @@ async def agent(
         "TOOL_ALLOWLIST": "save",
         "GPTME_MAX_STEPS": str(steps),
     }
+    env |= extra_env
     async with spawn_agent_process(
         cast(Client, editor),  # Only the two callbacks exercised here.
         sys.executable,
@@ -190,3 +203,32 @@ async def test_reopen_one_of_two_threads_after_restart(tmp_path: Path) -> None:
         assert all("other thread" not in text for _, _, text in history)
 
         await check_echo(conn, editor, first.session_id, "continue")
+
+
+@pytest.mark.parametrize("command", ["/rename", "/fork", "/impersonate"])
+async def test_command_that_asks_leaves_the_protocol_alone(
+    tmp_path: Path, command: str
+) -> None:
+    """It waited for the editor's next message, and took it for the answer."""
+    editor = Editor()
+
+    async with agent(tmp_path, editor) as conn:
+        session = await conn.new_session(cwd=str(tmp_path), mcp_servers=[])
+        for text in (command, "still there?"):
+            result = await asyncio.wait_for(
+                conn.prompt(
+                    session_id=session.session_id,
+                    prompt=[TextContentBlock(type="text", text=text)],
+                ),
+                10,
+            )
+            assert result.stop_reason == "end_turn"
+
+    # The sentence closes what the command showed before it asked.
+    hint = (
+        f"{command} asks for more input, which an editor chat can't give. "
+        "Add it after the command, or see /help."
+    )
+    assert any(c.endswith(hint) for c in editor.chunks)
+    # Not "Echo: still": /impersonate itself stays in the chat, before this message.
+    assert editor.text.endswith("still there?")

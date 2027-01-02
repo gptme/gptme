@@ -6,7 +6,8 @@ authentication.
 
 Uses the OpenAI **Responses API** format (not Chat Completions):
 - ``input`` instead of ``messages`` for conversation items
-- ``instructions`` for system-level guidance (separated from input)
+- system-level guidance as the first ``developer`` item of ``input``, not in
+  ``instructions`` (see ``with_instructions``)
 - SSE events like ``response.output_text.delta`` and ``response.done``
 See: https://platform.openai.com/docs/api-reference/responses
 
@@ -71,6 +72,7 @@ from .openai_responses import (
     _tool_spec_to_responses_tool,
     clamp_responses_instructions,
     text_tool_format_note,
+    with_instructions,
 )
 from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
@@ -844,8 +846,9 @@ def _transform_to_codex_request(
 
     body: dict[str, Any] = {
         "model": base_model,
-        "instructions": _clamp_codex_instructions(instructions),
-        "input": input_items,
+        "input": with_instructions(
+            input_items, _clamp_codex_instructions(instructions)
+        ),
         "stream": stream,
         "store": False,
         "include": ["reasoning.encrypted_content"],

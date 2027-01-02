@@ -235,6 +235,18 @@ requires an existing configured agent memory directory. ``user`` writes under
 ``<gptme config directory>/memory/``. When ``GPTME_MEMORY_DIRS`` is set, it
 replaces all other roots: only ``explicit`` is available. An unavailable or
 invalid scope fails without falling back or creating another root.
+``GPTME_AGENT_WORKSPACE`` names the folder whose ``memory/`` follows you into every
+other workspace. Set it in the environment or in your own ``config.toml``:
+
+.. code-block:: toml
+
+   [env]
+   GPTME_AGENT_WORKSPACE = "~/my-agent"
+
+From the config it is skipped in a workspace that is itself an agent's (one whose
+``gptme.toml`` has an ``[agent]`` section), and it is ignored in a project's
+``gptme.toml``. An empty environment variable turns it off for one run.
+
 Relative paths in ``GPTME_MEMORY_DIRS`` and ``GPTME_AGENT_WORKSPACE`` are resolved
 against the selected workspace (the conversation workspace on the server),
 before directory availability checks and duplicate-root removal. Absolute paths

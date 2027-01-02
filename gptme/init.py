@@ -355,20 +355,7 @@ def init_model(
     else:
         resolved_model = model_full
 
-    # Apply GPTME_CONTEXT_LENGTH override (useful for local models with non-standard context)
-    context_length_str = os.environ.get("GPTME_CONTEXT_LENGTH")
-    if context_length_str:
-        try:
-            context_length = int(context_length_str)
-        except ValueError:
-            context_length = 0
-        if context_length <= 0:
-            logger.warning(
-                f"Invalid GPTME_CONTEXT_LENGTH value: {context_length_str!r}, ignoring"
-            )
-        else:
-            model_meta = replace(model_meta, context=context_length)
-            logger.info(f"Context length overridden to {context_length} tokens")
+    model_meta = with_context_length(model_meta)
 
     # Record model selection provenance trace (Phase 0).
     _record_selection_trace(
@@ -378,6 +365,22 @@ def init_model(
     set_default_model(model_meta)
     if detected:
         _save_detected_model(config, model_full)
+
+
+def with_context_length(model: ModelMeta) -> ModelMeta:
+    """Apply GPTME_CONTEXT_LENGTH, for local models with a non-standard window."""
+    value = os.environ.get("GPTME_CONTEXT_LENGTH")
+    if not value:
+        return model
+    try:
+        context_length = int(value)
+    except ValueError:
+        context_length = 0
+    if context_length <= 0:
+        logger.warning(f"Invalid GPTME_CONTEXT_LENGTH value: {value!r}, ignoring")
+        return model
+    logger.info(f"Context length overridden to {context_length} tokens")
+    return replace(model, context=context_length)
 
 
 def _save_detected_model(config: Config, model: str) -> None:

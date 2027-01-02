@@ -5,6 +5,7 @@ Shared utilities for LLM implementations.
 import base64
 import io
 import logging
+import re
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -496,3 +497,79 @@ def apply_cache_control(
             _apply_cache_to_message(idx)
 
     return messages, system_messages
+
+
+_THINK_TAG_RE = re.compile(r"</?think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+
+
+def sanitize_think_delimiters(content: str) -> str:
+    """Strip think delimiters from provider reasoning text.
+
+    Reasoning content is wrapped in gptme's synthetic ``...``
+    block. A literal delimiter emitted by the model inside that reasoning
+    would close or nest the block and leak the rest into the visible reply.
+    """
+    if "think" not in content.lower():
+        return content
+    return _THINK_TAG_RE.sub("", content)
+
+
+class ThinkDelimiterSanitizer:
+    """Streaming-safe ``sanitize_think_delimiters`` for token chunks.
+
+    Holds a trailing partial tag (e.g. ``</`` then ``think`` then ``>``) until
+    the next chunk shows whether it forms a think delimiter.
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    @staticmethod
+    def _could_be_think_tag(tail: str) -> bool:
+        if not tail.startswith("<"):
+            return False
+        rest = tail[1:].removeprefix("/")
+        parts = rest.lower().split(None, 1)
+        word = parts[0] if parts else ""
+        if not ("think".startswith(word) or "thinking".startswith(word)):
+            return False
+        if word not in ("think", "thinking"):
+            return len(parts) <= 1
+        if len(parts) == 1:
+            return True
+        return "redacted".startswith(parts[1].lstrip())
+
+    def feed(self, chunk: str) -> str:
+        data = self._buf + chunk
+        self._buf = ""
+        out: list[str] = []
+        i = 0
+        while i < len(data):
+            if data[i] == "<":
+                j = data.find(">", i + 1)
+                if j == -1:
+                    tail = data[i:]
+                    if self._could_be_think_tag(tail):
+                        self._buf = tail
+                        break
+                    out.append("<")
+                    i += 1
+                    continue
+                tag = data[i : j + 1]
+                if _THINK_TAG_RE.fullmatch(tag):
+                    i = j + 1
+                else:
+                    out.append("<")
+                    i += 1
+            else:
+                k = data.find("<", i)
+                if k == -1:
+                    out.append(data[i:])
+                    break
+                out.append(data[i:k])
+                i = k
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return rest

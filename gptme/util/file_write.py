@@ -3,6 +3,7 @@
 import errno
 import io
 import os
+import re
 import stat
 import sys
 import uuid
@@ -149,6 +150,71 @@ def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
     parent = path.parent.stat()
     gid = parent.st_gid if parent.st_mode & stat.S_ISGID else os.getegid()
     return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
+
+
+def splice_line_endings(content: str, start: int, end: int, updated: str) -> str:
+    """Splice an LF-normalized match span into raw text, keeping all other bytes.
+
+    Only the replacement's LF characters need endings. Reuse those inside the
+    matched span by position, extending its last internal ending for extra lines.
+    A terminating ending outside the span is never touched (e.g. a CSV record's
+    CRLF after an edited multiline cell). Callers must write with ``newline=""``.
+    """
+    # Context supplied in ORIGINAL/UPDATED is not itself an edit. Trim identical
+    # ends inside this known span, retaining even literal CR content verbatim.
+    matched = content.replace("\r\n", "\n")[start:end]
+    common = min(len(matched), len(updated))
+    prefix = 0
+    while prefix < common and matched[prefix] == updated[prefix]:
+        prefix += 1
+    # Never leave half of an explicit replacement CRLF outside the splice.
+    if prefix and updated[prefix - 1 : prefix + 1] == "\r\n":
+        prefix -= 1
+    suffix = 0
+    while suffix < common - prefix and matched[-1 - suffix] == updated[-1 - suffix]:
+        suffix += 1
+    boundary = len(updated) - suffix
+    if suffix and updated[boundary - 1 : boundary + 1] == "\r\n":
+        suffix -= 1
+    start += prefix
+    end -= suffix
+    updated = updated[prefix : len(updated) - suffix]
+    matched = matched[prefix : len(matched) - suffix]
+    content_cr = [line.endswith("\r") for line in matched.split("\n")[:-1]]
+
+    raw_start, raw_end = start, end
+    for removed, match in enumerate(re.finditer("\r\n", content)):
+        offset = match.start() - removed
+        if offset < start:
+            raw_start += 1
+        if offset < end:
+            raw_end += 1
+        else:
+            break
+
+    def ending_at(offset: int) -> str:
+        return "\r\n" if offset > 0 and content[offset - 1] == "\r" else "\n"
+
+    endings = [ending_at(i) for i in range(raw_start, raw_end) if content[i] == "\n"]
+    # A one-line replacement inherits that line's ending. At EOF, inherit the
+    # last terminated line instead. A file with no endings starts with LF.
+    next_lf = content.find("\n", raw_start)
+    fallback = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
+    *lines, tail = updated.split("\n")
+    assigned = endings[: len(lines)]
+    assigned += [endings[-1] if endings else fallback] * (len(lines) - len(assigned))
+    if endings and updated.endswith("\n") and content[raw_start:raw_end].endswith("\n"):
+        # When both spans contain the closing break, keep the old block's close.
+        assigned[-1] = endings[-1]
+    # Literal replacements can supply CRLF themselves. Do not double that CR,
+    # unless the corresponding old line had a literal CR before its ending.
+    restored = []
+    for i, (line, ending) in enumerate(zip(lines, assigned, strict=True)):
+        if line.endswith("\r") and not (i < len(content_cr) and content_cr[i]):
+            ending = "\n"
+        restored.append(line + ending)
+    replacement = "".join(restored) + tail
+    return content[:raw_start] + replacement + content[raw_end:]
 
 
 def write_text_preserving_original(

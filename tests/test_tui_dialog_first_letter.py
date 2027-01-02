@@ -55,6 +55,7 @@ OPTIONS = ["one", "two", "three"]
 DIALOGS = {
     "tool": lambda: ConfirmScreen(None, "rm notes.txt"),
     "url": lambda: UrlConfirmScreen(["https://example.com"]),
+    "pasted url": lambda: UrlConfirmScreen(["https://example.com"], False),
     "question": lambda: _question("confirmation"),
     "choice": lambda: _question("choice", options=OPTIONS),
     "multi_choice": lambda: _question("multi_choice", options=OPTIONS),
@@ -93,7 +94,7 @@ async def test_a_sentence_answers_nothing_and_arrives_whole(app, kind, sentence)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["tool", "url", "question"])
+@pytest.mark.parametrize("kind", ["tool", "url", "pasted url", "question"])
 @pytest.mark.parametrize("key", ["y", "n"])
 async def test_a_letter_alone_answers_after_a_moment(app, delay, kind, key):
     delay(0.2)
@@ -112,6 +113,7 @@ async def test_a_letter_alone_answers_after_a_moment(app, delay, kind, key):
         said_yes = {
             "tool": lambda: result.action.value == "confirm",
             "url": lambda: bool(result),
+            "pasted url": lambda: bool(result),
             "question": lambda: result.value == "yes",
         }[kind]()
         assert said_yes is (key == "y")
@@ -500,3 +502,103 @@ async def test_an_empty_paste_leaves_the_question_alone(app):
         await pilot.press("down", "enter")
         await pilot.pause()
         assert answered.call_args.args[0].value == "two"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("then", "expected"), [("enter", ["https://example.com"]), ("backspace", None)]
+)
+async def test_y_opens_pasted_links_only_after_the_wait_or_enter(app, then, expected):
+    """Enter alone skips them, but after a `y` it confirms the `y`."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        answered = Mock()
+        app.push_screen(DIALOGS["pasted url"](), answered)
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        answered.assert_not_called()
+        assert "[y] in a moment" in _help(app)
+        await pilot.press(then)
+        await pilot.pause()
+        if expected is None:
+            answered.assert_not_called()
+            assert "[n/enter/esc] skip" in _help(app)
+        else:
+            answered.assert_called_once_with(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default", [True, False])
+async def test_lines_that_arrive_with_the_message_do_not_answer(
+    app, monkeypatch, default
+):
+    """A terminal that doesn't mark a paste sends it as typed lines."""
+    monkeypatch.setattr("gptme.tui.app.READ_DELAY", 60)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        answered = Mock()
+        app.push_screen(UrlConfirmScreen(["https://example.com"], default), answered)
+        await pilot.pause()
+        await pilot.press("enter", *"Marta", "enter")
+        await pilot.pause()
+        answered.assert_not_called()
+        assert app.prompt_queue == ["Marta"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line", ["y", "n", "yy"])
+async def test_a_line_that_is_an_answer_does_not_answer_at_once(
+    app, monkeypatch, delay, line
+):
+    """Such as a "y" in a pasted email, with or without a line break after it."""
+    monkeypatch.setattr("gptme.tui.app.READ_DELAY", 60)
+    delay(0.05)
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.generating = True  # submissions queue
+        answered = Mock()
+        app.push_screen(UrlConfirmScreen(["https://example.com"], False), answered)
+        await pilot.pause()
+        await pilot.press(*line)
+        await pilot.pause(0.2)
+        answered.assert_not_called()
+        assert app.query_one("#input", ChatInput).text == line
+        await pilot.press("enter")
+        await pilot.pause()
+        answered.assert_not_called()
+        assert app.prompt_queue == [line]
+
+
+@pytest.mark.asyncio
+async def test_brackets_in_an_address_are_shown(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(UrlConfirmScreen(["https://example.com/[bold]a[/b]"]))
+        await pilot.pause()
+        shown = app.screen.query_one("#confirm-preview Static", Static).render()
+        assert str(shown) == "https://example.com/[bold]a[/b]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied_here", [False, True])
+async def test_enter_skips_the_link_of_a_text_pasted_as_one_paragraph(
+    app, monkeypatch, copied_here
+):
+    monkeypatch.setattr("gptme.util.url_confirm._pasted_texts", [])
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        composer = app.query_one("#input", ChatInput)
+        text = "To cancel: https://example.com/a"
+        if copied_here:  # selected and copied in the conversation
+            app.copy_to_clipboard(text)
+            await pilot.press("ctrl+v")
+        else:
+            app.post_message(events.Paste(text))
+        await pilot.pause()
+        assert composer.text == text
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, UrlConfirmScreen)
+        assert app.screen.confirmation_default is False

@@ -45,6 +45,9 @@ class ResumePromptArgs:
     # profile without changing its tools is not a new choice. About the run,
     # not the prompt, so it is not recorded.
     tools_given: bool = field(default=False, compare=False)
+    # ``tools_given`` only because a ``TOOL_ALLOWLIST`` setting gave the
+    # conversation its tools: nothing was typed.
+    tools_from_setting: bool = field(default=False, compare=False)
     # A replacement may describe an environment-only tool override. Restore its
     # tool instructions when a later resume loads the saved conversation's tools.
     tools_for_this_run: bool = field(default=False, compare=False)
@@ -98,6 +101,9 @@ def cli_resume_prompt_args(
             or profile_given is not None
             and profile_given != saved_profile
         ),
+        tools_from_setting=tools_changed
+        and not command_line("tool_allowlist")
+        and profile_given is None,
         tools_for_this_run=tools_for_this_run,
         profile_given=profile_given,
         context_given=context_given,
@@ -114,6 +120,7 @@ def stamp_prompt_args(
     prompt_args = asdict(args)
     for about_the_run in (
         "tools_given",
+        "tools_from_setting",
         "tools_for_this_run",
         "profile_given",
         "context_given",
@@ -245,6 +252,15 @@ def _prompt_has_other_tools(
     return not only_transient
 
 
+def _prompt_names_its_tools(log: "Iterable[Message]") -> bool:
+    """Whether the newest startup prompt in ``log`` recorded the tools it had."""
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            return "prompt_tools" in meta
+    return False
+
+
 def _prompt_has_other_profile(
     log: "Iterable[Message]", profile: str | None, *, saved_profile: str | None
 ) -> bool:
@@ -294,7 +310,13 @@ def _prompt_generation_is_incomplete(log: "Iterable[Message]") -> bool:
 
 # Saved together by a resume that switches them, so restored together.
 _MODEL_FIELDS = ("model", "tool_format")
-_PROFILE_FIELDS = ("agent_profile", "tools", "implicit_watch", "profile_tool_spec")
+_PROFILE_FIELDS = (
+    "agent_profile",
+    "tools",
+    "implicit_watch",
+    "profile_tool_spec",
+    "tools_before_profile",
+)
 
 
 def undo_unfinished_model_switch() -> None:
@@ -306,6 +328,7 @@ def undo_unfinished_model_switch() -> None:
     """
     from ..config import ChatConfig, _config_var  # fmt: skip
     from ..config.chat import chat_config_lock  # fmt: skip
+    from ..config.cli_setup import CONFIG_LOCK_TIMEOUT  # fmt: skip
 
     # Not get_config(): this also runs when the config file could not be read,
     # and loading it again would raise in place of the error already shown.
@@ -321,7 +344,7 @@ def undo_unfinished_model_switch() -> None:
         return
     try:
         # No other process saves between the comparison and the write.
-        with chat_config_lock(logdir):
+        with chat_config_lock(logdir, timeout=CONFIG_LOCK_TIMEOUT):
             saved = ChatConfig.from_logdir(logdir)
             # Put back only what is still as this run saved it: another process
             # may have switched the model or profile since, and its choice stays.
@@ -409,6 +432,26 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
                 "or agent. To load them, resume with --system full."
             )
         elsewhere = False
+    if (
+        other_tools
+        and args.tools_from_setting
+        and not _prompt_names_its_tools(manager.log)
+    ):
+        # Nor because of a setting: nobody asked for another prompt.
+        other_tools = False
+        if not (
+            stale
+            or incomplete
+            or other_system
+            or other_context
+            or other_profile
+            or elsewhere
+        ):
+            logger.warning(
+                "This conversation is from an older gptme, so its system prompt is "
+                "kept: it may describe other tools than TOOL_ALLOWLIST now allows. "
+                "To replace it, resume with --system full."
+            )
     if not (
         other_system
         or other_context

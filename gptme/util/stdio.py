@@ -40,13 +40,15 @@ def allow_unencodable_stdout() -> None:
 
 
 def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
-    """Capture real stdin/stdout fds, then redirect fd 1 to fd 2.
+    """Capture real stdin/stdout fds, then redirect fd 1 to fd 2 and empty fd 0.
 
     After this call:
     - The returned (stdin_file, stdout_file) are the only way to talk to the
       real stdin/stdout JSON-RPC channel.
     - fd 1 points to stderr, so print(), sys.stdout.write(), and C extensions
       writing to stdout cannot corrupt the protocol stream.
+    - fd 0 is at its end, so ``input()`` and child processes cannot take messages
+      out of the protocol stream: they get EOF.
     - No monkey-patching or import-order sensitivity is required.
     """
     real_stdin_fd = os.dup(0)
@@ -54,6 +56,10 @@ def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
 
     os.dup2(2, 1)
     sys.stdout = open(1, "w", encoding="utf-8", buffering=1, closefd=False)
+
+    null_fd = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null_fd, 0)
+    os.close(null_fd)
 
     real_stdin = os.fdopen(real_stdin_fd, "rb", buffering=0)
     real_stdout = os.fdopen(real_stdout_fd, "wb", buffering=0)

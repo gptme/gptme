@@ -384,6 +384,7 @@ async def test_experimental_jelly_errors_show_recovery_hints(tmp_path):
             pytest.fail("Recovery hint did not appear within 1s")
         rendered = error.render()
         assert "Recovery:" in str(rendered)
+        assert "\\n" not in str(rendered)
         assert "retry" in str(rendered)
 
 

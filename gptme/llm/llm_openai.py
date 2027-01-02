@@ -73,6 +73,7 @@ from .openai_responses import (
     clamp_responses_instructions,
     served_model_from,
     text_tool_format_note,
+    with_instructions,
 )
 from .provider_plugins import is_plugin_provider
 from .request_cancel import RequestAborted, owned_provider_client, request_aborted
@@ -100,11 +101,13 @@ from .subagent_deadline import (
     subagent_request_timeout,
 )
 from .utils import (
+    ThinkDelimiterSanitizer,
     apply_cache_control,
     encodable,
     extract_tool_uses_from_assistant_message,
     parameters2dict,
     process_image_file,
+    sanitize_think_delimiters,
 )
 
 if TYPE_CHECKING:
@@ -730,7 +733,7 @@ def _prepare_messages_for_responses_api(
         # into function_call items, so a result keyed by call_id would be
         # dropped as an orphan. Send unmatched results as labelled ``user``
         # text instead: a ``system`` message becomes ``developer`` input or,
-        # at the start of a chunk, top-level ``instructions`` — which would
+        # at the start of a chunk, part of the system prompt — which would
         # give tool output (possibly echoing untrusted files) instruction
         # priority over the request. A result that still pairs with a
         # replayed native ``function_call`` keeps its native form. Count
@@ -1799,13 +1802,11 @@ def chat(
 
         response_kwargs: dict[str, Any] = {
             "model": request_model,
-            "input": input_items,
+            "input": with_instructions(input_items, instructions),
             "store": False,
         }
         if reasoning_scope is not None:
             response_kwargs["include"] = ["reasoning.encrypted_content"]
-        if instructions is not None:
-            response_kwargs["instructions"] = instructions
         if responses_tools is not None:
             response_kwargs["tools"] = responses_tools
         if text_config is not None:
@@ -1882,7 +1883,10 @@ def chat(
                 if reasoning_text := _extract_responses_reasoning(item):
                     logger.debug("Reasoning content: %s", reasoning_text)
                     output_chunks.append(
-                        (f"<think>\n{reasoning_text}\n</think>", False)
+                        (
+                            f"<think>\n{sanitize_think_delimiters(reasoning_text)}\n</think>",
+                            False,
+                        )
                     )
             elif item_type == "function_call":
                 call = _ResponseFunctionCall(
@@ -2063,7 +2067,9 @@ def chat(
         or getattr(choice.message, "reasoning", None)
     ):
         logger.debug("Reasoning content: %s", reasoning_content)
-        result.append(f"<think>\n{reasoning_content}\n</think>\n")
+        result.append(
+            f"<think>\n{sanitize_think_delimiters(reasoning_content)}\n</think>\n"
+        )
     if choice.message.content:
         result.append(choice.message.content)
     refusal = getattr(choice.message, "refusal", None)
@@ -2500,14 +2506,12 @@ def _stream_responses(
 
     kwargs: dict[str, Any] = {
         "model": request_model,
-        "input": input_items,
+        "input": with_instructions(input_items, instructions),
         "store": False,
         "stream": True,
     }
     if reasoning_scope is not None:
         kwargs["include"] = ["reasoning.encrypted_content"]
-    if instructions is not None:
-        kwargs["instructions"] = instructions
     if responses_tools is not None:
         kwargs["tools"] = responses_tools
     if text_config is not None:
@@ -2860,6 +2864,7 @@ def _stream_with_client(
     for _degen_attempt in range(3):
         _is_degen_retry = _degen_attempt > 0
         in_reasoning_block = False
+        reasoning_sanitizer = ThinkDelimiterSanitizer()
         stop_reason = None
         _degen_detected = False
         last_usage = None
@@ -3077,7 +3082,8 @@ def _stream_with_client(
                     if not in_reasoning_block:
                         yield from _emit("<think>\n")
                         in_reasoning_block = True
-                    yield from _emit(reasoning_content)
+                    if cleaned := reasoning_sanitizer.feed(reasoning_content):
+                        yield from _emit(cleaned)
 
                 # Some backends (e.g. vLLM-served DeepSeek behind OpenCode Go)
                 # send a transition delta carrying the reasoning tail together
@@ -3094,8 +3100,11 @@ def _stream_with_client(
                 if in_reasoning_block and (
                     delta.content or refusal or delta.tool_calls
                 ):
+                    if pending := reasoning_sanitizer.flush():
+                        yield from _emit(pending)
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
+                    reasoning_sanitizer = ThinkDelimiterSanitizer()
 
                 if delta.content:
                     if detector and detector.feed(delta.content):
@@ -3205,7 +3214,10 @@ def _stream_with_client(
             yield from _emit(completed_native)
 
         if in_reasoning_block:
+            if pending := reasoning_sanitizer.flush():
+                yield from _emit(pending)
             yield from _emit("\n</think>\n")
+            reasoning_sanitizer = ThinkDelimiterSanitizer()
 
         logger.debug(f"Stop reason: {stop_reason}")
 

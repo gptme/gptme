@@ -212,7 +212,7 @@ and ``--tools=-tool`` change that selection, not ``TOOL_ALLOWLIST``: a conversat
 started with ``--tools read,save`` and resumed with ``--tools=-save`` keeps
 ``read``. A conversation without one starts from ``TOOL_ALLOWLIST`` or the
 defaults, as a new one does. If its tools came from an agent profile, the flag
-starts from the defaults.
+changes the profile's list.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the

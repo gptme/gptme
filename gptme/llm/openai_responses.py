@@ -12,7 +12,11 @@ from typing_extensions import NotRequired
 
 from ..tools.base import _codeblock_char_ranges, truncate_tool_description
 from ..tools.native_names import canonical_tool_name, native_tool_name
-from .utils import extract_tool_uses_from_assistant_message, parameters2dict
+from .utils import (
+    ThinkDelimiterSanitizer,
+    extract_tool_uses_from_assistant_message,
+    parameters2dict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
@@ -390,10 +394,10 @@ def _route_system_text(
 ) -> None:
     """Place a system message so the cacheable request prefix stays stable.
 
-    Leading system messages (before any conversation item) form the static
-    ``instructions``. Later ones (time updates, token warnings, hook-injected
-    notices) are kept in place as ``developer`` input items. Folding them into
-    ``instructions`` rewrites the very top of the prompt whenever one appears,
+    Leading system messages (before any conversation item) form the static system
+    prompt, sent first (``with_instructions``). Later ones (time updates, token
+    warnings, hook-injected notices) are kept in place as ``developer`` input
+    items. Folding them into the system prompt rewrites the very top of the prompt whenever one appears,
     which invalidates the provider's prefix cache for the whole conversation
     (cache read collapses to the static system prompt on that turn).
     """
@@ -401,6 +405,20 @@ def _route_system_text(
         items.append({"role": "developer", "content": text})
     else:
         instructions_parts.append(text)
+
+
+def with_instructions(
+    input_items: list[dict[str, Any]], instructions: str | None
+) -> list[dict[str, Any]]:
+    """Put the system prompt in front of ``input_items`` as a ``developer`` item.
+
+    In the top-level ``instructions`` field, GPT-6.2 and newer never read it from
+    the prompt cache, so every call paid for the whole system prompt again. As the
+    first input item it is cached on every model, and Codex sends it that way too.
+    """
+    if instructions is None:
+        return input_items
+    return [{"role": "developer", "content": instructions}, *input_items]
 
 
 def _messages_dicts_to_responses_input(
@@ -934,6 +952,7 @@ def _stream_responses_event_chunks(
     seen_reasoning_delta = False
     in_duplicate_thinking_block = False
     pending = ""
+    reasoning_sanitizer = ThinkDelimiterSanitizer()
     if calls is None:
         calls = _ResponseFunctionCalls()
 
@@ -963,12 +982,16 @@ def _stream_responses_event_chunks(
                     yield "<think>\n"
                     in_reasoning_block = True
                     seen_reasoning_delta = True
-                yield delta
+                if cleaned := reasoning_sanitizer.feed(delta):
+                    yield cleaned
 
         elif event_type == "response.output_text.delta":
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
 
             delta = _obj_get(event, "delta", "")
             if delta:
@@ -998,8 +1021,11 @@ def _stream_responses_event_chunks(
             # A refusal replaces the message text; render it like chat() does
             # instead of ending the turn with an empty reply.
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             delta = _obj_get(event, "delta", "")
             if delta:
                 # Flush text held back as a possible partial tag before the
@@ -1014,8 +1040,11 @@ def _stream_responses_event_chunks(
 
         elif event_type in ("response.output_item.added", "response.output_item.done"):
             if in_reasoning_block:
+                if held := reasoning_sanitizer.flush():
+                    yield held
                 yield "\n</think>\n"
                 in_reasoning_block = False
+                reasoning_sanitizer = ThinkDelimiterSanitizer()
             if pending and not in_duplicate_thinking_block:
                 yield pending.replace("<thinking>", "<think>").replace(
                     "</thinking>", "</think>"
@@ -1094,6 +1123,8 @@ def _stream_responses_event_chunks(
         )
 
     if in_reasoning_block:
+        if held := reasoning_sanitizer.flush():
+            yield held
         yield "\n</think>\n"
     if pending and not in_duplicate_thinking_block:
         yield pending.replace("<thinking>", "<think>").replace(

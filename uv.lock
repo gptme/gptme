@@ -2163,7 +2163,7 @@ acp = [
 ]
 all = [
     { name = "agent-client-protocol" },
-    { name = "dspy", marker = "python_full_version <= '3.13'" },
+    { name = "dspy", marker = "python_full_version < '3.15'" },
     { name = "flask" },
     { name = "flask-compress" },
     { name = "flask-cors" },
@@ -2206,12 +2206,12 @@ docs = [
     { name = "pypdf" },
 ]
 dspy = [
-    { name = "dspy", marker = "python_full_version <= '3.13'" },
+    { name = "dspy", marker = "python_full_version < '3.15'" },
     { name = "sentence-transformers", marker = "python_full_version < '3.15'" },
 ]
 eval = [
     { name = "datasets" },
-    { name = "dspy", marker = "python_full_version <= '3.13'" },
+    { name = "dspy", marker = "python_full_version < '3.15'" },
     { name = "sentence-transformers", marker = "python_full_version < '3.15'" },
     { name = "swebench" },
     { name = "terminal-bench", marker = "python_full_version >= '3.12' and python_full_version < '3.15'" },
@@ -2307,9 +2307,9 @@ requires-dist = [
     { name = "click-default-group", specifier = ">=1.2.4,<2" },
     { name = "datasets", marker = "extra == 'eval'", specifier = ">=5.0.0" },
     { name = "datasets", marker = "extra == 'swebench'", specifier = ">=5.0.0" },
-    { name = "dspy", marker = "python_full_version <= '3.13' and extra == 'all'", specifier = ">=3.2.1,<4" },
-    { name = "dspy", marker = "python_full_version <= '3.13' and extra == 'dspy'", specifier = ">=3.2.1,<4" },
-    { name = "dspy", marker = "python_full_version <= '3.13' and extra == 'eval'", specifier = ">=3.2.1,<4" },
+    { name = "dspy", marker = "python_full_version < '3.15' and extra == 'all'", specifier = ">=3.2.1,<4" },
+    { name = "dspy", marker = "python_full_version < '3.15' and extra == 'dspy'", specifier = ">=3.2.1,<4" },
+    { name = "dspy", marker = "python_full_version < '3.15' and extra == 'eval'", specifier = ">=3.2.1,<4" },
     { name = "flask", marker = "extra == 'all'", specifier = ">=3.1,<4" },
     { name = "flask", marker = "extra == 'server'", specifier = ">=3.1,<4" },
     { name = "flask-compress", marker = "extra == 'all'", specifier = ">=1.14" },

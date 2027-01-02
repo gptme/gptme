@@ -1,4 +1,5 @@
 import fnmatch
+import glob
 import locale
 import logging
 import os
@@ -99,6 +100,23 @@ def _context_file_sort_key(path: Path) -> tuple[int, str]:
     return priority, path.as_posix()
 
 
+def _escape_existing_brackets(base: Path, pattern: Path) -> Path:
+    """Escape the parts of *pattern* that name a file or folder with brackets.
+
+    Next.js and others name folders ``[slug]``, which a glob reads as one
+    character out of "slug". Only the parts before the first wildcard can be
+    looked up.
+    """
+    parts: list[str] = []
+    here = base
+    for index, part in enumerate(pattern.parts):
+        here = here / part
+        if not os.path.lexists(here):
+            return Path(*parts, *pattern.parts[index:])
+        parts.append(glob.escape(part) if "[" in part else part)
+    return Path(*parts)
+
+
 def _sorted_workspace_matches(workspace: Path, fileglob: str) -> list[Path]:
     """Return glob matches in a deterministic order.
 
@@ -113,7 +131,10 @@ def _sorted_workspace_matches(workspace: Path, fileglob: str) -> list[Path]:
         # ".", "./", "" and "/" name a directory, not files. pathlib rejects
         # them as globs with a version-dependent exception (gptme#5979).
         raise ValueError(f"{fileglob!r} names a directory, not files")
-    matches = base.glob(str(relative))
+    matches = set(base.glob(str(relative)))
+    literal = _escape_existing_brackets(base, relative)
+    if literal != relative:
+        matches |= set(base.glob(str(literal)))
     return sorted(matches, key=_context_file_sort_key)
 
 
@@ -1071,13 +1092,18 @@ def prompt_workspace(
                 except ValueError:
                     pass
             for pat in patterns:
-                if fnmatch.fnmatch(f.name, pat):
+                if f.name == pat or fnmatch.fnmatch(f.name, pat):
                     return True
                 if any(fnmatch.fnmatch(rel, pat) for rel in rels):
                     return True
             return False
 
-        kept_files = [f for f in context_files if not _is_excluded(f, project.exclude)]
+        exclude = project.exclude + [
+            str(_escape_existing_brackets(workspace, Path(pat)))
+            for pat in project.exclude
+            if "[" in pat
+        ]
+        kept_files = [f for f in context_files if not _is_excluded(f, exclude)]
         # Shared seen_paths is "attached in this prompt", not "considered here".
         # Drop excluded context files so a later workspace can still attach them
         # (agent exclude of a user [prompt].files entry must not hide it from
@@ -1092,7 +1118,7 @@ def prompt_workspace(
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {
-            target: [a for a in aliases if not _is_excluded(a, project.exclude)]
+            target: [a for a in aliases if not _is_excluded(a, exclude)]
             for target, aliases in configured_paths.items()
         }
         excluded_count = before_count - len(context_files)

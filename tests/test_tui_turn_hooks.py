@@ -1,6 +1,7 @@
 """The TUI compacts, runs end-of-turn hooks and shows command output as `gptme` does."""
 
 import asyncio
+import gc
 import importlib
 import os
 import time
@@ -440,6 +441,49 @@ async def test_typing_shows_while_a_compacted_chat_is_drawn(
         assert not _shown(app, "original")
         prompts = [w for w in app.query(UserMessage) if "queued while" in w.content]
         assert len(prompts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed_in", ["markdown", "height"])
+async def test_redraw_does_not_hide_what_comes_next(make_app, monkeypatch, removed_in):
+    """Redrawn while a message was still rendering, the chat showed nothing new
+    until the wait for the removed message timed out."""
+    tui = importlib.import_module("gptme.tui.app")
+    app = make_app([Message("user", "x"), Message("assistant", "ok")])
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+
+    async def stall(*args) -> None:
+        waiting.set()
+        await never.wait()
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        await app.wait_rendered()
+        monkeypatch.setattr(tui, "REVEAL_TIMEOUT", 60)
+        with monkeypatch.context() as m:
+            # what a removed widget waits for never comes
+            if removed_in == "markdown":
+                m.setattr(tui.ChatMarkdown, "update", lambda *_: tui.AwaitComplete())
+            else:
+                m.setattr(tui, "_after_refresh", stall)
+            app._show_message(Message("assistant", "being rendered"))
+            if removed_in == "height":
+                await _until(pilot, waiting.is_set)
+            else:
+                await pilot.pause(0.1)
+        app._rebuild_chat()
+        app._show_info("shown next")
+        await _until(pilot, lambda: "shown next" in _screen(app))
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_removed_message_ends_without_a_warning(recwarn):
+    tui = importlib.import_module("gptme.tui.app")
+    removed = tui.InfoMessage("x")
+    await asyncio.wait_for(tui._rendered(removed, [asyncio.Event().wait()]), 5)
+    await asyncio.sleep(0.01)  # the cancelled tasks end
+    gc.collect()
+    assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
 
 @pytest.mark.asyncio

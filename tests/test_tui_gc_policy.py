@@ -19,7 +19,10 @@ def _restore_gc():
     gc.enable()
     yield
     gc.set_threshold(*saved)
-    if not enabled:
+    # Both ways: some tests here disable it, and that must not outlive them.
+    if enabled:
+        gc.enable()
+    else:
         gc.disable()
 
 
