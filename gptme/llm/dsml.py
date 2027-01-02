@@ -49,18 +49,19 @@ def _leading_think_close(content: str) -> int | None:
     return close.start() if close else -1
 
 
-def _execution_allowed(content: str, pos: int) -> bool:
-    """Whether a DSML call at *pos* belongs to reasoning/pure tool-call content."""
+def _execution_allowed(content: str, first_pos: int) -> bool:
+    """Whether a trailing DSML cluster is a real content-section tool call."""
     close_start = _leading_think_close(content)
     if close_start is None:
-        # No reasoning block: allow only a reply that is just the DSML call.
-        return _only_dsml_or_space(content[:pos])
-    if close_start == -1 or pos < close_start:
-        return True  # inside the leading reasoning block
+        # No reasoning block: allow only a reply that is just the DSML call(s).
+        return _only_dsml_or_space(content[:first_pos])
+    if close_start == -1 or first_pos < close_start:
+        # Inside reasoning: strip only; the model may be drafting or rejecting.
+        return False
     close_match = _THINK_CLOSE_RE.search(content, close_start)
     assert close_match is not None
     # After reasoning: only a pure tool-call turn, no visible prose before it.
-    return _only_dsml_or_space(content[close_match.end() : pos])
+    return _only_dsml_or_space(content[close_match.end() : first_pos])
 
 
 def _only_dsml_or_space(text: str) -> bool:
@@ -181,9 +182,7 @@ def normalize_dsml_tool_calls(
     if entries and not existing:
         last_span = entries[-1][0]
         tail = _DSML_TAG_RE.sub("", content[last_span[1] :])
-        if _execution_allowed(content, last_span[0]) and (
-            _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip())
-        ):
+        if _TRAILING_THINK_CLOSE_RE.fullmatch(tail.strip()):
             trailing.append(entries[-1])
             prev_start = last_span[0]
             for entry in reversed(entries[:-1]):
@@ -192,6 +191,8 @@ def normalize_dsml_tool_calls(
                 trailing.append(entry)
                 prev_start = entry[0][0]
             trailing.reverse()
+            if not _execution_allowed(content, trailing[0][0][0]):
+                trailing.clear()
 
     pieces: list[str] = []
     last = 0

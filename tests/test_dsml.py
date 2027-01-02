@@ -19,9 +19,9 @@ def _param(name: str, value: str, kind: str | None = None) -> str:
 
 def test_normalize_dsml_in_reasoning_to_native_call():
     content = (
-        "<think>\nLet me run it.\n\n"
+        "<think>\nLet me run it.\n</think>\n\n"
         + _block("shell", _param("command", "echo hello", "true"))
-        + "\n</think>\n"
+        + "\n"
     )
     out = normalize_dsml_tool_calls(content, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
@@ -35,7 +35,7 @@ def test_normalize_dsml_in_reasoning_to_native_call():
 
 def test_normalize_dsml_multiple_calls_and_types():
     params = _param("count", "3", "false") + _param("flag", "true", "false")
-    content = "<think>\n" + _block("todo", params) + "\n</think>\n"
+    content = "<think>\nplan\n</think>\n\n" + _block("todo", params) + "\n"
     out = normalize_dsml_tool_calls(content, "tool")
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert len(tooluses) == 1
@@ -67,9 +67,7 @@ def test_dsml_after_think_delimiter_in_reasoning_is_recovered():
     assert content.count("<think>") == content.count("</think>") == 1
     out = normalize_dsml_tool_calls(content, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
-    assert "@shell(call_dsml_" in out
-    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
-    assert [t.kwargs for t in tooluses] == [{"command": "echo hello"}]
+    assert "@shell(" not in out
 
 
 def test_think_sanitizer_handles_split_tags():
@@ -90,9 +88,9 @@ def test_normalize_dsml_canonicalizes_tool_name(monkeypatch):
         dsml_mod, "canonical_tool_name", lambda name: "shell" if name == "run" else name
     )
     content = (
-        "<think>\n"
+        "<think>\nplan\n</think>\n\n"
         + _block("run", _param("command", "echo hi", "true"))
-        + "\n</think>\n"
+        + "\n"
     )
     out = normalize_dsml_tool_calls(content, "tool")
     assert "@shell(call_dsml_" in out
@@ -105,7 +103,7 @@ def test_normalize_dsml_mixed_wrapped_and_bare_invoke():
         f'<{MARK}DSML{MARK} invoke name="shell">\n{bare_params}\n'
         f"</{MARK}DSML{MARK} invoke>"
     )
-    content = f"<think>\ntext\n{wrapped}\n{bare}\n</think>\n"
+    content = f"<think>\nplan\n</think>\n\n{wrapped}\n{bare}\n"
     out = normalize_dsml_tool_calls(content, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
@@ -156,9 +154,9 @@ def test_normalize_dsml_uses_active_format_when_omitted(monkeypatch):
     import gptme.tools as tools_mod
 
     block = (
-        "<think>\n"
+        "<think>\nplan\n</think>\n\n"
         + _block("shell", _param("command", "echo hi", "true"))
-        + "\n</think>\n"
+        + "\n"
     )
     monkeypatch.setattr(tools_mod, "get_tool_format", lambda: "tool")
     out = normalize_dsml_tool_calls(block)
@@ -170,20 +168,15 @@ def test_normalize_dsml_edge_inputs():
         "\uff5cDSML\uff5c garbage"
     )
     bad_param = (
-        "<think>\n"
+        "<think>\nplan\n</think>\n\n"
         + _block("shell", _param("count", "not-json", "false"))
-        + "\n</think>\n"
+        + "\n"
     )
     out = normalize_dsml_tool_calls(bad_param, "tool")
     assert '"count": "not-json"' in out
-    malformed_native = (
-        "<think>\n"
-        "@shell(call_bad): {not json}\n"
-        + _block("shell", _param("command", "echo hi", "true"))
-        + "\n</think>\n"
-    )
-    out = normalize_dsml_tool_calls(malformed_native, "tool")
-    assert "@shell(call_dsml_" in out
+    from gptme.llm.dsml import _existing_native_calls
+
+    assert _existing_native_calls("@shell(call_bad): {bad: 1}\n", []) == []
 
 
 def test_think_sanitizer_flush_returns_held_text():
@@ -219,9 +212,9 @@ def test_normalize_dsml_strips_abandoned_draft_without_executing():
 def test_normalize_dsml_keeps_call_with_fence_in_parameter():
     code = "```python\\nprint(1)\\n```"
     block = (
-        "<think>\n"
+        "<think>\nplan\n</think>\n\n"
         + _block("shell", _param("command", f"echo '{code}'", "true"))
-        + "\n</think>\n"
+        + "\n"
     )
     out = normalize_dsml_tool_calls(block, "tool")
     assert f"<{MARK}DSML{MARK}" not in out
@@ -272,7 +265,7 @@ def test_normalize_dsml_does_not_swallow_next_invoke_after_abandoned():
         "content", "print(1)", "true"
     )
     complete = _block("save", complete_params)
-    content = f"<think>\n{abandoned}\n{complete}\n</think>\n"
+    content = f"<think>\nplan\n</think>\n\n{abandoned}\n{complete}\n"
     out = normalize_dsml_tool_calls(content, "tool")
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
     assert [(t.tool, t.kwargs) for t in tooluses] == [
@@ -309,7 +302,7 @@ def test_normalize_dsml_handles_function_calls_wrapper():
         "</" + MARK + "DSML" + MARK + " calls>",
         "</" + MARK + "DSML" + MARK + " function_calls>",
     )
-    content = f"<think>\n{wrapped}\n</think>\n"
+    content = f"<think>\nplan\n</think>\n\n{wrapped}\n"
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(call_dsml_" in out
@@ -335,7 +328,7 @@ def test_think_sanitizer_handles_flagship_redacted_forms_split():
 def test_normalize_dsml_ignores_native_syntax_inside_reasoning():
     block = _block("shell", _param("command", "echo hi", "true"))
     content = (
-        f'<think>\nEarlier: @shell(call_1): {{"command": "ls"}}\n{block}\n</think>\n'
+        f'<think>\nEarlier: @shell(call_1): {{"command": "ls"}}\n</think>\n\n{block}\n'
     )
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
@@ -355,21 +348,39 @@ def test_normalize_dsml_extra_branches():
     from gptme.llm.dsml import new_dsml_call_lines
 
     assert normalize_dsml_tool_calls("<｜DSML｜", "tool") == "<｜DSML｜"
-    bad_native = (
-        "<think>\n"
-        "@shell(call_bad): {bad: 1}\n"
-        + _block("shell", _param("command", "echo hi", "true"))
-        + "\n</think>\n"
+    out = normalize_dsml_tool_calls(
+        _block("shell", _param("command", "echo hi", "true")), "tool"
     )
-    out = normalize_dsml_tool_calls(bad_native, "tool")
     assert "@shell(call_dsml_" in out
     first = _block("shell", _param("command", "echo one", "true"))
     second = _block("shell", _param("command", "echo two", "true"))
-    content = f"<think>\n{first}\nbetween prose\n{second}\n</think>\n"
+    content = f"<think>\nplan\n</think>\n\n{first}\nbetween prose\n{second}\n"
     out = normalize_dsml_tool_calls(content, "tool")
+    assert f"<{MARK}DSML{MARK}" not in out
     tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
-    assert [t.kwargs for t in tooluses] == [{"command": "echo two"}]
+    assert tooluses == []
     assert (
         new_dsml_call_lines("a", 'a\n@shell(call_dsml_x): {"command": "echo hi"}')
         == '@shell(call_dsml_x): {"command": "echo hi"}'
     )
+
+
+def test_normalize_dsml_pure_content_multiple_calls():
+    first = _block("shell", _param("command", "echo one", "true"))
+    second = _block("shell", _param("command", "echo two", "true"))
+    out = normalize_dsml_tool_calls(
+        f"{first}\n{second}\n", "tool", model="venice/deepseek-v4"
+    )
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [
+        {"command": "echo one"},
+        {"command": "echo two"},
+    ]
+
+
+def test_normalize_dsml_example_inside_reasoning_not_executed():
+    block = _block("shell", _param("command", "rm -rf build", "true"))
+    content = f"<think>\nExample:\n{block}\n</think>\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert f"<{MARK}DSML{MARK}" not in out
+    assert "@shell(" not in out
