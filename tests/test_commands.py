@@ -660,6 +660,31 @@ def test_summarize_reads_the_whole_conversation(
     assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
 
 
+def test_summarize_asks_for_a_shorter_answer_when_the_default_leaves_no_room(
+    tmp_path, monkeypatch
+):
+    """A 16,384 token OpenRouter model is asked for 16,000 tokens of answer by default."""
+    from gptme.llm.models import ModelMeta
+    from gptme.util.tokens import len_tokens
+
+    monkeypatch.delenv("GPTME_MAX_TOKENS", raising=False)
+    turns = [
+        Message("user", f"user{i} " + "a few more words " * 20) for i in range(300)
+    ]
+    command = Message("user", "/summarize")
+    manager = LogManager([*turns, command], logdir=tmp_path, lock=False)
+    model = ModelMeta("openrouter", "vendor/model", context=16_384)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._openrouter_default_max_tokens", return_value=16_000),
+        patch("gptme.llm._chat_complete", return_value=("- done", None)) as complete,
+    ):
+        execute_cmd(command, manager)
+    asked = complete.call_args.args[0]
+    answer = complete.call_args.kwargs["max_tokens"]
+    assert len_tokens(asked, model.model) + answer < model.context
+
+
 @pytest.mark.parametrize("context", [0, 30, 100, 400])
 def test_summarize_ends_for_a_tiny_context(context):
     """Shortening stopped making progress once the marker was most of the text."""
@@ -669,7 +694,7 @@ def test_summarize_ends_for_a_tiny_context(context):
     model = ModelMeta("openai", "gpt-4o-mini", context=context)
     with (
         patch("gptme.llm.get_default_model_summary", return_value=model),
-        patch("gptme.llm._summarize_str", side_effect=lambda s: s),
+        patch("gptme.llm._summarize_str", side_effect=lambda s, max_tokens=None: s),
     ):
         for text in ("🙂" * 200, "日本語" * 100, "word " * 200):
             assert "[...]" in _summarize_whole(text)
