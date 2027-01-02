@@ -68,6 +68,11 @@ def _chat(tmp_path, monkeypatch, turns: int) -> tuple[list[str | None], LogManag
     return views, manager
 
 
+def test_budget_keeps_a_smaller_declared_output():
+    budget = get_context_budget(8192, max_output=4096, model_id="openai/gpt-4")
+    assert budget == 8192 - 4096 - 1000
+
+
 def test_short_chat_on_a_16k_window_is_not_summarized(tmp_path, monkeypatch):
     set_default_model(_small_model(16384))
     views, _ = _chat(tmp_path, monkeypatch, 4)
@@ -137,11 +142,12 @@ def test_binary_file_is_left_out(tmp_path, monkeypatch):
     assert "Context files loaded: 1" in status
 
 
-@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
-def test_utf16_file_is_read_as_text(tmp_path, monkeypatch, codec):
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_utf16_and_utf32_files_are_read_as_text(tmp_path, monkeypatch, codec):
     files = [("export.csv", "\ufeffname;blåbär\n".encode(codec))]
     log, _, status = _compact(tmp_path, monkeypatch, files)
     assert any("name;blåbär" in m.content for m in log)
+    assert not any("\0" in m.content for m in log)
     assert "Context files loaded: 1" in status
 
 

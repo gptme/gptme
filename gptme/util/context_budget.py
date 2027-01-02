@@ -129,7 +129,9 @@ def get_context_budget(
         # The default reserve is half of a 16k window. With no request cap to
         # honour, reserve at most a quarter, as get_request_input_limit does:
         # a budget below gptme's own instructions compacts after every answer.
-        if request_output is None and max_output <= _DEFAULT_MAX_OUTPUT:
+        # A smaller allowance comes from the model's metadata: keep it, the
+        # provider may use it in full.
+        if request_output is None and max_output == _DEFAULT_MAX_OUTPUT:
             max_output = min(max_output, model_context // 4)
     if request_output is not None:
         max_output = max(max_output, request_output)

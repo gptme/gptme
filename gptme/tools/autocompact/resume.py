@@ -400,7 +400,10 @@ def _load_context_files(
                 with full_path.open("rb") as f:
                     start = f.read(8192)
                 encoding = "utf-8"
-                if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                # UTF-32 first: its little-endian mark starts with UTF-16's.
+                if start.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+                    encoding = "utf-32"
+                elif start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
                     encoding = "utf-16"
                 elif b"\0" in start:
                     logger.info("Skipping binary context file: %s", file_path)
