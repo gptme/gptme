@@ -4,6 +4,7 @@
  * Covers: state machine transitions, WebSocket lifecycle, mic level, commit signal.
  * Uses mocked AudioContext, WebSocket, navigator.mediaDevices, and AudioWorkletNode.
  */
+import { toast } from 'sonner';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { VoiceCallProvider, useVoiceCall } from '@/contexts/VoiceCallContext';
@@ -193,6 +194,8 @@ beforeEach(() => {
     value: MockAudioWorkletNode,
   });
 
+  jest.mocked(toast.error).mockClear();
+
   // Mock getUserMedia
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
@@ -265,6 +268,8 @@ function CallControls({ page }: { page: string }) {
     </>
   );
 }
+
+jest.mock('sonner', () => ({ toast: { error: jest.fn() } }));
 
 describe('voice session confirmation', () => {
   it.each([true, false])(
@@ -390,12 +395,72 @@ describe('useVoiceSession', () => {
 
     act(() => {
       mockWs.emitError();
+      mockWs.emitLost();
     });
 
     await waitFor(() => {
       expect(result.current.error).toBe('Voice connection error');
       expect(result.current.state).toBe('ended');
     });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1000, 1006, 1008, 1011])(
+    'shows an error when the socket closes before ready without an error event (%d)',
+    async (code) => {
+      const stopTrack = jest.spyOn(MockMediaStreamTrack.prototype, 'stop');
+      const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));
+      act(() => result.current.start());
+      await flushMicrotasks();
+      expect(result.current.state).toBe('connecting');
+
+      // A server close frame need not fire onerror first.
+      act(() => mockWs.close(code));
+
+      expect(result.current.state).toBe('ended');
+      expect(result.current.error).toBe('Voice connection closed before the call started');
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith('Voice call failed', {
+        description: result.current.error,
+      });
+      expect(stopTrack).toHaveBeenCalled();
+      expect(mockCtx.closed).toBe(true);
+    }
+  );
+
+  it('does not report a failure when the user hangs up before ready', async () => {
+    const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));
+    act(() => result.current.start());
+    await flushMicrotasks();
+
+    act(() => result.current.stop());
+    act(() => mockWs.close(1000));
+
+    expect(result.current.state).toBe('ended');
+    expect(result.current.error).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('says that the microphone needs https, again on every try', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      writable: true,
+      configurable: true,
+      value: undefined,
+    });
+    const { result } = renderHook(() => useVoiceSession('ws://host/voice'));
+
+    for (const tries of [1, 2]) {
+      act(() => {
+        result.current.start();
+      });
+      await flushMicrotasks();
+      expect(result.current.error).toMatch(/only allows the microphone over https/);
+      expect(toast.error).toHaveBeenCalledTimes(tries);
+      expect(toast.error).toHaveBeenLastCalledWith('Voice call failed', {
+        description: result.current.error,
+      });
+      await waitFor(() => expect(result.current.state).toBe('idle'), { timeout: 3000 });
+    }
   });
 
   it('closes WebSocket on stop', async () => {

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { toast } from 'sonner';
 import { PCMPlayer } from '@/audio/pcm-player';
 import { mountUrl } from '@/utils/basePath';
 
@@ -102,6 +103,12 @@ function closeAudioContext(ctx: AudioContext | null | undefined): void {
 export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState<string | null>(null);
+  // The call button explains an error only in its tooltip, which a touch screen never shows.
+  // Called per failure: an effect on `error` would miss a retry that fails the same way.
+  const showError = useCallback((message: string) => {
+    setError(message);
+    toast.error('Voice call failed', { description: message });
+  }, []);
   const [level, setLevel] = useState(0);
   const [review, setReview] = useState<SessionReview | null>(null);
 
@@ -177,6 +184,12 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
         // belong to a newer call by the time this setup fails.
         let ownSession: Session | null = null;
         try {
+          // Browsers leave mediaDevices undefined on a page opened over plain http.
+          if (!navigator.mediaDevices) {
+            throw new Error(
+              'The browser only allows the microphone over https or on localhost. Open this page over https to start a call.'
+            );
+          }
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           // stop() may have been called while we were awaiting getUserMedia.
           if (setupGenRef.current !== gen) {
@@ -272,7 +285,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           };
 
           const fail = (message: string) => {
-            setError(message);
+            showError(message);
             setState('ended');
             cleanup();
           };
@@ -437,8 +450,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           };
 
           connect(session.ws, () => {
-            setState('ended');
-            cleanup();
+            fail('Voice connection closed before the call started');
           });
         } catch (err) {
           if (ownSession && sessionRef.current === ownSession) {
@@ -453,13 +465,13 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           }
           // Don't update UI state if this setup was already cancelled by stop().
           if (setupGenRef.current === gen) {
-            setError(err instanceof Error ? err.message : 'Voice setup failed');
+            showError(err instanceof Error ? err.message : 'Voice setup failed');
             setState('ended');
           }
         }
       })();
     },
-    [target, cleanup, loseReview]
+    [target, cleanup, loseReview, showError]
   );
 
   const stop = useCallback(() => {
