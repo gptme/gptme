@@ -2,6 +2,7 @@
 
 import re
 import shutil
+from pathlib import Path
 
 from ..tools import has_tool
 
@@ -18,26 +19,40 @@ def _stopped_at(text: str) -> str | None:
     return line if _STOPPED.fullmatch(line) else None
 
 
-def _convert_reads_on(suffix: str) -> bool:
+def _convert_reads_on(path: Path) -> bool:
     """Whether ``convert`` gets past the point where the reader stopped."""
+    from ..tools.convert import _reads_built_in  # fmt: skip
+
+    suffix = path.suffix.lower()
     if suffix == ".pdf":
         return shutil.which("pdftotext") is not None
-    # Its Word converter has no such limit; the others use the same reader.
-    return suffix == ".docx"
+    # Its Word converter has no such limit, nor has LibreOffice; the others use
+    # the same reader.
+    return suffix == ".docx" or not _reads_built_in(path)
 
 
-def _with_rest_hint(block: str, suffix: str) -> str:
+def _convert_refuses(path: Path) -> bool:
+    """Whether ``convert`` turns the file down for its unpacked size."""
+    from ..tools.convert import _package_size_error  # fmt: skip
+
+    return _package_size_error(path) is not None
+
+
+def _with_rest_hint(block: str, path: Path) -> str:
     """Point at ``convert`` when it has more than this block shows.
 
     Cut for length: ``convert`` writes the whole extraction. Stopped by the
     reader: only some converters read on. With both, and one that doesn't, it
-    still has more than is shown here, but not the end of the document.
+    still has more than is shown here, but not the end of the document. A file
+    it refuses gets no hint, whatever was cut.
     """
     end = block[-400:]
     cut = "[Content truncated from " in end
     stopped = _STOPPED.search(end)
-    reads_on = stopped is not None and _convert_reads_on(suffix.lower())
+    reads_on = stopped is not None and _convert_reads_on(path)
     if not (cut or reads_on) or not has_tool("convert"):
+        return block
+    if _convert_refuses(path):
         return block
     rest = "the rest"
     if stopped and not reads_on:

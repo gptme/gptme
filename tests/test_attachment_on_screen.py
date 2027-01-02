@@ -178,6 +178,41 @@ def test_a_document_the_reader_cut_says_how_far_convert_gets(
     assert f"For {rest}" in block
 
 
+@pytest.mark.parametrize("stopped", ["", "\n[... text truncated]\n"])
+@pytest.mark.parametrize(
+    ("name", "libreoffice", "named"),
+    [
+        ("report.docx", False, False),
+        ("report.odt", True, False),
+        # Without LibreOffice our own reader converts it, without that limit.
+        ("report.odt", False, True),
+    ],
+)
+def test_a_document_too_large_for_convert_does_not_name_it(
+    ws, monkeypatch, name, libreoffice, named, stopped
+):
+    """convert counts the pictures in a Word file too, and refuses over 16 MB."""
+    import zipfile
+
+    from gptme.tools import convert
+
+    text = "\n".join(f"line {i} of the document" for i in range(20_000))
+    doc = documents.DocumentText(text + stopped, "1 part", truncated=bool(stopped))
+    monkeypatch.setattr(documents, "document_to_text", lambda path, **kwargs: doc)
+    monkeypatch.setattr(convert, "MAX_DOCX_EXPANDED_BYTES", 1000)
+    monkeypatch.setattr(convert.get_availability(), "libreoffice", libreoffice)
+    with zipfile.ZipFile(ws / name, "w") as package:
+        package.writestr("media/photo.jpg", bytes(1001))
+    clear_tools()
+    init_tools(["convert"])
+    try:
+        block = context.document_as_codeblock(ws / name)
+    finally:
+        clear_tools()
+    assert "[Content truncated from " in block
+    assert ("call the `convert` tool" in block) is named
+
+
 def test_a_spreadsheet_shown_up_to_the_cell_limit_does_not_name_convert(
     ws, monkeypatch
 ):
@@ -208,6 +243,7 @@ def test_a_stored_copy_of_a_long_document_names_convert(ws, monkeypatch):
         "document_to_text",
         lambda path, **kwargs: documents.DocumentText(text, "142 pages"),
     )
+    monkeypatch.setattr(context, "_scan_images", lambda path: [])
     pdf = ws / "guide.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     logdir = ws / "log"

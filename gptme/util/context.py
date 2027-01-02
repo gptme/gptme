@@ -430,7 +430,7 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
     """
     label = display_path if display_path is not None else path
     block = md_codeblock(label, _document_text(path, path.name))
-    return _with_rest_hint(block, path.suffix)
+    return _with_rest_hint(block, path)
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -563,7 +563,7 @@ def embed_attached_file_content(
             # what fresh context shows the model.
             block = md_codeblock(f, stored_content)
             if f.suffix.lower() in DOCUMENT_SUFFIXES:
-                block = _with_rest_hint(block, f.suffix)
+                block = _with_rest_hint(block, stored_path or f)
             files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
