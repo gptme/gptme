@@ -340,29 +340,43 @@ def _fd_position(path: str) -> int | None:
     return None
 
 
-def _other_open_at_another_offset(pid: int, stdin: os.stat_result, pos: int) -> bool:
-    """Whether ``pid`` has this file open a second time, at a different offset.
+# kcmp(KCMP_FILE). Same open file description compares equal; two opens of one
+# inode do not, even when both offsets are still 0.
+_KCMP_NR = {"x86_64": 312, "aarch64": 272, "armv7l": 378, "armv6l": 378, "i686": 349}
 
-    Dash saves the previous stdin on another fd and points fd 0 at the
-    command's `<file`. That saved fd is the shell's real input. fd 0 is a
-    fresh open only the command was given.
-    """
+# Dash and bash park the fd a redirection replaced here.
+_SAVED_STDIN_FD = 10
+
+
+def _same_open_file(child_fd: int, pid: int, parent_fd: int) -> bool | None:
+    """Whether the two descriptors are one open. None if ``kcmp`` cannot be asked."""
+    number = _KCMP_NR.get(os.uname().machine)
+    if number is None:
+        return None
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    rc = libc.syscall(number, os.getpid(), pid, 0, child_fd, parent_fd)
+    if rc < 0:
+        return None
+    return rc == 0
+
+
+def _saved_stdin_is_another_open(
+    pid: int, stdin: os.stat_result, child_fd: int
+) -> bool:
+    """Dash points fd 0 at a command's `<file` and keeps the real stdin on fd 10."""
     try:
-        names = os.listdir(f"/proc/{pid}/fd")
+        if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/{_SAVED_STDIN_FD}")):
+            return False
     except OSError:
         return False
-    for name in names:
-        if name == "0":
-            continue
-        try:
-            if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/{name}")):
-                continue
-            other = _fd_position(f"/proc/{pid}/fdinfo/{name}")
-        except OSError:
-            continue
-        if other is not None and other != pos:
-            return True
-    return False
+    same = _same_open_file(child_fd, pid, _SAVED_STDIN_FD)
+    if same is not None:
+        return not same
+    saved = _fd_position(f"/proc/{pid}/fdinfo/{_SAVED_STDIN_FD}")
+    return saved is not None and saved != 0
 
 
 def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
@@ -371,19 +385,19 @@ def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
         return False
     if not stat.S_ISREG(stdin.st_mode):
         return True
-    # Two opens of one file move independently. A shell that was given the
-    # file, and a later `gptme explain <file`, do not share the unread bytes.
-    # One redirect shared with `while read` has a single offset.
-    child = _fd_position(f"/proc/self/fdinfo/{fd}")
-    parent = _fd_position(f"/proc/{pid}/fdinfo/0")
-    if child is None or parent is None:
-        return True
-    if child != parent:
+    # Two opens of one file are not a `while read` sharing one redirect.
+    # Offsets both at 0 still happen for a fresh `<file`.
+    same = _same_open_file(fd, pid, 0)
+    if same is False:
         return False
-    # Still at the start, and the shell is holding another open of this file
-    # further along: it already read that one, and this open belongs to the
-    # command. A `while read` has moved fd 0, so it does not look like this.
-    return not (child == 0 and _other_open_at_another_offset(pid, stdin, child))
+    child = _fd_position(f"/proc/self/fdinfo/{fd}")
+    if same is None:
+        parent = _fd_position(f"/proc/{pid}/fdinfo/0")
+        if child is not None and parent is not None and child != parent:
+            return False
+    # A loop has already moved the shared offset. fd 0 still at the start,
+    # with the previous stdin saved aside, is the command's own redirect.
+    return not (child == 0 and _saved_stdin_is_another_open(pid, stdin, fd))
 
 
 def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:

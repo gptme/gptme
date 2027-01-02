@@ -444,6 +444,56 @@ def test_a_fresh_redirect_is_not_the_shells_already_read_copy(tmp_path: Path):
     assert "Error: 'explain' is a gptme command" in result.stderr
 
 
+def _shell_with_file_stdin(
+    tmp_path: Path, shell: str, script: str, stdin: Path
+) -> subprocess.CompletedProcess[str]:
+    home = tmp_path / "home"
+    (home / ".config/gptme").mkdir(parents=True, exist_ok=True)
+    return subprocess.run(
+        [shell, "-c", script],
+        env={
+            "HOME": str(home),
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "TERM": "dumb",
+        },
+        cwd=tmp_path,
+        stdin=stdin.open("rb"),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
+def test_two_unread_opens_of_one_file_are_not_one_stream(tmp_path: Path, shell: str):
+    """`gptme explain <err.log` stays a new open when the shell's copy is also at 0."""
+    if not Path(shell).exists():
+        pytest.skip(shell)
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    script = f"gptme -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
+    result = _shell_with_file_stdin(tmp_path, shell, script, log)
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_another_fd_on_the_same_file_does_not_take_a_loops_stdin(tmp_path: Path):
+    """`exec 3<file` is the caller's descriptor, not proof that fd 0 was redirected."""
+    log = tmp_path / "lines.txt"
+    log.write_text("a\nb\n")
+    script = (
+        f"exec 3<{shlex.quote(str(log))}; read x <&3; "
+        'while gptme -n explain >/dev/null; do echo "rc=$?"; read y || break; done'
+    )
+    result = _shell_with_file_stdin(tmp_path, "/bin/sh", script, log)
+    assert "rc=2" not in result.stdout, result.stdout + result.stderr
+    assert result.stdout.count("rc=0") >= 2, result.stdout + result.stderr
+    assert "did not read the piped text" not in result.stderr
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 @pytest.mark.skipif(not Path("/bin/busybox").exists(), reason="needs busybox")
 @pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs bash for exec -a")
@@ -460,13 +510,28 @@ def test_a_busybox_login_shell_still_owns_a_read_loop(tmp_path: Path):
     assert "did not read the piped text" not in result.stderr
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc to see the grace wait")
+def _child_pids(pid: int) -> list[int]:
+    children = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{name}/stat").read_bytes()
+            ppid = int(stat.rsplit(b")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        if ppid == pid:
+            children.append(int(name))
+    return children
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
     """Bytes that show up only after the subcommand returns used to exit 0.
 
     One FIONREAD at that moment is empty when the producer is slower than
-    gptme-util. Writing once gptme is blocked waiting for the pipe must fail
-    the run; a producer that never writes is unchanged.
+    gptme-util. Writing once that subcommand has exited, while gptme is still
+    up, must fail the run.
     """
     home = tmp_path / "home"
     (home / ".config/gptme").mkdir(parents=True)
@@ -484,24 +549,25 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
         stderr=subprocess.PIPE,
     )
     os.close(read_end)
-    deadline = time.monotonic() + 60
-    waiting = False
+    deadline = time.monotonic() + 30
+    saw_child = False
+    wrote = False
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             break
-        try:
-            wchan = Path(f"/proc/{proc.pid}/wchan").read_text(encoding="ascii")
-        except OSError:
-            break
-        if "poll_schedule_timeout" in wchan:
-            waiting = True
+        if _child_pids(proc.pid):
+            saw_child = True
+        elif saw_child:
             os.write(write_end, b"Traceback: boom\n")
+            wrote = True
             break
         time.sleep(0.005)
     os.close(write_end)
     _stdout, stderr = proc.communicate(timeout=30)
     err = stderr.decode()
-    assert waiting, f"exited {proc.returncode} before waiting for piped text\n{err}"
+    assert saw_child and wrote, (
+        f"exited {proc.returncode} before the subcommand had finished\n{err}"
+    )
     assert proc.returncode == 2, err
     assert "Error: 'explain' is a gptme command" in err
 
