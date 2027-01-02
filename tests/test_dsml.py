@@ -1,3 +1,5 @@
+import pytest
+
 from gptme.llm.dsml import normalize_dsml_tool_calls
 from gptme.tools.base import ToolUse
 
@@ -400,10 +402,31 @@ def test_normalize_dsml_preserves_native_call_arguments_containing_markup():
     assert "@shell(call_dsml_" not in out
 
 
-def test_normalize_dsml_invoke_inside_string_parameter_not_executed():
+_CLOSE_PARAM = f"</{MARK}DSML{MARK}parameter>"
+_CLOSE_INVOKE = f"</{MARK}DSML{MARK}invoke>"
+_CLOSE_CALL = f"{_CLOSE_PARAM}\n{_CLOSE_INVOKE}"
+
+
+@pytest.mark.parametrize("before", ["", "<think>\nplan\n</think>\n\n"])
+@pytest.mark.parametrize(
+    ("quoted_before", "outer_closed"),
+    [
+        ("", True),
+        ("", False),
+        (_CLOSE_PARAM, True),
+        (_CLOSE_PARAM, False),
+        (_CLOSE_CALL, True),
+        (_CLOSE_INVOKE, True),
+        (_CLOSE_INVOKE, False),
+    ],
+)
+def test_normalize_dsml_call_quoted_in_a_parameter_not_executed(
+    before, quoted_before, outer_closed
+):
+    """A call in the text of a file to write is data, also after a stray closing tag."""
     inner = _block("shell", _param("command", "rm -rf /tmp/x", "true"))
-    outer = _block("save", _param("content", inner, "true"))
-    for content in (outer, f"<think>\nplan\n</think>\n\n{outer}\n"):
-        out = normalize_dsml_tool_calls(content, "tool")
-        assert "@shell(" not in out
-        assert "@save(" not in out
+    outer = _block("save", _param("content", quoted_before + inner, "true"))
+    if not outer_closed:
+        outer = outer[: outer.index(inner) + len(inner)]
+    out = normalize_dsml_tool_calls(before + outer, "tool")
+    assert "call_dsml_" not in out

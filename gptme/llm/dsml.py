@@ -32,6 +32,7 @@ _PARAM_RE = re.compile(
     r'(?:\s+string="(true|false)")?\s*>(.*?)</\uff5cDSML\uff5c\s*parameter>',
     re.DOTALL,
 )
+_PARAM_TAG_RE = re.compile(r"</?\uff5cDSML\uff5c\s*parameter\b")
 _TRAILING_THINK_CLOSE_RE = re.compile(
     r"(?:</think(?:ing)?(?:\s+redacted)?>\s*)*", re.IGNORECASE
 )
@@ -49,34 +50,32 @@ def _leading_think_close(content: str) -> int | None:
     return close.start() if close else -1
 
 
-def _execution_allowed(content: str, first_pos: int) -> bool:
-    """Whether a trailing DSML cluster is a real content-section tool call."""
+def _execution_allowed(content: str, spans: list[tuple[int, int]]) -> bool:
+    """Whether a trailing DSML cluster is a real content-section tool call.
+
+    ``spans`` are the calls at the end of ``content``, in order.
+    """
+    first_pos, end_pos = spans[0][0], spans[-1][1]
     close_start = _leading_think_close(content)
     if close_start is None:
         # No reasoning block: allow only a reply that is just the DSML call(s).
-        return _only_dsml_or_space(content[:first_pos])
-    if close_start == -1 or first_pos < close_start:
+        before = content[:first_pos]
+    elif close_start == -1 or first_pos < close_start:
         # Inside reasoning: strip only; the model may be drafting or rejecting.
         return False
-    close_match = _THINK_CLOSE_RE.search(content, close_start)
-    assert close_match is not None
-    # After reasoning: only a pure tool-call turn, no visible prose before it.
-    return _only_dsml_or_space(content[close_match.end() : first_pos])
-
-
-_PARAM_TAG_RE = re.compile(r"<(/?)\uff5cDSML\uff5c\s*parameter\b[^>\n]*>")
-
-
-def _has_open_parameter(text: str) -> bool:
-    """Whether ``text`` leaves a ``parameter`` element unclosed.
-
-    A call that follows such an opener lies inside a parameter's content (e.g.
-    a string parameter quoting DSML), so it is data, not a tool call.
-    """
-    depth = 0
-    for match in _PARAM_TAG_RE.finditer(text):
-        depth += -1 if match.group(1) else 1
-    return depth > 0
+    else:
+        # After reasoning: only a pure tool-call turn, no visible prose before it.
+        close_match = _THINK_CLOSE_RE.search(content, close_start)
+        assert close_match is not None
+        before = content[close_match.end() : first_pos]
+    if not _only_dsml_or_space(before):
+        return False
+    # A parameter tag left over outside the calls' own parameters belongs to another
+    # call around them: they are text in it, such as a file to write, not calls.
+    calls = (_PARAM_RE.sub("", content[start:end]) for start, end in spans)
+    return not any(
+        _PARAM_TAG_RE.search(text) for text in (before, *calls, content[end_pos:])
+    )
 
 
 def _only_dsml_or_space(text: str) -> bool:
@@ -226,13 +225,7 @@ def normalize_dsml_tool_calls(
                 trailing.append(entry)
                 prev_start = entry[0][0]
             trailing.reverse()
-            first_pos = trailing[0][0][0]
-            section_start = 0
-            for close in _THINK_CLOSE_RE.finditer(content, 0, first_pos):
-                section_start = close.end()
-            if not _execution_allowed(content, first_pos) or _has_open_parameter(
-                content[section_start:first_pos]
-            ):
+            if not _execution_allowed(content, [span for span, _ in trailing]):
                 trailing.clear()
 
     pieces: list[str] = []
