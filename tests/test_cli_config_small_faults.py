@@ -414,6 +414,52 @@ def test_a_busybox_shell_still_owns_a_read_loop(tmp_path: Path, how: str):
     assert "did not read the piped text" not in result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_a_fresh_redirect_is_not_the_shells_already_read_copy(tmp_path: Path):
+    """`gptme explain <err.log` is gptme's own open, even if the shell also had the file.
+
+    The shell's descriptor can sit at EOF while gptme's new open is still at
+    the start. Same inode, different offset: the log was not left for a loop.
+    """
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    home = tmp_path / "home"
+    (home / ".config/gptme").mkdir(parents=True)
+    script = f"cat >/dev/null; gptme -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
+    result = subprocess.run(
+        ["/bin/sh", "-c", script],
+        env={
+            "HOME": str(home),
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "TERM": "dumb",
+        },
+        cwd=tmp_path,
+        stdin=log.open("rb"),
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/busybox").exists(), reason="needs busybox")
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs bash for exec -a")
+def test_a_busybox_login_shell_still_owns_a_read_loop(tmp_path: Path):
+    """A login shell is invoked as ``-sh``. That is still the shell that owns the lines."""
+    link = tmp_path / "sh"
+    link.symlink_to("/bin/busybox")
+    script = (
+        f"printf 'a\\nb\\n' | exec -a -sh {shlex.quote(str(link))} -c "
+        "'while read x; do gptme -n explain >/dev/null; echo rc=$?; done'"
+    )
+    result = _run(tmp_path, "/bin/bash", "-c", script)
+    assert result.stdout.split() == ["rc=0", "rc=0"], result.stdout + result.stderr
+    assert "did not read the piped text" not in result.stderr
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc to see the grace wait")
 def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
     """Bytes that show up only after the subcommand returns used to exit 0.
@@ -465,7 +511,7 @@ def test_no_parent_in_the_pid_namespace_owns_no_text(monkeypatch):
     from gptme.cli import piped_input
 
     monkeypatch.setattr(piped_input.os, "getppid", lambda: 0)
-    assert piped_input._parent_reads_from(os.stat(__file__)) is False
+    assert piped_input._parent_reads_from(os.stat(__file__), 0) is False
 
 
 @pytest.mark.parametrize("stdin", ["", "Traceback: boom\n"])

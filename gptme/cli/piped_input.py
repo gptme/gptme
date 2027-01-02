@@ -293,17 +293,25 @@ def _parent_pid(pid: int) -> int:
         return int(f.read().rsplit(b")", 1)[1].split()[1])
 
 
+def _proc_name(raw: bytes) -> str:
+    # A login shell is invoked as `-sh`.
+    name = os.path.basename(raw.decode("utf-8", "surrogateescape"))
+    if len(name) > 1 and name.startswith("-"):
+        name = name[1:]
+    return name
+
+
 def _busybox_applet(pid: int) -> str:
     """Applet name. ``busybox sh`` puts it in argv[1]; a ``sh`` symlink puts it in argv[0]."""
     with open(f"/proc/{pid}/cmdline", "rb") as f:
         parts = [p for p in f.read(4096).split(b"\0") if p][:2]
-    names = [os.path.basename(p.decode("utf-8", "surrogateescape")) for p in parts]
+    names = [_proc_name(p) for p in parts]
     if names[:1] == ["busybox"] and len(names) > 1:
         return names[1]
     if names:
         return names[0]
     with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
-        return f.read().strip()
+        return f.read().strip().removeprefix("-")
 
 
 def _is_shell(pid: int) -> bool:
@@ -321,7 +329,64 @@ def _is_shell(pid: int) -> bool:
     return _busybox_applet(pid) in _SHELLS
 
 
-def _parent_reads_from(stdin: os.stat_result) -> bool | None:
+def _fd_position(path: str) -> int | None:
+    try:
+        with open(path, encoding="ascii") as f:
+            for line in f:
+                if line.startswith("pos:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _other_open_at_another_offset(pid: int, stdin: os.stat_result, pos: int) -> bool:
+    """Whether ``pid`` has this file open a second time, at a different offset.
+
+    Dash saves the previous stdin on another fd and points fd 0 at the
+    command's `<file`. That saved fd is the shell's real input. fd 0 is a
+    fresh open only the command was given.
+    """
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for name in names:
+        if name == "0":
+            continue
+        try:
+            if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/{name}")):
+                continue
+            other = _fd_position(f"/proc/{pid}/fdinfo/{name}")
+        except OSError:
+            continue
+        if other is not None and other != pos:
+            return True
+    return False
+
+
+def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
+    """Whether the parent's stdin is the same open stream as ``fd``, not just the same file."""
+    if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
+        return False
+    if not stat.S_ISREG(stdin.st_mode):
+        return True
+    # Two opens of one file move independently. A shell that was given the
+    # file, and a later `gptme explain <file`, do not share the unread bytes.
+    # One redirect shared with `while read` has a single offset.
+    child = _fd_position(f"/proc/self/fdinfo/{fd}")
+    parent = _fd_position(f"/proc/{pid}/fdinfo/0")
+    if child is None or parent is None:
+        return True
+    if child != parent:
+        return False
+    # Still at the start, and the shell is holding another open of this file
+    # further along: it already read that one, and this open belongs to the
+    # command. A `while read` has moved fd 0, so it does not look like this.
+    return not (child == 0 and _other_open_at_another_offset(pid, stdin, child))
+
+
+def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
     """Whether a shell that started gptme has the same stdin, as in a ``while read`` loop.
 
     Launchers that fork and wait (``uv run``, ``timeout``, ``poetry run``,
@@ -334,7 +399,7 @@ def _parent_reads_from(stdin: os.stat_result) -> bool | None:
         for _ in range(32):
             if pid <= 0:
                 return False  # no parent in this PID namespace, e.g. a container's init
-            if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
+            if not _parent_has_this_stream(stdin, fd, pid):
                 return False
             if _is_shell(pid):
                 return True
@@ -394,5 +459,5 @@ def piped_text_left() -> bool | None:
         return False  # no stdin, or a replaced one
     if not left:
         return False
-    parent_reads = _parent_reads_from(stdin)
+    parent_reads = _parent_reads_from(stdin, fd)
     return None if parent_reads is None else not parent_reads
