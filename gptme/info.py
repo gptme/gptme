@@ -7,7 +7,6 @@ and runtime environment. Used by both `--version` and `gptme-doctor`.
 
 import importlib
 import importlib.metadata
-import importlib.util
 import json
 import platform
 import re
@@ -224,34 +223,15 @@ def _get_extras() -> list[ExtraInfo]:
 
 
 def _is_package_installed(name: str) -> bool:
-    """Check if a package is installed.
+    """Check if a package is installed, by its name on PyPI.
 
-    Handles namespace packages (e.g., opentelemetry-api -> opentelemetry)
-    by trying multiple import names.
+    Not by import name: that can be anything (agent-client-protocol is `acp`).
     """
-    # Names to try: original, with underscores, and base name for namespace packages
-    names_to_try = [name]
-
-    # Add underscore variant (only if it differs from the original name)
-    if "-" in name:
-        normalized = name.replace("-", "_")
-        if normalized not in names_to_try:
-            names_to_try.append(normalized)
-
-    # For namespace packages (e.g., "opentelemetry-api"), try bare namespace
-    if "-" in name:
-        base_name = name.split("-")[0]
-        if base_name not in names_to_try:
-            names_to_try.append(base_name)
-
-    for n in names_to_try:
-        try:
-            if importlib.util.find_spec(n) is not None:
-                return True
-        except (ModuleNotFoundError, ValueError):
-            continue
-
-    return False
+    try:
+        importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
 
 
 def get_install_info() -> InstallInfo:
@@ -326,18 +306,10 @@ def get_complete_extras() -> list[str]:
     Stricter than `get_installed_extras`, where one package is enough: that one may
     be there for another reason.
     """
-
-    def is_installed(package: str) -> bool:
-        try:
-            importlib.metadata.distribution(package)
-        except importlib.metadata.PackageNotFoundError:
-            return False
-        return True
-
     return [
         extra.name
         for extra in _get_extras()
-        if extra.packages and all(is_installed(p) for p in extra.packages)
+        if extra.packages and all(_is_package_installed(p) for p in extra.packages)
     ]
 
 
