@@ -65,7 +65,10 @@ def parse_duration(value: str) -> timedelta:
     seconds = sum(float(n) * _UNIT_SECONDS[u.lower()] for n, u in parts)
     if seconds <= 0:
         raise ValueError(f"duration must be positive: {value!r}")
-    return timedelta(seconds=seconds)
+    try:
+        return timedelta(seconds=seconds)
+    except OverflowError as e:
+        raise ValueError(f"duration is too large: {value!r}") from e
 
 
 def configured_budget() -> timedelta | None:
@@ -204,7 +207,7 @@ def early_complete_pushback(
     if budget is None or _in_subagent():
         return None
     now = now or clock.now()
-    remaining = clock.to_local(anchor) + budget - now
+    remaining = budget - (now - clock.to_local(anchor))
     if remaining <= timedelta(0):
         return None
 

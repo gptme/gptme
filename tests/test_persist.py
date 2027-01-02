@@ -112,6 +112,16 @@ def test_early_complete_is_pushed_back(monkeypatch):
     assert "1h 50min of 2h" in out[0].content
 
 
+def test_early_complete_with_budget_beyond_datetime_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GPTME_PERSIST", "5000000d")
+    now = T0 + timedelta(days=1)
+    pushback = early_complete_pushback(_complete_turn(24 * 60), T0, now=now)
+    assert pushback is not None
+    assert "4999999d of 5000000d remains" in pushback.content
+
+
 def test_complete_after_budget_expires(monkeypatch):
     monkeypatch.setenv("GPTME_PERSIST", "2h")
     messages = [_m("user", "task"), *_complete_turn(121)]
