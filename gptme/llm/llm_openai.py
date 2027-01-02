@@ -73,6 +73,7 @@ from .openai_responses import (
     clamp_responses_instructions,
     served_model_from,
     text_tool_format_note,
+    with_instructions,
 )
 from .provider_plugins import is_plugin_provider
 from .request_cancel import RequestAborted, owned_provider_client, request_aborted
@@ -1801,13 +1802,11 @@ def chat(
 
         response_kwargs: dict[str, Any] = {
             "model": request_model,
-            "input": input_items,
+            "input": with_instructions(input_items, instructions),
             "store": False,
         }
         if reasoning_scope is not None:
             response_kwargs["include"] = ["reasoning.encrypted_content"]
-        if instructions is not None:
-            response_kwargs["instructions"] = instructions
         if responses_tools is not None:
             response_kwargs["tools"] = responses_tools
         if text_config is not None:
@@ -2507,14 +2506,12 @@ def _stream_responses(
 
     kwargs: dict[str, Any] = {
         "model": request_model,
-        "input": input_items,
+        "input": with_instructions(input_items, instructions),
         "store": False,
         "stream": True,
     }
     if reasoning_scope is not None:
         kwargs["include"] = ["reasoning.encrypted_content"]
-    if instructions is not None:
-        kwargs["instructions"] = instructions
     if responses_tools is not None:
         kwargs["tools"] = responses_tools
     if text_config is not None:

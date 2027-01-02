@@ -407,6 +407,20 @@ def _route_system_text(
         instructions_parts.append(text)
 
 
+def with_instructions(
+    input_items: list[dict[str, Any]], instructions: str | None
+) -> list[dict[str, Any]]:
+    """Put the system prompt in front of ``input_items`` as a ``developer`` item.
+
+    In the top-level ``instructions`` field, GPT-6.2 and newer never read it from
+    the prompt cache, so every call paid for the whole system prompt again. As the
+    first input item it is cached on every model, and Codex sends it that way too.
+    """
+    if instructions is None:
+        return input_items
+    return [{"role": "developer", "content": instructions}, *input_items]
+
+
 def _messages_dicts_to_responses_input(
     messages_dicts: list[MessageDict],
 ) -> tuple[str | None, list[dict[str, Any]]]:
