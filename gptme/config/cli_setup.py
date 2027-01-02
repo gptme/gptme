@@ -531,13 +531,17 @@ def setup_config_from_cli(
                         saved=existing_chat_config.tools is not None,
                     )
                     if existing_chat_config.tools is not None:
-                        kept_names = {
-                            part for part in (tool_allowlist or "").split(",") if part
-                        }
+                        # A relative selection is one entry; its additions count.
+                        selector = relative_tool_selector(existing_chat_config.tools)
+                        changed_spec = tool_allowlist or ""
+                        if selector:
+                            kept_names = set(relative_spec_additions(changed_spec))
+                            saved_names = list(relative_spec_additions(selector))
+                        else:
+                            kept_names = set(changed_spec.split(","))
+                            saved_names = existing_chat_config.tools
                         preserved_saved_tools = [
-                            name
-                            for name in existing_chat_config.tools
-                            if name in kept_names
+                            name for name in saved_names if name in kept_names
                         ]
                 except ValueError as e:
                     raise ValueError(
@@ -712,7 +716,11 @@ def setup_config_from_cli(
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
             allowlist_spec,
             interactive=interactive,
-            strict=not (resumed_selector or changes_saved_tools),
+            strict=not (
+                resumed_selector
+                or changes_saved_tools
+                or preserved_saved_tools is not None
+            ),
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
@@ -927,10 +935,9 @@ def setup_config_from_cli(
             # The edit is new input; the saved entries are not. A file deleted
             # since the last run must not stop this resume, as a plain one
             # would not. init_tools warns and skips that file.
-            saved_names = set(preserved_saved_tools)
             resolved = list(resolved_tool_allowlist or [])
-            kept = [name for name in resolved if name in saved_names]
-            fresh = [name for name in resolved if name not in saved_names]
+            kept = [name for name in resolved if name in preserved_saved_tools]
+            fresh = [name for name in resolved if name not in preserved_saved_tools]
             config.chat.tools = list(
                 dict.fromkeys([*kept, *(_normalize_tool_allowlist(fresh) or [])])
             )

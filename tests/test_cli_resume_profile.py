@@ -1679,6 +1679,40 @@ def test_cli_relative_edit_of_a_profile_keeps_a_missing_saved_tool(
 
 
 @pytest.mark.slow
+def test_cli_relative_edit_keeps_a_missing_file_added_to_a_profile(
+    tmp_path: Path,
+) -> None:
+    """The same for a file in a saved ``+x`` selection, which is one entry."""
+    tool = tmp_path / "mine.py"
+    tool.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        f'name = "custom"\ndescription = "test"\ntools = ["+subagent", "+{tool}"]\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    tool.unlink()
+
+    edited = _run_cli(tmp_path, "again", tools="+todo")
+    assert edited.returncode == 0, edited.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == [f"+subagent,{tool},todo"]
+    assert "## todo" in _provider_context(tmp_path)
+
+    # What is typed now is still checked.
+    wrong = _run_cli(tmp_path, "again", tools="+nosuchtool")
+    assert wrong.returncode != 0
+    assert "nosuchtool" in wrong.stderr
+    assert _saved(logdir)["tools"] == [f"+subagent,{tool},todo"]
+
+
+@pytest.mark.slow
 def test_cli_profile_glob_addition_restores_the_tools_chosen_before_it(
     tmp_path: Path,
 ) -> None:
