@@ -19,6 +19,7 @@ def test_capture_stdio_transport():
     from gptme.util.stdio import capture_stdio_transport
 
     # Save original state
+    original_stdin_fd = os.dup(0)
     original_stdout_fd = os.dup(1)
     original_sys_stdout = sys.stdout
 
@@ -36,13 +37,18 @@ def test_capture_stdio_transport():
         # Writing to fd 1 should go to stderr, not to the real stdout
         assert os.fstat(1).st_ino == os.fstat(2).st_ino
 
+        # fd 0 is empty: nothing but real_stdin can read protocol messages
+        assert os.read(0, 1) == b""
+
         # sys.stdout should be rebuilt on the redirected fd 1
         assert sys.stdout is not original_sys_stdout
 
         real_stdin.close()
         real_stdout.close()
     finally:
-        # Restore original fd 1
+        # Restore original fds
+        os.dup2(original_stdin_fd, 0)
+        os.close(original_stdin_fd)
         os.dup2(original_stdout_fd, 1)
         os.close(original_stdout_fd)
         sys.stdout = original_sys_stdout

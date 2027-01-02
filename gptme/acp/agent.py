@@ -1509,6 +1509,12 @@ class GptmeAgent:
                 for resp in handle_cmd(msg.content, log, from_user=True):
                     log.append(resp)
                     response_msgs.append(resp)
+        except EOFError:
+            # It asked a question on the terminal, and an editor chat has none.
+            captured.write(
+                f"\n/{cmd_name} asks for more input, which an editor chat can't "
+                "give. Add it after the command, or see /help."
+            )
         except Exception as e:
             logger.exception("Error executing slash command %r: %s", msg.content, e)
             error_text = f"Error executing command: {e}"
