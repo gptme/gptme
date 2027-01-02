@@ -393,7 +393,8 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         config.chat.agent,
         fallback=bool(config._cli_resume_place_changed),
     )
-    if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
+    unstamped = not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log)
+    if unstamped:
         # Don't drop a custom --system nobody recorded just because the place moved.
         if elsewhere and not (
             stale
@@ -426,6 +427,17 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
             )
         config._cli_resume_undo = None
         return
+    if unstamped and not args.system_prompt and not saved.system_prompt:
+        # gptme#8269: nothing says whether this prompt came from a custom
+        # --system. The old prompt stays in the log, but the model stops getting it.
+        logger.warning(
+            "This conversation is from an older gptme, which did not record "
+            "whether it was started with --system. Its system prompt is replaced "
+            "now, so custom instructions given with --system no longer reach the "
+            "model; the old prompt stays in %s. To give them again, resume with "
+            "--system 'YOUR INSTRUCTIONS'.",
+            manager.logfile,
+        )
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
     messages = list(
@@ -477,6 +489,40 @@ def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message"
     return msg
 
 
+def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
+    """The profile whose instructions a run-only ``msg`` leaves in the prompt.
+
+    A startup prompt from before ``prompt_profile_text`` does not mark its profile
+    section, and the user's own ``--system`` text may look like one, so it stays
+    (gptme#8269). Such a prompt was made with the profile saved with the
+    conversation. One that has no instructions today is taken to have added none.
+    """
+    from ..config import get_config  # fmt: skip
+    from ..profiles import get_profile  # fmt: skip
+
+    meta = msg.metadata or {}
+    if (
+        meta.get("resume_key") != "agent_profile"
+        or "run_scope" not in meta
+        or "resume_replaces" in meta
+    ):
+        return None
+    for prompt in reversed(list(log)):
+        prompt_meta = prompt.metadata or {}
+        if "prompt_tool_format" in prompt_meta:
+            # Stamped together with prompt_profile_text, which marks the section.
+            if "prompt_profile" in prompt_meta:
+                return None
+            break
+    name = get_config()._cli_resume_saved_profile
+    if not name or msg.content.startswith(f"# Agent Profile: {name}\n\n"):
+        return None
+    profile = get_profile(name)
+    if profile is not None and not profile.system_prompt:
+        return None
+    return name
+
+
 def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
     """Return the leading contiguous run of system messages."""
     leading: list[Message] = []
@@ -515,6 +561,16 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
         content = msg.content if isinstance(msg.content, str) else ""
         msg = with_replaced_section(manager.log, msg)
         replaces = (msg.metadata or {}).get("resume_replaces")
+        if kept := _profile_left_in_old_prompt(manager.log, msg):
+            logger.warning(
+                "This conversation's system prompt is from an older gptme and "
+                "holds the instructions of profile '%s', which gptme cannot take "
+                "out of it. This run gets those as well as the instructions of "
+                "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
+                "--agent-profile NAME: that saves it with the conversation and "
+                "replaces the old prompt.",
+                kept,
+            )
 
         latest = next(
             (

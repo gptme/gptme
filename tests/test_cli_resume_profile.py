@@ -1038,3 +1038,166 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
     assert chosen.returncode == 0, chosen.stderr
     assert _saved(logdir)["tools"] == ["read", "save"]
     assert "## save" in _provider_context(tmp_path)
+
+
+def _said(run) -> str:
+    """stderr as one line: the console wraps long warnings."""
+    return " ".join(run.stderr.split())
+
+
+def _sent_during_last_run(tmp_path: Path) -> str:
+    """What the last run's process sent: its run-scoped messages count too."""
+    from gptme.logmanager import Log, prepare_messages
+    from gptme.message import RUN_SCOPE
+
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    msgs = Log.read_jsonl(path).messages
+    scope = next(
+        m.metadata["run_scope"]
+        for m in reversed(msgs)
+        if m.metadata and "run_scope" in m.metadata
+    )
+    own = [
+        m.replace(metadata={**m.metadata, "run_scope": RUN_SCOPE})
+        if m.metadata and m.metadata.get("run_scope") == scope
+        else m
+        for m in msgs
+    ]
+    return "\n".join(m.content for m in prepare_messages(own))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_env_profile_on_an_old_prompt_warns_that_the_old_one_stays(tmp_path, record):
+    """gptme#8269: a prompt from before ``prompt_profile_text`` has no marked
+    profile section, so GPTME_AGENT_PROFILE can't take it out. Say so and how
+    to switch for good, instead of implying the old profile is gone."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    logdir = tmp_path / "logs" / "resume-fmt"
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+
+    env_run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "other"}, tools=None
+    )
+    assert env_run.returncode == 0, env_run.stderr
+    assert "holds the instructions of profile 'explorer'" in _said(env_run)
+    assert "--agent-profile NAME" in _said(env_run)
+    sent = _sent_during_last_run(tmp_path)
+    assert "EXPLORER mode" in sent
+    assert "OTHER-RULES" in sent
+    assert _saved(logdir)["agent_profile"] == "explorer"
+
+    plain = _run_cli(tmp_path, "plain", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "holds the instructions" not in _said(plain)
+    context = _provider_context(tmp_path)
+    assert context.count("EXPLORER mode") == 1
+    assert "OTHER-RULES" not in context
+
+    # The way out the warning names: the typed profile replaces the old prompt.
+    switched = _run_cli(tmp_path, "--agent-profile", "other", "now", tools=None)
+    assert switched.returncode == 0, switched.stderr
+    assert "holds the instructions" not in _said(switched)
+    assert _saved(logdir)["agent_profile"] == "other"
+    for _ in range(2):
+        context = _provider_context(tmp_path)
+        assert "EXPLORER mode" not in context
+        assert context.count("OTHER-RULES") == 1
+        later = _run_cli(tmp_path, "later", tools=None)
+        assert later.returncode == 0, later.stderr
+        assert "older gptme" not in _said(later)
+
+
+@pytest.mark.slow
+def test_env_profile_on_a_marked_prompt_does_not_warn(tmp_path):
+    """A prompt that marks its profile section has it taken out: no warning."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "older gptme" not in _said(run)
+    assert "EXPLORER mode" not in _sent_during_last_run(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "change",
+    [["--agent-profile", "default"], ["--agent-profile", "explorer", "-t", "read"]],
+    ids=["other profile", "explicit tools"],
+)
+def test_rebuilding_an_unstamped_prompt_warns_about_custom_system(tmp_path, change):
+    """gptme#8269: nothing recorded an old conversation's ``--system``. A real
+    rebuild (another profile, explicit tools) can't keep it, so say so before
+    the model runs, keep the old prompt in the log and take ``--system`` again."""
+    custom = "MY RULES stay"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "explorer",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    rebuilt = _run_cli(tmp_path, *change, "again", tools=None)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert "did not record whether it was started with --system" in _said(rebuilt)
+    assert "conversation.jsonl" in _said(rebuilt)
+    assert "--system 'YOUR INSTRUCTIONS'" in _said(rebuilt)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert custom not in _provider_context(tmp_path)
+    # The history keeps the old prompt.
+    assert custom in _log_rows(tmp_path)[0]["content"]
+    saved_after_change = _saved(logdir)
+
+    plain = _run_cli(tmp_path, "plain", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "--system" not in _said(plain)
+    assert _saved(logdir) == saved_after_change
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert custom not in _provider_context(tmp_path)
+
+    # Supplying the text again puts it back, and later plain resumes keep it.
+    again = _run_cli(tmp_path, "--system", custom, "restored", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert "did not record" not in _said(again)
+    assert _saved(logdir) == saved_after_change
+    for _ in range(2):
+        context = _provider_context(tmp_path)
+        assert context.count(custom) == 1
+        later = _run_cli(tmp_path, "later", tools=None)
+        assert later.returncode == 0, later.stderr
+        assert "did not record" not in _said(later)
+    assert len(_generations(_log_rows(tmp_path))) == 2
+
+
+def test_rebuilding_a_stamped_prompt_keeps_custom_system_without_warning(tmp_path):
+    """A prompt that recorded its ``--system`` carries it into the rebuild."""
+    custom = "MY RULES stay"
+    first = _run_cli(tmp_path, "-m", "mock/echo", "--system", custom, "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    switched = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert switched.returncode == 0, switched.stderr
+    assert "did not record" not in _said(switched)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert custom in context
+    assert "EXPLORER mode" in context
