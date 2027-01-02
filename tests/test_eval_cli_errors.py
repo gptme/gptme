@@ -1,6 +1,7 @@
 """What `gptme-eval` says when it can't do what was asked."""
 
 import importlib
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -41,6 +42,30 @@ def test_no_model_is_an_error_not_an_empty_success(run, args):
     output = run(*args)
     assert "No model to evaluate" in output
     assert "Results saved" not in output
+
+
+@pytest.mark.parametrize("args", [(), ("hello",)])
+def test_openrouter_only_key_explains_explicit_model(
+    args: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An OpenRouter key alone has no default model; name the usable remedy."""
+    monkeypatch.chdir(tmp_path)
+
+    class OpenRouterOnly:
+        def get_env(self, key: str, default: str | None = None) -> str | None:
+            return "test-openrouter-key" if key == "OPENROUTER_API_KEY" else default
+
+    with (
+        patch.object(eval_module, "get_config", OpenRouterOnly),
+        patch.object(eval_module, "run_evals") as run_evals,
+    ):
+        result = CliRunner().invoke(eval_module.main, list(args))
+
+    run_evals.assert_not_called()
+    assert result.exit_code == 2
+    output = " ".join(result.output.split())
+    assert "OpenRouter models need --model openrouter/" in output
+    assert "OPENROUTER_API_KEY" not in output
 
 
 def test_unknown_eval_names_the_closest_one(run):
