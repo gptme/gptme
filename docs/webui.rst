@@ -38,6 +38,15 @@ Features
 - Conversation history, search, branching, and export
 - Mobile-friendly responsive design and dark mode
 
+On your phone's home screen
+---------------------------
+
+The web UI can be installed as an app with its own icon and window. Open it on the
+phone and choose *Install app* or *Add to Home screen* in the browser's menu (Chrome)
+or the share menu (Safari). Chrome offers this only for pages served over ``https``
+or from ``localhost``, so a server on another machine needs a certificate first (see
+:doc:`server`). The app needs the server to be reachable; nothing works offline.
+
 Functions sidebar
 -----------------
 

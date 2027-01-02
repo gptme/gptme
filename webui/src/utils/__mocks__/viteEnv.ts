@@ -2,3 +2,5 @@
 export const isViteDev = false;
 export const isEmbeddedMode = false;
 export const viteBase = '/';
+export const homeUrl: string | undefined = undefined;
+export const homeLabel = 'Home';

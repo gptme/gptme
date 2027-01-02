@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>gptme</title>
     <link rel="icon" type="image/png" href="/logo.png" />
+    <!-- Installing to the home screen. Browsers fetch a manifest without the page's login
+         unless told otherwise, and then a proxy with basic auth answers 401. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141414" />
     <meta name="description" content="A fancy web UI for gptme, a local-first AI chat interface" />
     <meta name="author" content="Erik Bjäreholt" />
 

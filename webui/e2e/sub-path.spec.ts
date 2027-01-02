@@ -17,7 +17,11 @@ test.beforeAll(() => {
   const { config, workerIndex } = test.info();
   const webui = path.dirname(config.configFile!);
   dist = path.join(webui, 'node_modules/.cache', `dist-subpath-${workerIndex}`);
-  buildApp(webui, dist, { VITE_BASE_PATH: '/chat/' });
+  buildApp(webui, dist, {
+    VITE_BASE_PATH: '/chat/',
+    VITE_HOME_URL: '/',
+    VITE_HOME_LABEL: 'Dashboard',
+  });
 });
 
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -93,4 +97,37 @@ test('@dev-only sub-path fresh install keeps the mount point when discovery fail
   await expect
     .poll(() => savedServers(page))
     .toEqual([expect.objectContaining({ baseUrl: `${origin}/chat` })]);
+});
+
+test('@dev-only the page can be installed from under the mount, behind a login', async ({
+  page,
+}) => {
+  const origin = 'http://localhost:5799';
+  await serveUnderSubPath(page, origin);
+  await page.goto(`${origin}/chat/`);
+
+  const cdp = await page.context().newCDPSession(page);
+  const { url, errors, manifest } = await cdp.send('Page.getAppManifest');
+  expect(errors).toEqual([]);
+  expect(url).toBe(`${origin}/chat/manifest.webmanifest`);
+  expect(manifest).toMatchObject({ startUrl: `${origin}/chat/`, scope: `${origin}/chat/` });
+  // Without this the browser asks for the manifest without the login and gets a 401.
+  await expect(page.locator('link[rel=manifest]')).toHaveAttribute(
+    'crossorigin',
+    'use-credentials'
+  );
+  const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors');
+  expect(installabilityErrors).toEqual([]);
+});
+
+test('@dev-only a phone finds the way back to the surrounding site', async ({ page }) => {
+  const origin = 'http://localhost:5799';
+  const outsideMount = await serveUnderSubPath(page, origin);
+  await page.setViewportSize({ width: 412, height: 839 });
+  await page.goto(`${origin}/chat/history`);
+
+  await page.getByRole('button', { name: 'More' }).click();
+  await page.getByRole('link', { name: 'Dashboard' }).click();
+  await expect(page).toHaveURL(`${origin}/`);
+  expect(outsideMount).toContain('/');
 });

@@ -1,7 +1,8 @@
-import { MoreHorizontal, Search } from 'lucide-react';
+import { House, MoreHorizontal, Search } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { appRoute } from '@/utils/routes';
+import { homeLabel, homeUrl } from '@/utils/viteEnv';
 import { useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -96,6 +97,15 @@ export const MobileBottomNav: FC = () => {
             <SheetTitle>More</SheetTitle>
           </SheetHeader>
           <div className="mt-2 flex flex-col">
+            {homeUrl && (
+              <a
+                href={homeUrl}
+                className="flex min-h-11 items-center gap-3 rounded-md px-2 text-sm text-muted-foreground"
+              >
+                <House className="h-4 w-4" />
+                {homeLabel}
+              </a>
+            )}
             {overflow.map(({ id, icon: Icon, label, section }) => (
               <NavLink
                 key={id}
