@@ -4992,6 +4992,7 @@ def api_conversation_config(conversation_id: str):
 # explicit null or the default value.
 _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
     {
+        "name",
         "temperature",
         "top_p",
         "max_tokens",
