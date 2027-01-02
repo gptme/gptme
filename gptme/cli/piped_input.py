@@ -268,15 +268,39 @@ def read_stdin(wait: bool = False) -> str:
     return _decode(b"".join(parts))
 
 
-def _parent_reads_from(stdin: os.stat_result) -> bool | None:
-    """Whether the process that started gptme has the same stdin.
+_SHELLS = frozenset(
+    {"sh", "ash", "bash", "dash", "ksh", "mksh", "zsh", "yash", "fish", "busybox"}
+)
 
-    None where that can't be seen (no /proc, or another user's process).
+
+def _parent_pid(pid: int) -> int:
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        # "PID (COMM) STATE PPID ...", and COMM may itself contain ") ".
+        return int(f.read().rsplit(b")", 1)[1].split()[1])
+
+
+def _parent_reads_from(stdin: os.stat_result) -> bool | None:
+    """Whether a shell that started gptme has the same stdin, as in a ``while read`` loop.
+
+    Launchers that fork and wait (``uv run``, ``timeout``, ``poetry run``) share
+    the stdin too, but read none of it, so they are passed over. None where the
+    process tree can't be read (no /proc, or another user's process).
     """
     try:
-        return os.path.samestat(stdin, os.stat(f"/proc/{os.getppid()}/fd/0"))
-    except OSError:
-        return None
+        pid = os.getppid()
+        for _ in range(32):
+            if pid <= 0:
+                return False  # no parent in this PID namespace, e.g. a container's init
+            if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
+                return False
+            # exe, not comm: a `#!/bin/sh` script's comm is the script's name.
+            exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+            if os.path.basename(exe) in _SHELLS:
+                return True
+            pid = _parent_pid(pid)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def piped_text_left() -> bool | None:

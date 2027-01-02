@@ -337,6 +337,37 @@ def test_text_a_one_word_command_did_not_read_fails_the_run(tmp_path: Path, how:
     assert "gptme -- explain" in result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize(
+    ("script", "codes"),
+    [
+        # `timeout` forks and waits, as `uv run` and `poetry run` do.
+        ("printf 'boom\\n' | timeout 60 gptme -n explain", ["rc=2"]),
+        (
+            "printf 'a\\nb\\n' | while read x; do timeout 60 gptme -n explain; done",
+            ["rc=0", "rc=0"],
+        ),
+    ],
+)
+def test_a_launcher_between_the_shell_and_gptme_is_passed_over(
+    tmp_path: Path, script: str, codes: list[str]
+):
+    # The loop's echo runs once per iteration; the pipeline's once at the end.
+    loop = script.replace("; done", ' >/dev/null; echo "rc=$?"; done')
+    if loop == script:
+        loop = f'{script} >/dev/null; echo "rc=$?"'
+    result = _run(tmp_path, "/bin/sh", "-c", loop)
+    assert result.stdout.split() == codes, result.stdout + result.stderr
+
+
+def test_no_parent_in_the_pid_namespace_owns_no_text(monkeypatch):
+    """As a container's init gptme has PPID 0, and the text is its own."""
+    from gptme.cli import piped_input
+
+    monkeypatch.setattr(piped_input.os, "getppid", lambda: 0)
+    assert piped_input._parent_reads_from(os.stat(__file__)) is False
+
+
 @pytest.mark.parametrize("stdin", ["", "Traceback: boom\n"])
 def test_literal_prompt_after_dashes_keeps_working(tmp_path: Path, stdin: str):
     """With '--' the word is a prompt, and the piped text goes with it."""
