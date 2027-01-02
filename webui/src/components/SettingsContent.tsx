@@ -11,13 +11,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Volume2, Palette, Info, FileText, ExternalLink, Server, Rocket, Wifi } from 'lucide-react';
+import { Volume2, Palette, Info, FileText, Server, Rocket, Wifi } from 'lucide-react';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useTheme } from 'next-themes';
 import { cn } from '@/lib/utils';
 import { ServerConfiguration } from '@/components/settings/ServerConfiguration';
 import { DeveloperDeploy } from '@/components/settings/DeveloperDeploy';
 import { LanAccessPanel } from '@/components/settings/LanAccessPanel';
+import { AboutSettings } from '@/components/settings/AboutSettings';
 import { type SettingsCategory } from '@/stores/settingsModal';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -483,91 +484,19 @@ export function SettingsContent({
 
       case 'about':
         return (
-          <div className="space-y-6">
-            <div>
-              <h3 className="mb-1 text-lg font-medium">About</h3>
-              <p className="mb-4 text-sm text-muted-foreground">
-                Information about gptme and this web interface
-              </p>
-            </div>
-
-            <div className="space-y-4">
-              {serverVersion && (
-                <div className="space-y-1">
-                  <h4 className="text-sm font-medium">Version</h4>
-                  <p className="font-mono text-sm text-muted-foreground">gptme {serverVersion}</p>
-                </div>
-              )}
-
-              <div className="space-y-3">
-                <h4 className="text-sm font-medium">Related Projects</h4>
-                <div className="flex flex-col space-y-2">
-                  <a
-                    href="https://github.com/gptme/gptme"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center text-sm text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <ExternalLink className="mr-2 h-3 w-3" />
-                    gptme - AI agent framework
-                  </a>
-                  <a
-                    href="https://github.com/gptme/gptme/tree/master/webui"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center text-sm text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <ExternalLink className="mr-2 h-3 w-3" />
-                    gptme-webui - Web interface
-                  </a>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div className="space-y-2">
-                <h4 className="text-sm font-medium">Setup Wizard</h4>
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-muted-foreground">
-                    Re-run the setup wizard to change server or sign in to gptme.ai
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      onClose?.();
-                      setupWizard$.step.set('welcome');
-                      setupWizard$.open.set(true);
-                    }}
-                  >
-                    Re-run Setup
-                  </Button>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div className="space-y-2">
-                <h4 className="text-sm font-medium">Reset Settings</h4>
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-muted-foreground">
-                    Restore all settings to their default values
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      resetSettings();
-                      setTheme('system');
-                      onClose?.();
-                    }}
-                  >
-                    Reset All
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <AboutSettings
+            serverVersion={serverVersion}
+            onRerunSetup={() => {
+              onClose?.();
+              setupWizard$.step.set('welcome');
+              setupWizard$.open.set(true);
+            }}
+            onResetSettings={() => {
+              resetSettings();
+              setTheme('system');
+              onClose?.();
+            }}
+          />
         );
 
       default:

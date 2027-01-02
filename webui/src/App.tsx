@@ -13,6 +13,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary, LazyPane } from './components/ErrorBoundary';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { ActiveVoiceCallBar } from './components/ActiveVoiceCallBar';
+import { UpdateBanner } from './components/UpdateBanner';
 import { appRoutes } from './appRoutes';
 import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
 import Index from './pages/Index';
@@ -113,6 +114,7 @@ const App: FC = () => {
                         <SetupWizard />
                       </LazyPane>
                       <ActiveVoiceCallBar />
+                      <UpdateBanner />
                       <CommandPalette />
                       <ShortcutsDialog />
                       <Toaster />

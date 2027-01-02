@@ -29,3 +29,10 @@ export function isImplicitLocalServer(
 export function isDefaultLocalServerUrl(baseUrl: string): boolean {
   return ['http://127.0.0.1:5700', 'http://localhost:5700'].includes(baseUrl.replace(/\/+$/, ''));
 }
+
+/** Whether a URL is the desktop app's own server, which runs on `port`. */
+export function isAppServerUrl(baseUrl: string, port: number): boolean {
+  return [`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(
+    baseUrl.replace(/\/+$/, '')
+  );
+}
