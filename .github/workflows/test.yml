@@ -886,6 +886,9 @@ jobs:
       run: |
         python3 - <<'PY'
         import xml.etree.ElementTree as ET
+        from pathlib import Path
+        if not Path("junit.xml").is_file():
+            raise SystemExit("API test report junit.xml is missing; check the test step output")
         root = ET.parse("junit.xml").getroot()
         suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
         total = sum(int(s.get("tests", 0)) for s in suites)

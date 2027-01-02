@@ -68,6 +68,30 @@ def test_openrouter_only_key_explains_explicit_model(
     assert "OPENROUTER_API_KEY" not in output
 
 
+def test_blank_anthropic_workflow_key_adds_no_default_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eval workflow writes an empty key to both env and config.toml."""
+    from gptme.config import Config, load_user_config
+
+    monkeypatch.chdir(tmp_path)
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.setenv(f"GPTME_{key}", "")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[env]\nANTHROPIC_API_KEY = ""\n')
+    config = Config(user=load_user_config(str(config_path)))
+    assert not config.get_env("ANTHROPIC_API_KEY")
+    with (
+        patch.object(eval_module, "get_config", return_value=config),
+        patch.object(eval_module, "run_evals") as run_evals,
+    ):
+        result = CliRunner().invoke(eval_module.main, ["hello"])
+    run_evals.assert_not_called()
+    assert result.exit_code == 2
+    assert "No model to evaluate" in result.output
+
+
 def test_unknown_eval_names_the_closest_one(run):
     output = run("helo", "-m", "mock/echo")
     assert "'helo' not found" in output

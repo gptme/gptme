@@ -5,6 +5,9 @@ tests/conftest.py asked Anthropic directly whenever ANTHROPIC_API_KEY was set,
 also for ``openai/...`` and ``openrouter/anthropic/...`` models that never use it.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -56,3 +59,96 @@ def test_direct_anthropic_model_still_probes(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("MODEL", "anthropic/claude-haiku-5-5")
     assert _check_anthropic_quota_exhausted() is False
     assert probed
+
+
+@pytest.mark.parametrize("model", _matrix_models())
+def test_api_matrix_models_default_to_native_tools(model: str) -> None:
+    from gptme.llm.models import get_model
+
+    assert get_model(model).default_tool_format == "tool"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("has_marker", [False, True])
+def test_make_test_api_never_falls_back_to_cwd(
+    tmp_path: Path, has_marker: bool
+) -> None:
+    """Run the workflow's actual make target against a small source tree."""
+    (tmp_path / "Makefile").write_text((ROOT / "Makefile").read_text())
+    for directory in ("gptme", "tests", "scripts", "bin"):
+        (tmp_path / directory).mkdir()
+    # This file must never be collected, even when the file search is empty.
+    (tmp_path / "test_unrelated.py").write_text("raise RuntimeError('collected cwd')\n")
+    (tmp_path / "tests/test_ sample.py").write_text(
+        "import pytest\n@pytest.mark.requires_api\ndef test_api(): pass\n"
+        "def test_not_api(): raise AssertionError('unmarked test ran')\n"
+        if has_marker
+        else "def test_unit(): pass\n"
+    )
+    # A textual false positive may be collected, but -m must deselect its tests.
+    if has_marker:
+        (tmp_path / "tests/test_comment.py").write_text(
+            "# requires_api is mentioned only in a comment\n"
+            "def test_unit(): raise AssertionError('comment-only test ran')\n"
+        )
+    uv = tmp_path / "bin/uv"
+    uv.write_text(f'#!/bin/sh\nshift\nexec "{sys.executable}" -m "$@"\n')
+    uv.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    env.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(
+        ["make", "test-api"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert "collected cwd" not in output, output
+    if has_marker:
+        assert result.returncode == 0, output
+        assert "1 passed, 2 deselected" in output
+    else:
+        assert result.returncode != 0
+        assert "No test files containing requires_api" in output
+        assert not (tmp_path / "junit.xml").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("report", "message", "exit_code"),
+    [
+        (None, "API test report junit.xml is missing", 1),
+        (
+            '<testsuites><testsuite tests="2" skipped="2"/></testsuites>',
+            "No requires_api test ran",
+            1,
+        ),
+        ('<testsuite tests="2" skipped="1"/>', "2 collected, 1 skipped", 0),
+    ],
+)
+def test_workflow_api_report_guard(
+    tmp_path: Path, report: str | None, message: str, exit_code: int
+) -> None:
+    """Execute the workflow run block, rather than a copy of its XML logic."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text())
+    step = next(
+        s
+        for s in workflow["jobs"]["test-api"]["steps"]
+        if s.get("name") == "Fail if no API test ran"
+    )
+    if report is not None:
+        (tmp_path / "junit.xml").write_text(report)
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == exit_code
+    assert message in result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
