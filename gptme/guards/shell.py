@@ -582,6 +582,10 @@ class Op(str):
     """A shell operator token, as opposed to a word with the same text (typed ``\\;``)."""
 
 
+class Stdin(str):
+    """What a redirection feeds the command it stands in: its text, or ``""`` for a file."""
+
+
 _HEREDOC_RE = re.compile(r"""(['"]?)([^\s;&|()<>'"]+)\1""")
 _OPERATORS = ("&&", "||", ";;", "|&", ";", "&", "|", "(", ")")
 # Operators that do not end the pipeline a heredoc belongs to.
@@ -718,7 +722,7 @@ def _feeds_shell(pipeline: list[str]) -> bool:
     return False
 
 
-def tokenize(command: str) -> list[str] | None:
+def tokenize(command: str, *, keep_stdin: bool = False) -> list[str] | None:
     """Split *command* into words and :class:`Op` tokens, roughly like a shell.
 
     Quotes and backslashes are removed, ``#`` comments dropped, newlines become
@@ -727,12 +731,15 @@ def tokenize(command: str) -> list[str] | None:
     a subshell before the command containing it. A heredoc body is data, unless
     its pipeline runs a shell (then it is tokenized as commands), its unquoted
     text substitutes commands, or it is never terminated (fail closed).
+    With *keep_stdin* the caller decides instead: a :class:`Stdin` stands where
+    each heredoc, here-string or other input redirection was.
     Returns None for unbalanced quotes or substitutions.
     """
     tokens: list[str] = []
     word: list[str] = []
     in_word = False
     drop_next_word = False
+    here_string = False  # the word to drop is what `<<<` feeds the command
     # (delimiter, strip_tabs, quoted, token index of the redirection),
     # waiting for the end of the header line
     pending: list[tuple[str, bool, bool, int]] = []
@@ -749,7 +756,7 @@ def tokenize(command: str) -> list[str] | None:
         if end is None:
             return None
         inner_start = start + 1 if command[start] == "`" else start + 2
-        inner = tokenize(command[inner_start : end - 1])
+        inner = tokenize(command[inner_start : end - 1], keep_stdin=keep_stdin)
         if inner is None:
             return None
         subshell = [Op("("), *inner, Op(")"), Op("&&")]
@@ -774,6 +781,8 @@ def tokenize(command: str) -> list[str] | None:
         if in_word:
             if drop_next_word:
                 drop_next_word = False
+                if here_string and keep_stdin:
+                    tokens.append(Stdin("".join(word)))
             else:
                 tokens.append("".join(word))
         word.clear()
@@ -855,15 +864,20 @@ def tokenize(command: str) -> list[str] | None:
             i = header[3]
         elif c in "<>" or command.startswith("&>", i):
             # A redirection: drop a pending fd number and the target word.
-            if in_word and "".join(word).isdigit():
+            fd = "".join(word) if in_word else ""
+            to_stdin = c == "<" and (fd == "0" or not fd.isdigit())
+            if fd.isdigit():
                 word.clear()
                 in_word = False
             end_word()
+            here_string = to_stdin and command.startswith("<<<", i)
             i += 1
             while i < n and command[i] in "<>&|":
                 i += 1
             # `<(cmd)` is a process substitution: its words are a command.
             drop_next_word = not command.startswith("(", i)
+            if keep_stdin and to_stdin and drop_next_word and not here_string:
+                tokens.append(Stdin())
         elif c in ";&|()":
             end_word()
             drop_next_word = False
@@ -893,7 +907,7 @@ def tokenize(command: str) -> list[str] | None:
                 break
             end += 1
         extra: list[str] = []
-        if not terminated or _feeds_shell(tokens[start:end]):
+        if not keep_stdin and (not terminated or _feeds_shell(tokens[start:end])):
             inner = tokenize(body)
             if inner is None:
                 return None
@@ -901,6 +915,8 @@ def tokenize(command: str) -> list[str] | None:
         elif not quoted and (substitutions := _body_substitutions(body)):
             extra = [Op(";"), *substitutions]
         tokens[end:end] = extra
+        if keep_stdin:
+            tokens.insert(at, Stdin(body))
     return tokens
 
 
