@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator
 from contextlib import ExitStack
 from contextvars import ContextVar
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import cast
 
 from .codeblock import find_unterminated_heredocs
 from .commands import append_cli_resume_prompt, execute_cmd, is_resume_only_prompt
+from .commands.resume_prompt import _apply_resume_msgs
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
     DECLINED_CONTENT,
@@ -38,7 +39,6 @@ from .message import (
     MessageMetadata,
     MessageTimings,
     get_output_format,
-    is_other_run_msg,
     is_output_json,
     is_output_quiet,
     len_tokens,
@@ -262,73 +262,6 @@ def _log_token_usage(msgs: list[Message], msg_response: Message, model: str) -> 
         logger.warning("track-tokens failed: %s", e)
 
 
-def _leading_system_messages(msgs: Iterable[Message]) -> list[Message]:
-    """Return the leading contiguous run of system messages."""
-    leading: list[Message] = []
-    for msg in msgs:
-        if msg.role != "system":
-            break
-        leading.append(msg)
-    return leading
-
-
-def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
-    """Append prompt messages that must take effect when resuming an existing log.
-
-    ``initial_msgs`` only seeds a *new* log — ``LogManager.load`` keeps the
-    persisted history when one exists — so a message meant to be (re-)applied on
-    resume (e.g. an agent profile) would be discarded.
-
-    Messages are keyed by ``resume_key`` metadata, never by content substring:
-    substring matching over the whole log let any user or assistant message that
-    merely quoted the marker suppress the prompt, and a profile edit kept the
-    stale copy.  A message already embedded in the persisted startup prompt is
-    left alone — re-applying it would duplicate the profile captured at
-    conversation creation.
-
-    The message is appended (preserving chronology and dual-writing to any
-    restored compacted view), and ``prepare_messages`` hoists the newest message
-    per key into the leading system block so it keeps system authority.
-    """
-    if not resume_msgs:
-        return
-
-    for msg in resume_msgs:
-        key = msg.metadata.get("resume_key") if msg.metadata else None
-        content = msg.content if isinstance(msg.content, str) else ""
-
-        latest = next(
-            (
-                m
-                for m in reversed(list(manager.log))
-                if key
-                and m.metadata
-                and m.metadata.get("resume_key") == key
-                and not is_other_run_msg(m)
-            ),
-            None,
-        )
-        if latest is not None and latest.content == content:
-            continue
-
-        # Already part of the persisted startup prompt (exact match only)?
-        # Substring matching is intentionally avoided: a profile edit that
-        # shortens the system_prompt to text contained in the old startup
-        # prompt would never be re-applied, silently leaving a stale profile
-        # in effect.  Embedded copies (profile text inside a larger block) are
-        # stripped by _hoist_resume_msgs so the provider receives only the
-        # newest standalone copy; here we only skip appending when the startup
-        # message IS the profile exactly, meaning the profile was already
-        # captured at conversation creation and has not changed.
-        if content and any(
-            isinstance(m.content, str) and m.content == content
-            for m in _leading_system_messages(manager.log)
-        ):
-            continue
-
-        manager.append(msg)
-
-
 @trace_function(name="chat.main", attributes={"component": "chat"})
 def chat(
     prompt_msgs: list[Message],
@@ -450,10 +383,12 @@ def chat(
 
         # ``initial_msgs`` is ignored when the log already has history, so
         # resume-only injections (e.g. a re-applied agent profile) must be
-        # applied after load to actually reach the model.
-        _apply_resume_msgs(manager, resume_msgs or [])
+        # applied after load to actually reach the model. The prompt goes first: if
+        # generating it fails, the saved profile is undone, so no message of the new
+        # one may be in the log yet.
         if tool_format:
             append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
+        _apply_resume_msgs(manager, resume_msgs or [])
 
         from .lessons.skill_events import skill_session
 
