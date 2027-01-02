@@ -148,14 +148,13 @@ def _lesson_search_dirs(
     dirs: list[Path] = []
     if include_default:
         dirs.extend(LessonIndex._default_dirs())
-    _, discovered, configured = _repository_dirs()
-    repository_dirs = discovered | configured
+    _, discovered, _ = _repository_dirs()
     by_target: dict[Path, Path] = {}
     for d in dirs:
-        if d in repository_dirs:
+        if d in discovered:
             by_target.setdefault(d.resolve(), d)
         else:
-            # User-enabled targets must win over a confined project alias.
+            # Configured targets must win over an auto-discovered project alias.
             by_target[d.resolve()] = d
     for given in lesson_dirs:
         target = Path(given).expanduser().resolve()

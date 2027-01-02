@@ -763,7 +763,7 @@ def test_match_lessons_flag_reads_project_config_lesson_dirs(lesson_env, monkeyp
     assert hit["path"].endswith("rules/infrastructure/trajectory-persistence.md")
 
 
-@pytest.mark.parametrize("source", ["env", "user-config", "cli"])
+@pytest.mark.parametrize("source", ["env", "user-config", "project-config", "cli"])
 def test_match_lessons_keeps_explicit_extra_dir_with_project_alias(
     lesson_env, monkeypatch, source
 ):
@@ -783,6 +783,10 @@ def test_match_lessons_keeps_explicit_extra_dir_with_project_alias(
 
         monkeypatch.setattr(
             get_config().user, "lessons", LessonsConfig(dirs=[str(lesson_env)])
+        )
+    elif source == "project-config":
+        (workspace / "gptme.toml").write_text(
+            f'[lessons]\ndirs = ["{lesson_env.as_posix()}"]\n'
         )
     else:
         args.extend(["--lesson-dir", str(lesson_env)])
