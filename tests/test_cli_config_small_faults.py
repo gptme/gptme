@@ -3,10 +3,10 @@
 import contextlib
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -415,33 +415,80 @@ def test_a_busybox_shell_still_owns_a_read_loop(tmp_path: Path, how: str):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
-def test_a_fresh_redirect_is_not_the_shells_already_read_copy(tmp_path: Path):
+@pytest.mark.skipif(not Path("/bin/bash").exists(), reason="needs bash")
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_a_fresh_redirect_is_not_the_shells_already_read_copy(
+    tmp_path: Path, kcmp: bool
+):
     """`gptme explain <err.log` is gptme's own open, even if the shell also had the file.
 
     The shell's descriptor can sit at EOF while gptme's new open is still at
-    the start. Same inode, different offset: the log was not left for a loop.
+    the start. Same inode, different offset: the log was not left for a loop,
+    and that holds without kcmp too. Bash opens a command's own redirect in
+    the child, so its fd 0 is still the copy it read. Dash opens that redirect
+    in the shell; see ``test_dash_already_read_stdin_with_a_fresh_redirect_stays_uncertain``.
     """
     log = tmp_path / "err.log"
     log.write_text("Traceback: boom\n")
-    home = tmp_path / "home"
-    (home / ".config/gptme").mkdir(parents=True)
-    script = f"cat >/dev/null; gptme -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
-    result = subprocess.run(
-        ["/bin/sh", "-c", script],
-        env={
-            "HOME": str(home),
-            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
-            "TERM": "dumb",
-        },
-        cwd=tmp_path,
-        stdin=log.open("rb"),
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = f"cat >/dev/null; {gptme} -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
+    result = _shell_with_file_stdin(tmp_path, "/bin/bash", script, log)
     assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
     assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/dash").exists(), reason="needs dash")
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_dash_already_read_stdin_with_a_fresh_redirect_stays_uncertain(
+    tmp_path: Path, kcmp: bool
+):
+    """`cat >/dev/null; gptme explain <err.log` under dash, whose stdin is err.log.
+
+    Dash opens the redirect in the shell: fd 0 is a fresh open at offset 0 and
+    fd 10 holds the copy ``cat`` already read, at EOF. A whole-loop redirect
+    whose previous stdin was that same file at EOF has those same descriptors
+    (see ``test_a_whole_loop_redirect_after_the_shell_read_the_file_still_runs``),
+    so dash cannot prove the command owns the text. The note keeps exit 0.
+    """
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = (
+        f"cat >/dev/null; {gptme} -n explain < {shlex.quote(str(log))} "
+        ">/dev/null; echo rc=$?"
+    )
+    result = _shell_with_file_stdin(tmp_path, "/bin/dash", script, log)
+    both = result.stdout + result.stderr
+    assert result.stdout.split() == ["rc=0"], both
+    assert "Note: 'explain' is a gptme command" in result.stderr
+    assert "Error:" not in result.stderr
+
+
+def _gptme_command(tmp_path: Path, *, kcmp: bool) -> str:
+    """Shell words that run the real CLI, with kcmp unavailable unless ``kcmp``."""
+    if kcmp:
+        return shlex.quote(str(Path(sys.executable).parent / "gptme"))
+    child = tmp_path / "gptme_without_kcmp.py"
+    child.write_text(
+        "from gptme.cli import piped_input\n"
+        "from gptme.cli.main import main\n"
+        "piped_input._same_open_file = lambda *args: None\n"
+        "main()\n"
+    )
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(child))}"
+
+
+def _kcmp_works() -> bool:
+    """Whether this host lets gptme ask kcmp (seccomp may deny it)."""
+    from gptme.cli import piped_input
+
+    with open(__file__, "rb") as f:
+        twin = os.dup(f.fileno())
+        try:
+            return piped_input._same_open_file(f.fileno(), os.getpid(), twin) is True
+        finally:
+            os.close(twin)
 
 
 def _shell_with_file_stdin(
@@ -466,17 +513,89 @@ def _shell_with_file_stdin(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
-@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash"])
-def test_two_unread_opens_of_one_file_are_not_one_stream(tmp_path: Path, shell: str):
-    """`gptme explain <err.log` stays a new open when the shell's copy is also at 0."""
+@pytest.mark.parametrize("shell", ["/bin/dash", "/bin/bash"])
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_two_unread_opens_of_one_file_are_not_one_stream(
+    tmp_path: Path, shell: str, kcmp: bool
+):
+    """`gptme explain <err.log` while the shell's own copy of err.log is also at 0.
+
+    Only kcmp under bash proves these are two opens: bash opens the redirect
+    in the child. Dash opens it in the shell, with the old stdin on fd 10,
+    exactly as for `while gptme explain; do read x; done <err.log`; and
+    without kcmp both opens are at offset 0. Those runs note the unread text
+    and keep the exit code instead of failing a loop that owns it.
+    """
     if not Path(shell).exists():
         pytest.skip(shell)
     log = tmp_path / "err.log"
     log.write_text("Traceback: boom\n")
-    script = f"gptme -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = f"{gptme} -n explain < {shlex.quote(str(log))} >/dev/null; echo rc=$?"
     result = _shell_with_file_stdin(tmp_path, shell, script, log)
-    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
-    assert "Error: 'explain' is a gptme command" in result.stderr
+    both = result.stdout + result.stderr
+    if shell == "/bin/bash" and kcmp and _kcmp_works():
+        assert result.stdout.split() == ["rc=2"], both
+        assert "Error: 'explain' is a gptme command" in result.stderr
+    else:
+        assert result.stdout.split() == ["rc=0"], both
+        assert "Note: 'explain' is a gptme command" in result.stderr
+        assert "Error:" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.parametrize("shell", ["/bin/dash", "/bin/bash"])
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_a_redirect_of_the_whole_loop_keeps_the_loop_running(
+    tmp_path: Path, shell: str, kcmp: bool
+):
+    """`while gptme explain; do read x || break; done <lines.txt` owns the file.
+
+    The first gptme runs before anything read it, with the shell's own stdin,
+    another open of lines.txt, saved on fd 10. That used to count as the
+    command's own redirect: gptme exited 2 and the loop body never ran.
+    """
+    if not Path(shell).exists():
+        pytest.skip(shell)
+    lines = tmp_path / "lines.txt"
+    lines.write_text("a\nb\n")
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = (
+        f"while {gptme} -n explain >/dev/null; do echo rc=0; read x || break; "
+        f"done < {shlex.quote(str(lines))}; echo end"
+    )
+    result = _shell_with_file_stdin(tmp_path, shell, script, lines)
+    assert result.stdout.split() == ["rc=0"] * 3 + ["end"], (
+        result.stdout + result.stderr
+    )
+    assert "Error:" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/dash").exists(), reason="needs dash")
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_a_whole_loop_redirect_after_the_shell_read_the_file_still_runs(
+    tmp_path: Path, kcmp: bool
+):
+    """A consumed previous stdin does not make the loop's redirect gptme's.
+
+    ``cat >/dev/null; while gptme explain; do read x; done <lines.txt`` leaves
+    fd 10 at EOF and fd 0 at offset 0, the same picture as dash's
+    ``cat >/dev/null; gptme explain <lines.txt``. Failing the command would
+    skip the loop body. The first iteration may note the uncertainty.
+    """
+    lines = tmp_path / "lines.txt"
+    lines.write_text("a\nb\n")
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = (
+        f"cat >/dev/null; while {gptme} -n explain >/dev/null; do echo rc=0; "
+        f"read x || break; done < {shlex.quote(str(lines))}; echo end"
+    )
+    result = _shell_with_file_stdin(tmp_path, "/bin/dash", script, lines)
+    assert result.stdout.split() == ["rc=0"] * 3 + ["end"], (
+        result.stdout + result.stderr
+    )
+    assert "Error:" not in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
@@ -491,7 +610,10 @@ def test_another_fd_on_the_same_file_does_not_take_a_loops_stdin(tmp_path: Path)
     result = _shell_with_file_stdin(tmp_path, "/bin/sh", script, log)
     assert "rc=2" not in result.stdout, result.stdout + result.stderr
     assert result.stdout.count("rc=0") >= 2, result.stdout + result.stderr
-    assert "did not read the piped text" not in result.stderr
+    # Without kcmp two opens at one offset look like one: a note, as documented
+    # in piped_text_left, but never a failure.
+    if _kcmp_works():
+        assert "did not read the piped text" not in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
@@ -567,13 +689,12 @@ def test_a_driver_flag_that_says_module_is_not_a_launcher(tmp_path: Path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
-def test_without_kcmp_a_fresh_redirect_is_still_the_commands_own(tmp_path: Path):
-    """`sh -c 'gptme explain <err.log' <err.log` stays unread without kcmp.
+@pytest.mark.skipif(not Path("/bin/dash").exists(), reason="needs dash")
+def test_without_kcmp_a_dash_redirect_at_offset_zero_is_uncertain(tmp_path: Path):
+    """`dash -c 'gptme explain <err.log' <err.log` is neither owner's for sure.
 
-    Dash parks the replaced stdin on fd 10. Both opens are at offset 0.
-    Bash keeps no saved fd, so without kcmp that shell stays ambiguous;
-    ``test_two_unread_opens_of_one_file_are_not_one_stream`` covers it
-    where kcmp can be asked.
+    Dash parks the replaced stdin on fd 10, as it does for a redirect of a
+    whole loop that reads the file after gptme. Both opens are at offset 0.
     """
     log = tmp_path / "err.log"
     log.write_text("Traceback: boom\n")
@@ -584,8 +705,8 @@ def test_without_kcmp_a_fresh_redirect_is_still_the_commands_own(tmp_path: Path)
         "print(piped_input.piped_text_left())\n"
     )
     script = f"{shlex.quote(sys.executable)} {shlex.quote(str(child))} < {shlex.quote(str(log))}"
-    result = _shell_with_file_stdin(tmp_path, "/bin/sh", script, log)
-    assert result.stdout.strip() == "True", result.stdout + result.stderr
+    result = _shell_with_file_stdin(tmp_path, "/bin/dash", script, log)
+    assert result.stdout.strip() == "None", result.stdout + result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
@@ -602,14 +723,7 @@ def test_without_kcmp_equal_file_offsets_warn_without_failing_the_caller(
     """
     log = tmp_path / "err.log"
     log.write_text("Traceback: boom\n")
-    child = tmp_path / "gptme_without_kcmp.py"
-    child.write_text(
-        "from gptme.cli import piped_input\n"
-        "from gptme.cli.main import main\n"
-        "piped_input._same_open_file = lambda *args: None\n"
-        "main()\n"
-    )
-    command = f"{shlex.quote(sys.executable)} {shlex.quote(str(child))} -n explain"
+    command = f"{_gptme_command(tmp_path, kcmp=False)} -n explain"
     if redirect:
         command += f" < {shlex.quote(str(log))}"
     # Keep bash alive rather than letting it exec the final command.
@@ -767,69 +881,109 @@ def test_an_idle_pipe_a_shell_owns_does_not_wait(tmp_path: Path):
     assert result.stdout.strip() == "False []", result.stdout + result.stderr
 
 
-def _child_pids(pid: int) -> list[int]:
-    children = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            stat = Path(f"/proc/{name}/stat").read_bytes()
-            ppid = int(stat.rsplit(b")", 1)[1].split()[1])
-        except (OSError, IndexError, ValueError):
-            continue
-        if ppid == pid:
-            children.append(int(name))
-    return children
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
     """Bytes that show up only after the subcommand returns used to exit 0.
 
     One FIONREAD at that moment is empty when the producer is slower than
-    gptme-util. Writing once that subcommand has exited, while gptme is still
-    up, must fail the run.
+    gptme-util. The real CLI runs with select wrapped: gptme signals when it
+    is about to wait on stdin, and does not start that one-second wait until
+    this test has written the text and acknowledged. A late scheduler no
+    longer loses the bytes. Without the wait, gptme exits before it is
+    reached, and the test fails.
     """
     home = tmp_path / "home"
     (home / ".config/gptme").mkdir(parents=True)
+    child = tmp_path / "gptme_grace_signal.py"
+    child.write_text(
+        "import os, select\n"
+        "from gptme.cli import piped_input\n"
+        "from gptme.cli.main import main\n"
+        "real = select.select\n"
+        "ready = int(os.environ['GRACE_READY_FD'])\n"
+        "ack = int(os.environ['GRACE_ACK_FD'])\n"
+        "def wrapped(r, w, x, timeout=None):\n"
+        "    if r == [0] and timeout == piped_input._STDIN_PIPE_GRACE_PERIOD:\n"
+        "        os.write(ready, b'w')\n"
+        "        got = select.select([ack], [], [], 30)\n"
+        "        if not got[0] or os.read(ack, 1) != b'a':\n"
+        "            raise SystemExit('grace ack did not arrive')\n"
+        "    return real(r, w, x, timeout)\n"
+        "piped_input.select.select = wrapped\n"
+        "main()\n"
+    )
     read_end, write_end = os.pipe()
+    signal_read, signal_write = os.pipe()
+    ack_read, ack_write = os.pipe()
     proc = subprocess.Popen(
-        [str(Path(sys.executable).parent / "gptme"), "-n", "explain"],
+        [sys.executable, str(child), "-n", "explain"],
         env={
             "HOME": str(home),
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
             "TERM": "dumb",
+            "GRACE_READY_FD": str(signal_write),
+            "GRACE_ACK_FD": str(ack_read),
         },
         cwd=tmp_path,
         stdin=read_end,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        pass_fds=(signal_write, ack_read),
     )
     os.close(read_end)
-    started = time.monotonic()
-    deadline = started + 30
-    saw_child = False
-    wrote = False
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            break
-        # The utility child can exit between polls. Once it is gone, or gptme
-        # is still up with no child after startup, it is inside the grace wait.
-        if _child_pids(proc.pid):
-            saw_child = True
-            time.sleep(0.001)
-            continue
-        if saw_child or time.monotonic() >= started + 0.5:
+    os.close(signal_write)
+    os.close(ack_read)
+    entered = False
+    stalled = False
+    try:
+        # EOF means gptme exited without waiting. A read of stdin before the
+        # grace select blocks forever while write_end is still open, so this
+        # wait is bounded: that regression fails here instead of hanging the
+        # job, and communicate() below is actually reached. The ack is what
+        # lets gptme start the grace select, after the text is in the pipe.
+        with os.fdopen(signal_read, "rb") as signal:
+            ready, _, _ = select.select([signal], [], [], 30)
+            if ready:
+                entered = signal.read(1) == b"w"
+            else:
+                stalled = True
+                proc.kill()
+        if entered:
             os.write(write_end, b"Traceback: boom\n")
-            wrote = True
-            break
-        time.sleep(0.001)
-    os.close(write_end)
-    _stdout, stderr = proc.communicate(timeout=30)
+            os.write(ack_write, b"a")
+    finally:
+        os.close(write_end)
+        os.close(ack_write)
+    _stdout, stderr = proc.communicate(timeout=60)
     err = stderr.decode()
-    assert wrote, f"exited {proc.returncode} before the grace wait\n{err}"
+    assert not stalled, f"still running after 30s without the grace wait\n{err}"
+    assert entered, f"exited {proc.returncode} without the grace wait\n{err}"
     assert proc.returncode == 2, err
     assert "Error: 'explain' is a gptme command" in err
+
+
+@pytest.mark.parametrize(
+    ("machine", "is_64bit", "multiarch", "number"),
+    [
+        ("x86_64", True, "x86_64-linux-gnu", 312),
+        ("aarch64", True, "aarch64-linux-gnu", 272),
+        # 32-bit userland on a 64-bit kernel makes 32-bit syscalls.
+        ("x86_64", False, "i386-linux-gnu", 349),
+        ("aarch64", False, "arm-linux-gnueabihf", 378),
+        ("i686", False, "i386-linux-gnu", 349),
+        ("armv7l", False, "arm-linux-gnueabihf", 378),
+        # x32 has its own table; no number is guessed for it.
+        ("x86_64", False, "x86_64-linux-gnux32", None),
+        ("riscv64", True, "riscv64-linux-gnu", None),
+    ],
+)
+def test_kcmp_number_follows_the_process_abi(
+    machine: str, is_64bit: bool, multiarch: str, number: int | None
+):
+    """`uname -m` names the kernel; the syscall table is the process's own."""
+    from gptme.cli import piped_input
+
+    assert piped_input._kcmp_number_for(machine, is_64bit, multiarch) == number
 
 
 def test_no_parent_in_the_pid_namespace_owns_no_text(monkeypatch):
@@ -880,7 +1034,9 @@ def test_one_word_command_in_a_shell_loop_keeps_its_exit_code(
     loop = f'{feed}while read x; do gptme -n explain >/dev/null; echo "rc=$?"; done {redirect}'
     result = _run(tmp_path, "/bin/sh", "-c", loop)
     assert result.stdout.split() == ["rc=0", "rc=0"], result.stdout + result.stderr
-    assert "did not read the piped text" not in result.stderr
+    # A file loop without kcmp may get a note each time (see piped_text_left).
+    if not redirect or _kcmp_works():
+        assert "did not read the piped text" not in result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
