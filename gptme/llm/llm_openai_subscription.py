@@ -70,6 +70,7 @@ from .openai_responses import (
     _stream_responses_events,
     _tool_spec_to_responses_tool,
     clamp_responses_instructions,
+    text_tool_format_note,
 )
 from .request_cancel import RequestAborted, request_aborted
 from .responses_phase import ResponsesPhaseCapture
@@ -121,42 +122,6 @@ CODEX_ENDPOINT = f"{CHATGPT_BASE_URL}/backend-api/codex/responses"
 # remaining system/context messages against a *token* budget and can still
 # join a few KB over this *character* cap (session 411c: 1,053,460 > 1,048,576).
 CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
-
-
-# With a text tool format (markdown, xml) the request carries no API tool list.
-# The ChatGPT models are trained to treat that list as the whole truth about their
-# tools: with it empty, gpt-5.6-sol answered "the shell tool is unavailable" or made
-# up the output in 18 to 22 of 25 first replies, though the prompt described the tool.
-# This note, measured on 12 and 12 first replies, brought the tool call up from
-# 1 of 25 to 12 of 12 (xml) and was checked on markdown the same way.
-TEXT_TOOL_FORMAT_NOTE = (
-    "The API's own tool list is empty in this deployment on purpose, because it does "
-    "not carry your tools. Your tools are described in this prompt and every one of "
-    "them is available. To use a tool, write the call as text in your reply, in the "
-    "format shown in this prompt (never as a function call). If a task needs a tool, "
-    "call it in your first reply. Never say a tool is unavailable, and never guess "
-    "what a tool would have returned."
-)
-
-
-def _text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
-    """The note for a request that carries tools only as text, else ``""``.
-
-    The note says the tools are described in the prompt, so it is only sent when
-    ``instructions`` holds the tools overview: not for a title or summary request
-    built from its own short prompt while the session has tools loaded.
-    """
-    if tools:
-        return ""
-    from ..tools import get_tool_format, get_tools  # fmt: skip
-
-    tool_format = get_tool_format()
-    if tool_format == "tool" or not get_tools():
-        return ""
-    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
-    if not instructions or overview not in instructions:
-        return ""
-    return TEXT_TOOL_FORMAT_NOTE
 
 
 def _get_token_storage_path() -> Path:
@@ -1098,7 +1063,7 @@ def stream(
         messages, get_model(f"openai-subscription/{base_model}")
     )
 
-    if note := _text_tool_format_note(tools, instructions):
+    if note := text_tool_format_note(tools, instructions):
         instructions = f"{instructions}\n\n{note}" if instructions else note
 
     reasoning_scope = f"{auth.account_id}:{base_model}"

@@ -254,7 +254,7 @@ class TestDocsLessonsAutoInclude:
             return default
 
         mock_cfg.get_env_bool.side_effect = get_env_bool_side_effect
-        mock_cfg.get_env.return_value = "5"
+        mock_cfg.get_env.side_effect = {"GPTME_LESSONS_MAX_SESSION": "5"}.get
 
     def test_extract_recent_tools_from_log(self):
         """Test extracting recent tool usage from conversation log."""

@@ -7,6 +7,7 @@ Typically used when the log exceeds a token limit and needs to be shortened.
 import logging
 import re
 from collections.abc import Generator
+from functools import lru_cache
 from typing import Literal
 
 from ..codeblock import Codeblock
@@ -38,15 +39,28 @@ def message_contains_tool_use(msg: Message) -> bool:
     if msg.role != "assistant":
         return False
 
+    from ..tools import get_tools
+
+    tools = tuple((tool.name, tuple(tool.block_types)) for tool in get_tools())
+    return _contains_tool_use(msg.content, tools)
+
+
+@lru_cache(maxsize=4096)
+def _contains_tool_use(
+    content: str, tools: tuple[tuple[str, tuple[str, ...]], ...]
+) -> bool:
+    """Parse ``content`` once: a compaction asks about each message many times.
+
+    ``tools`` is only a cache key: what counts as a call depends on the loaded tools.
+    """
     from ..tools.base import ToolUse
 
     tool_formats: tuple[Literal["tool", "xml"], ...] = ("tool", "xml")
-    for tool_format in tool_formats:
-        if any(
-            ToolUse.iter_from_content(msg.content, tool_format_override=tool_format)
-        ):
-            return True
-    return False
+    return any(
+        True
+        for tool_format in tool_formats
+        for _ in ToolUse.iter_from_content(content, tool_format_override=tool_format)
+    )
 
 
 def reduce_log(
