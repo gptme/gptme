@@ -1458,9 +1458,10 @@ class SessionManager:
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
         A background shell job keeps its conversation's idle sessions for
-        ``_BACKGROUND_JOB_KEEPALIVE``: ending the last one kills the job, and
-        the agent waiting for it would never be woken. The limit is there
-        because a dev server left running never ends.
+        ``_BACKGROUND_JOB_KEEPALIVE``, until its end was delivered: ending the
+        last one kills the job or drops its result, and the agent waiting for
+        it would never be woken. The limit is there because a dev server left
+        running never ends.
 
         Also detects sessions stuck in generating=True state: if a session has
         been generating for longer than _STUCK_GENERATING_TIMEOUT_MINUTES, its
@@ -1475,13 +1476,13 @@ class SessionManager:
         Side-effects (hook triggers, ACP cleanup) run after the lock is
         released.
         """
-        from ..tools.shell_background import conversations_with_running_jobs
+        from ..tools.shell_background import conversations_awaiting_jobs
         from .a2a_peers import awaiting_approval
 
         now = datetime.now(tz=timezone.utc)
         # Before taking _lock, so that the job lock is never nested inside it.
         # A job started after this belongs to a session that is active anyway.
-        waiting_for_job = conversations_with_running_jobs(
+        waiting_for_job = conversations_awaiting_jobs(
             started_after=(now - cls._BACKGROUND_JOB_KEEPALIVE).timestamp()
         )
         cutoff = now - timedelta(minutes=max_age_minutes)

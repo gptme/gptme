@@ -41,6 +41,14 @@ def test_idle_cleanup_waits_for_a_running_job(idle_job, client):
     assert SessionManager.get_sessions_for_conversation(cid)
 
     job.kill()
+    deadline = time.monotonic() + 10
+    while not job._completion_notified and time.monotonic() < deadline:
+        time.sleep(0.01)
+    # The result waits in the queue: dropping the session would lose it.
+    SessionManager.clean_inactive_sessions()
+    assert SessionManager.get_sessions_for_conversation(cid)
+
+    sb._purge_completion_queue({cid})
     SessionManager.clean_inactive_sessions()
     assert not SessionManager.get_sessions_for_conversation(cid)
     assert "closed this idle conversation" not in _last_message(client, cid)

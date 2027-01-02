@@ -2172,16 +2172,21 @@ def running_job_since(conversation_id: str) -> float | None:
     return max((job.start_time for job in jobs if job.is_running()), default=None)
 
 
-def conversations_with_running_jobs(started_after: float) -> set[str]:
-    """Conversations with a running job that was started after this time."""
-    with _job_lock:
-        groups = {cid: list(jobs.values()) for cid, jobs in _background_jobs.items()}
-    return {
-        cid
-        for cid, jobs in groups.items()
-        if cid is not None
-        and any(job.start_time > started_after and job.is_running() for job in jobs)
-    }
+def conversations_awaiting_jobs(started_after: float) -> set[str]:
+    """Conversations with a job started after this time that runs or whose end
+    was not delivered yet, for example because the conversation was busy."""
+    with _job_lock, _completion_queue.mutex:
+        queued = {id(job) for job in _completion_queue.queue}
+        return {
+            cid
+            for cid, jobs in _background_jobs.items()
+            if cid is not None
+            and any(
+                job.start_time > started_after
+                and (not job._completion_notified or id(job) in queued)
+                for job in jobs.values()
+            )
+        }
 
 
 def cleanup_finished_jobs() -> None:
