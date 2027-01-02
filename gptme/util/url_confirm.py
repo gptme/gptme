@@ -17,8 +17,12 @@ PASTED_LINKS_NOTE = (
 # terminal that doesn't mark a paste arrive as typed ones, and one may say "Yes".
 READ_DELAY = 0.2
 
-# Spaces, and characters that take no room: newsletters pad "empty" lines with them.
-_BLANK = re.compile(r"[\s\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufeff]+")
+# More of those than a pasted text has lines: something answers by itself.
+_MAX_EARLY_ANSWERS = 10_000
+
+# Characters that take no room: newsletters pad "empty" lines with them.
+_INVISIBLE = r"\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufeff"
+_BLANK = re.compile(rf"[\s{_INVISIBLE}]+")
 
 # Nothing but the name or number of the site, and maybe a port, before the path.
 _PLAIN_SITE = re.compile(
@@ -28,6 +32,7 @@ _PLAIN_SITE = re.compile(
 
 # The latest texts pasted into this process that have links among other words.
 _pasted_texts: deque[str] = deque(maxlen=100)
+_MAX_PASTED_CHARS = 1_000_000  # of all of them, but the latest always stays
 
 # After an address: it goes on, so this is the beginning of a longer one.
 _GOES_ON = r"[?.,!:;)]*[\w/%&=#~+@-]"
@@ -42,6 +47,10 @@ def note_paste(text: str) -> None:
         word.lower().startswith(("http://", "https://")) for word in text.split()
     ):
         _pasted_texts.append(text)
+        while len(_pasted_texts) > 1 and (
+            sum(map(len, _pasted_texts)) > _MAX_PASTED_CHARS
+        ):
+            del _pasted_texts[0]
 
 
 def _first_paragraph(content: str) -> str:
@@ -77,7 +86,11 @@ def has_pasted_urls(content: str) -> bool:
 
 def display_url(url: str) -> str:
     """The address as plain text, naming the site if that is easy to misread."""
-    shown = show_terminal_controls(url)
+    shown = re.sub(
+        f"[{_INVISIBLE}]",
+        lambda m: f"\\u{ord(m[0]):04x}",
+        show_terminal_controls(url),
+    )
     if _PLAIN_SITE.match(url):
         return shown
     # As browsers and requests read it: a backslash ends the name like a slash.
@@ -100,12 +113,14 @@ def _ask(question: str) -> str:
     from .prompt import prompt_alert
 
     ignored = 0
-    while True:
+    for _ in range(_MAX_EARLY_ANSWERS):
         asked_at = time.monotonic()
         response = prompt_alert(question)
         if time.monotonic() - asked_at >= READ_DELAY:
             break
         ignored += bool(response)
+    else:
+        response = "n"
     if ignored:
         lines = "1 line" if ignored == 1 else f"{ignored} lines"
         rprint(

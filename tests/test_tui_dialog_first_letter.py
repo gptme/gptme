@@ -534,7 +534,7 @@ async def test_lines_that_arrive_with_the_message_do_not_answer(
     app, monkeypatch, default
 ):
     """A terminal that doesn't mark a paste sends it as typed lines."""
-    monkeypatch.setattr("gptme.tui.app.READ_DELAY", 60)
+    monkeypatch.setattr("gptme.util.url_confirm.READ_DELAY", 60)
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
         app.generating = True  # submissions queue
@@ -553,7 +553,7 @@ async def test_a_line_that_is_an_answer_does_not_answer_at_once(
     app, monkeypatch, delay, line
 ):
     """Such as a "y" in a pasted email, with or without a line break after it."""
-    monkeypatch.setattr("gptme.tui.app.READ_DELAY", 60)
+    monkeypatch.setattr("gptme.util.url_confirm.READ_DELAY", 60)
     delay(0.05)
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()

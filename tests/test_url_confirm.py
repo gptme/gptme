@@ -127,8 +127,12 @@ def test_the_site_is_named_if_the_address_is_easy_to_misread(url, site):
     assert display_url(url) == f"{url}  (opens {site})"
 
 
-def test_invisible_controls_in_an_address_are_shown():
-    assert display_url("https://example.com/\u202ea") == "https://example.com/\\u202ea"
+@pytest.mark.parametrize(
+    "code", ["00ad", "061c", "200b", "200d", "200f", "202e", "2060", "2066", "feff"]
+)
+def test_invisible_characters_in_an_address_are_shown(code):
+    url = f"https://example.com/a{chr(int(code, 16))}b"
+    assert display_url(url) == f"https://example.com/a\\u{code}b"
 
 
 @pytest.mark.parametrize("more", [[], [LINK]])
@@ -166,6 +170,25 @@ def test_a_line_that_comes_at_once_is_no_answer(
     assert ("Not sent" in out) == bool(lost)
     if lost:
         assert f"Not sent: {lost} line" in out
+
+
+@pytest.mark.parametrize("answer", ["", "y", "1"])
+def test_endless_answers_that_come_at_once_open_nothing(monkeypatch, capsys, answer):
+    """Something answers by itself: it asked forever."""
+    monkeypatch.setattr(url_confirm, "READ_DELAY", 60)
+    monkeypatch.setattr(prompt, "prompt_alert", lambda _question: answer)
+    assert confirm_urls([LINK]) == []
+    assert ("Not sent" in capsys.readouterr().out) == bool(answer)
+
+
+def test_old_pastes_make_room_but_the_latest_stays(monkeypatch):
+    monkeypatch.setattr(url_confirm, "_MAX_PASTED_CHARS", 100)
+    links = [f"https://example.com/{i}" for i in range(4)]
+    for link in links[:3]:
+        note_paste(f"To cancel: {link}{' ' * 15}")
+    assert [has_pasted_urls(link) for link in links[:3]] == [False, True, True]
+    note_paste(f"To cancel: {links[3]}{' ' * 200}")
+    assert [has_pasted_urls(link) for link in links] == [False, False, False, True]
 
 
 @pytest.mark.parametrize("key", ["bracketed", "ctrl-v"])
