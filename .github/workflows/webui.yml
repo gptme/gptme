@@ -48,7 +48,7 @@ jobs:
         node-version: [20.x]
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
 
@@ -128,7 +128,7 @@ jobs:
       name: chat-gptme-org
       url: https://chat.gptme.org
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
 
@@ -160,7 +160,7 @@ jobs:
     needs: build
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         fetch-depth: 0
@@ -389,7 +389,7 @@ jobs:
       working-directory: .
       run: echo "No WebUI visual inputs changed; skipping demo-mode screenshots."
 
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
       if: steps.webui.outputs.webui != 'false'

@@ -93,7 +93,7 @@ jobs:
         PR_NUMBER_FROM_EVENT: ${{ github.event.workflow_run.pull_requests[0].number }}
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
 
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       if: steps.setup.outputs.skip != 'true'
       with:
         persist-credentials: false

@@ -38,7 +38,7 @@ jobs:
 
     steps:
       - name: Checkout base repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         # No ref: defaults to base branch (master), not the fork's head SHA.
         # This prevents a malicious fork from exfiltrating secrets by modifying
         # scripts/github_ci_self_heal.py — we always run the trusted base copy.
@@ -281,7 +281,7 @@ jobs:
 
     steps:
       - name: Checkout base repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           path: base
           # PR-head code runs validation commands in this job; keep the
@@ -295,7 +295,7 @@ jobs:
           path: /tmp/artifacts
 
       - name: Checkout PR head
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.analyze.outputs.head_sha }}
           path: pr-head
