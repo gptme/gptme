@@ -314,6 +314,7 @@ def _break_off_then_stop_in_the_wait(monkeypatch, *chunks: str) -> None:
     def wait(*args, **kwargs):
         raise KeyboardInterrupt
 
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "2")
     monkeypatch.setattr("gptme.llm.recovery.backoff_wait", wait)
     _stream_then_stop(
         monkeypatch,
