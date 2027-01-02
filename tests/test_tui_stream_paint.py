@@ -108,3 +108,9 @@ def test_multiline_draft_is_one_stable_label() -> None:
         assert "name=" not in view
         assert "first" not in view and "second" not in view
     assert "answer" in _display_reply("<｜DSML｜ calls>\n\nanswer\n" + draft)
+
+
+def test_draft_after_reasoning_literal_or_stray_close() -> None:
+    for prefix in ("<think>\n```python\nx\n</think>\n", "</｜DSML｜ calls>\n"):
+        view = _display_reply(prefix + DRAFT, streaming=True)
+        assert view.endswith("[tool draft]") and "DSML" not in view

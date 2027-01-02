@@ -369,15 +369,20 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
         return content
     pieces: list[str] = []
     start = pos = 0
+    reasoning_end = 0
     while match := _DSML_DISPLAY_RE.search(content, pos):
         if match.group("thinking"):
+            closed = _THINK_RE.match(content, match.start())
+            reasoning_end = closed.end() if closed else len(content)
             pos = match.end()
             continue
         if not match.group("dsml"):
             pos = _literal_region_end(content, match)
+            if match.start() < reasoning_end:
+                pos = min(pos, reasoning_end)
             continue
         gap = content[start : match.start()]
-        adjacent = bool(pieces) and not gap.strip()
+        adjacent = bool(pieces) and pieces[-1] == "[tool draft]" and not gap.strip()
         if not adjacent:
             pieces.append(gap)
         tag = match.group("tag")
