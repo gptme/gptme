@@ -1,6 +1,7 @@
 """Tests for the ``gptme-eval-tbench`` wrapper around ``tb run``."""
 
-import shutil
+import ast
+import importlib.metadata
 import subprocess
 from unittest.mock import patch
 
@@ -60,14 +61,39 @@ def test_missing_tb_prints_the_install_hint():
     assert "pip install 'gptme[eval]'" in result.output
 
 
-@pytest.mark.slow
-def test_installed_tb_accepts_the_options():
-    """Unknown options are an error even with ``--help``, which starts no run."""
-    if shutil.which("tb") is None:
+def _flags_of_tb_run() -> set[str]:
+    """The options of ``tb run`` in the installed terminal-bench.
+
+    Read from its source, because ``tb`` itself doesn't start with the litellm and
+    mcp versions in our lock file (#8372).
+    """
+    try:
+        files = importlib.metadata.files("terminal-bench") or []
+    except importlib.metadata.PackageNotFoundError:
         pytest.skip("terminal-bench is not installed")
-    if subprocess.run(["tb", "--help"], capture_output=True, check=False).returncode:
-        pytest.skip("the installed terminal-bench does not start")
-    result = subprocess.run(
-        [*_tb_command(ARGS), "--help"], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    [runs] = [f for f in files if f.as_posix() == "terminal_bench/cli/tb/runs.py"]
+    [create] = [
+        node
+        for node in ast.parse(runs.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.FunctionDef) and node.name == "create"
+    ]
+    flags: set[str] = set()
+    for param in create.args.args:
+        assert param.annotation
+        # Option("-m", "--model", ...): names given there replace the parameter's own.
+        named = {
+            name
+            for call in ast.walk(param.annotation)
+            if isinstance(call, ast.Call)
+            for arg in call.args
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            for name in arg.value.split("/")
+        }
+        flags |= named or {"--" + param.arg.replace("_", "-")}
+    return flags
+
+
+def test_installed_tb_has_the_options():
+    flags = _flags_of_tb_run()
+    passed = set(_tb_command(ARGS)[2::2])
+    assert passed <= flags, f"tb run has no {sorted(passed - flags)}"
