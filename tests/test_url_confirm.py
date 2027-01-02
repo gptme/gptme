@@ -1,0 +1,137 @@
+"""The question before the links in a message are opened."""
+
+from unittest.mock import patch
+
+import pytest
+
+from gptme.util import prompt, url_confirm
+from gptme.util.url_confirm import (
+    confirm_urls,
+    display_url,
+    has_pasted_urls,
+    note_paste,
+)
+
+LINK = "https://example.com/cancel?booking=4471"
+
+
+@pytest.fixture(autouse=True)
+def no_earlier_pastes(monkeypatch):
+    monkeypatch.setattr(url_confirm, "_pasted_texts", [])
+
+
+@pytest.mark.parametrize(
+    ("pasted", "message"),
+    [
+        (f"Hi Sam, to cancel: {LINK}", "{}"),
+        (f"Hi Sam,\nto cancel: {LINK}\nMarta", "Write a reply. {}"),
+        (f"Your booking. Cancel: {LINK}", "{}\n\nWrite a reply."),
+        (f"Hi Sam,\r\nto cancel: {LINK}\r\nMarta", "Write a reply. {}"),
+    ],
+)
+def test_a_link_in_a_pasted_text_counts_as_pasted_wherever_it_stands(pasted, message):
+    content = message.format(pasted.replace("\r\n", "\n"))
+    assert not has_pasted_urls(content)  # its place alone doesn't tell
+    note_paste(pasted)
+    assert has_pasted_urls(content)
+
+
+@pytest.mark.parametrize("pasted", [LINK, f" {LINK}\n", f"{LINK}\n{LINK}/b", "Hi Sam"])
+def test_a_link_pasted_by_itself_is_part_of_the_request(pasted):
+    note_paste(pasted)
+    assert not has_pasted_urls(f"Summarize {pasted.strip()}")
+
+
+def test_another_link_than_the_pasted_ones_is_part_of_the_request():
+    note_paste(f"To cancel: {LINK}")
+    assert not has_pasted_urls("Summarize https://example.org/news")
+
+
+@pytest.mark.parametrize(
+    "blank",
+    [
+        "\n\n",
+        "\r\r",
+        "\r\n\r\n",
+        "\u2028\u2028",
+        "\u2029\n",
+        "\n\u200b\n",
+        "\n\xa0\u200c \n",
+    ],
+)
+def test_every_kind_of_empty_line_ends_the_request(blank):
+    assert has_pasted_urls(f"Write a reply.{blank}To cancel: {LINK}")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        LINK,
+        "http://127.0.0.1:8477/a",
+        "http://[::1]:8477/a",
+        "https://example.com",
+        "https://example.com/@sam",
+        "https://example.com?to=sam@example.org",
+    ],
+)
+def test_an_ordinary_address_is_shown_as_it_is(url):
+    assert display_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "site"),
+    [
+        ("https://sam@example.com/a", "example.com"),
+        ("https://sam:pw@example.com:8080/a", "example.com:8080"),
+        ("https://straße.example/a", "xn--strae-oqa.example"),
+        ("https://example.com\\@example.org/a", "example.com"),
+    ],
+)
+def test_the_site_is_named_if_the_address_is_easy_to_misread(url, site):
+    assert display_url(url) == f"{url}  (opens {site})"
+
+
+def test_invisible_controls_in_an_address_are_shown():
+    assert display_url("https://example.com/\u202ea") == "https://example.com/\\u202ea"
+
+
+@pytest.mark.parametrize("more", [[], [LINK]])
+def test_brackets_in_an_address_are_shown(capsys, more):
+    """`[/b]` raised a MarkupError, and `[bold]` was missing from the address."""
+    url = "https://example.com/[bold]a[/b]"
+    with patch("gptme.util.prompt.prompt_alert", return_value="y"):
+        assert confirm_urls([url, *more]) == [url, *more]
+    assert url in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("answers", "opened"), [(["", "", "y"], [LINK]), (["", "n"], []), (["y"], [LINK])]
+)
+def test_a_blank_line_that_comes_at_once_is_no_answer(monkeypatch, answers, opened):
+    monkeypatch.setattr(url_confirm, "READ_DELAY", 60)
+    with patch("gptme.util.prompt.prompt_alert", side_effect=answers) as ask:
+        assert confirm_urls([LINK]) == opened
+    assert ask.call_count == len(answers)
+
+
+@pytest.mark.parametrize("key", ["bracketed", "ctrl-v"])
+def test_the_command_line_notes_a_paste(monkeypatch, tmp_path, key):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    monkeypatch.setattr(prompt, "_prompt_session", None)
+    monkeypatch.setattr(prompt, "get_pt_history_file", lambda: tmp_path / "history")
+    monkeypatch.setattr("gptme.util.clipboard.paste_image", lambda: None)
+    pasted = f"Hi Sam, to cancel: {LINK}"
+    monkeypatch.setattr("gptme.util.clipboard.paste_text", lambda: pasted)
+    with (
+        create_pipe_input() as source,
+        create_app_session(input=source, output=DummyOutput()),
+    ):
+        source.send_text(
+            f"\x1b[200~{pasted}\x1b[201~\r" if key == "bracketed" else "\x16\r"
+        )
+        text = prompt.get_prompt_session().prompt()
+    assert text == pasted
+    assert has_pasted_urls(text)

@@ -2,6 +2,9 @@
 
 import logging
 import re
+import time
+
+from .terminal import show_terminal_controls
 
 logger = logging.getLogger(__name__)
 
@@ -9,19 +12,89 @@ PASTED_LINKS_NOTE = (
     "A link in a pasted email can confirm or cancel something when it is opened."
 )
 
+# An Enter that comes sooner was not meant for the question: lines pasted into a
+# terminal that doesn't mark a paste arrive as typed ones, blank ones too.
+READ_DELAY = 0.2
+
+# Spaces, and characters that take no room: newsletters pad "empty" lines with them.
+_BLANK = re.compile(r"[\s\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\ufeff]+")
+
+# Nothing but the name or number of the site, and maybe a port, before the path.
+_PLAIN_SITE = re.compile(
+    r"https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::\d*)?(?:[/?#]|$)", re.IGNORECASE
+)
+
+# What was pasted into this process, as far as it has links among other words.
+_pasted_texts: list[str] = []
+
+
+def note_paste(text: str) -> None:
+    """Remember a pasted text, so that a bare Enter doesn't open its links.
+
+    A link pasted by itself is one the user picked, as in "summarize <link>".
+    """
+    if "://" in text and not all(
+        word.lower().startswith(("http://", "https://")) for word in text.split()
+    ):
+        _pasted_texts.append(text)
+
+
+def _first_paragraph(content: str) -> str:
+    lines: list[str] = []
+    for line in content.splitlines():
+        visible = _BLANK.sub("", line)
+        if visible.startswith(">") or (lines and not visible):
+            break
+        if visible:
+            lines.append(line)
+    return "\n".join(lines)
+
 
 def has_pasted_urls(content: str) -> bool:
-    """Whether a URL stands only in a pasted text, such as an email.
+    """Whether a URL came with a pasted text, such as an email.
 
-    That is everything below the first paragraph, and lines quoted with ``>``.
+    That is a URL in a text the terminal reported as pasted. Not every paste is
+    known (an argument, an entry from the history), so it is also any URL that
+    stands only below the first paragraph, or in lines quoted with ``>``.
 
     Such a link came with the text, and opening it can act on it ("cancel your
     booking with one click"), so a bare Enter must not open it.
     """
     from .context import extract_urls  # fmt: skip
 
-    request = re.split(r"(?:^|\n)[^\S\n]*(?:\n|>)", content.strip(), maxsplit=1)[0]
-    return not set(extract_urls(content)) <= set(extract_urls(request))
+    urls = set(extract_urls(content))
+    if any(url in text for text in _pasted_texts for url in urls):
+        return True
+    return not urls <= set(extract_urls(_first_paragraph(content)))
+
+
+def display_url(url: str) -> str:
+    """The address as plain text, naming the site if that is easy to misread."""
+    shown = show_terminal_controls(url)
+    if _PLAIN_SITE.match(url):
+        return shown
+    # As browsers and requests read it: a backslash ends the name like a slash.
+    match = re.match(r"https?:[\\/]*([^\\/?#]*)", url, re.IGNORECASE)
+    host = match[1].rpartition("@")[2] if match else ""
+    if not host.isascii():
+        import idna  # comes with requests  # fmt: skip
+
+        name, colon, port = host.partition(":")
+        try:
+            host = idna.encode(name, uts46=True).decode() + colon + port
+        except idna.IDNAError:
+            host = host.encode("ascii", "backslashreplace").decode()
+    return f"{shown}  (opens {show_terminal_controls(host)})"
+
+
+def _ask(question: str) -> str:
+    from .prompt import prompt_alert
+
+    while True:
+        asked_at = time.monotonic()
+        response = prompt_alert(question)
+        if response or time.monotonic() - asked_at >= READ_DELAY:
+            return response
 
 
 def confirm_urls(urls: list[str], default: bool = True) -> list[str]:
@@ -35,19 +108,24 @@ def confirm_urls(urls: list[str], default: bool = True) -> list[str]:
         List of URLs the user confirmed to read
     """
     from rich import print as rprint
+    from rich.text import Text
 
     from .program_status import program_status
-    from .prompt import prompt_alert
 
     if not urls:
         return []
 
+    # Text: brackets in an address are not markup
     if len(urls) == 1:
-        rprint(f"[yellow]Found URL in message:[/yellow] {urls[0]}")
+        rprint(
+            Text.assemble(
+                ("Found URL in message:", "yellow"), " ", display_url(urls[0])
+            )
+        )
     else:
         rprint(f"[yellow]Found {len(urls)} URLs in message:[/yellow]")
         for i, url in enumerate(urls, 1):
-            rprint(f"  {i}. {url}")
+            rprint(Text(f"  {i}. {display_url(url)}"))
     if not default:
         rprint(f"[yellow]{PASTED_LINKS_NOTE}[/yellow]")
 
@@ -56,7 +134,7 @@ def confirm_urls(urls: list[str], default: bool = True) -> list[str]:
         # before any turn scope starts, so report it or the terminal keeps
         # showing the previous idle/done state while approval is required.
         with program_status("blocked", "permission"):
-            response = prompt_alert(
+            response = _ask(
                 f"Read URL(s)? [{'Y/n' if default else 'y/N'}/select numbers]"
             )
     except (EOFError, KeyboardInterrupt):
