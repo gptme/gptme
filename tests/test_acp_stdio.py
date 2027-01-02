@@ -58,7 +58,7 @@ class Editor:
 
 @asynccontextmanager
 async def agent(
-    workspace: Path, editor: Editor, *, steps: int = 2
+    workspace: Path, editor: Editor, *, steps: int = 2, **extra_env: str
 ) -> AsyncIterator[ClientSideConnection]:
     # The SDK passes a limited environment. Keep config and persisted chats
     # local to the test, but share them between launches in the same workspace.
@@ -72,6 +72,7 @@ async def agent(
         "TOOL_ALLOWLIST": "save",
         "GPTME_MAX_STEPS": str(steps),
     }
+    env |= extra_env
     async with spawn_agent_process(
         cast(Client, editor),  # Only the two callbacks exercised here.
         sys.executable,
