@@ -889,6 +889,8 @@ def _run_chat_loop_inner(
                 parked = 0
             if not interactive:
                 raise
+            # Only here: a headless run must still answer the prompt on resume.
+            save_partial_reply(manager, e)
             reason = describe_provider_failure(e)
             logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, reason)
             manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}"))

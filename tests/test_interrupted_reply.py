@@ -1,4 +1,4 @@
-"""A reply that the user stops keeps the text shown so far.
+"""A reply that the user stops, or that breaks off, keeps the text shown so far.
 
 Ctrl-C and Stop used to drop the whole reply from the conversation, although it
 stayed on the screen, so "what did you just write?" had no answer.
@@ -8,10 +8,16 @@ import asyncio
 import importlib
 from pathlib import Path
 
+import httpx
 import pytest
 
 from gptme import llm
-from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
+from gptme.constants import (
+    INTERRUPT_CONTENT,
+    INTERRUPTED_SUFFIX,
+    LLM_REQUEST_FAILED_PREFIX,
+)
+from gptme.llm._degeneration import DegenerationDetected
 from gptme.llm.partial_reply import partial_reply
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -114,10 +120,12 @@ def test_mark_is_left_out_of_summaries():
     assert extract_content_summary("A story" + INTERRUPTED_SUFFIX) == "A story"
 
 
-def _stream_then_stop(monkeypatch, *chunks: str) -> None:
+def _stream_then_stop(
+    monkeypatch, *chunks: str, error: BaseException | None = None
+) -> None:
     def gen():
         yield from chunks
-        raise KeyboardInterrupt
+        raise error or KeyboardInterrupt
 
     monkeypatch.setattr(
         llm, "_stream", lambda *a, **kw: llm._StreamWithMetadata(gen(), MODEL)
@@ -188,3 +196,135 @@ async def test_tui_ctrl_c_keeps_shown_text(tmp_path: Path, monkeypatch):
 
     log = LogManager.load(tmp_path, lock=False).log
     assert [m.content for m in log] == ["a story", saved, INTERRUPT_CONTENT]
+
+
+def _break_off(monkeypatch, *chunks: str, error: Exception | None = None) -> None:
+    """A stream that fails after ``chunks``, without the usual retries."""
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "1")
+    error = error or httpx.RemoteProtocolError("peer closed connection")
+    _stream_then_stop(monkeypatch, *chunks, error=error)
+
+
+def _run_loop(manager: LogManager, *, interactive: bool) -> None:
+    chat._run_chat_loop(
+        manager,
+        prompt_queue=[Message("user", "a story")],
+        stream=True,
+        tool_format="markdown",
+        model=MODEL,
+        interactive=interactive,
+        logdir=manager.logdir,
+    )
+
+
+@pytest.mark.parametrize(
+    ("chunks", "error", "saved"),
+    [
+        (("Once upon ", "a time"), None, "Once upon a time" + INTERRUPTED_SUFFIX),
+        (("Look:\n\n", "```shell\nrm -rf x"), None, "Look:" + INTERRUPTED_SUFFIX),
+        ((), None, None),
+        (("la la la la",), DegenerationDetected("host", 0.95), None),
+    ],
+)
+def test_provider_error_keeps_shown_text(
+    tmp_path: Path, monkeypatch, chunks, error, saved
+):
+    manager = LogManager([], logdir=tmp_path, lock=False)
+    _break_off(monkeypatch, *chunks, error=error)
+    monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: None)
+
+    _run_loop(manager, interactive=True)
+
+    log = [m for m in LogManager.load(tmp_path, lock=False).log if not m.hide]
+    assert [m.content for m in log[:-1]] == ["a story", *([saved] if saved else [])]
+    assert log[-1].content.startswith(LLM_REQUEST_FAILED_PREFIX)
+
+
+def test_headless_provider_error_leaves_the_prompt_open(tmp_path: Path, monkeypatch):
+    """A saved half reply would count as the answer when the run is resumed."""
+    manager = LogManager([], logdir=tmp_path, lock=False)
+    _break_off(monkeypatch, "Once upon a time")
+
+    with pytest.raises(httpx.RemoteProtocolError):
+        _run_loop(manager, interactive=False)
+
+    log = LogManager.load(tmp_path, lock=False).log
+    assert [m.role for m in log if not m.hide] == ["user"]
+    assert not chat._should_prompt_for_input(log)
+
+
+@pytest.mark.asyncio
+async def test_tui_provider_error_keeps_shown_text(tmp_path: Path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import AssistantMessage, GptmeApp
+
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="markdown")
+    _break_off(monkeypatch, "Once upon a time\n", "\nThere was")
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+    saved = "Once upon a time\n\nThere was" + INTERRUPTED_SUFFIX
+
+    async with app.run_test() as pilot:
+        await asyncio.to_thread(app._generation_body)
+        await app._generation_done()
+        await pilot.pause()
+        assert [w.content for w in app.query(AssistantMessage)] == [saved]
+        assert app._can_resume()  # an empty Enter tries again
+
+    log = LogManager.load(tmp_path, lock=False).log
+    assert [m.content for m in log[:-1]] == ["a story", saved]
+    assert log[-1].content.startswith(LLM_REQUEST_FAILED_PREFIX)
+
+
+@pytest.mark.parametrize(
+    ("attempts", "saved"),
+    [
+        (["Once upon", "There was"], "There was" + INTERRUPTED_SUFFIX),
+        (["Once upon", ""], None),
+    ],
+)
+def test_only_the_last_attempt_is_kept(tmp_path: Path, monkeypatch, attempts, saved):
+    """A retry took the earlier text off the screen."""
+    manager = LogManager([], logdir=tmp_path, lock=False)
+    left = iter(attempts)
+
+    def gen():
+        if text := next(left):
+            yield text
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", str(len(attempts)))
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        llm, "_stream", lambda *a, **kw: llm._StreamWithMetadata(gen(), MODEL)
+    )
+    monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: None)
+
+    _run_loop(manager, interactive=True)
+
+    assert next(left, None) is None
+    log = [m for m in LogManager.load(tmp_path, lock=False).log if not m.hide]
+    assert [m.content for m in log[1:-1]] == ([saved] if saved else [])
+
+
+@pytest.mark.asyncio
+async def test_tui_own_fault_is_not_logged_as_a_provider_error(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import GptmeApp
+
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="markdown")
+    _break_off(monkeypatch, "Once upon a time\n")
+
+    def broken(token: str) -> None:
+        raise ValueError("a bug in the display")
+
+    monkeypatch.setattr(app, "_on_token", broken)
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+
+    async with app.run_test():
+        await asyncio.to_thread(app._generation_body)
+
+    assert [m.content for m in manager.log] == ["a story"]
