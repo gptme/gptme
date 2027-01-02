@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -147,7 +148,7 @@ def test_state_file_is_removed(
     status, stdout, _ = shell.run(f"sudo ls -l {folder}", output=False)
 
     assert status == 0
-    assert "-rw-------" in stdout
+    assert "drwx------" in stdout
     assert list(folder.iterdir()) == []
 
 
@@ -360,3 +361,63 @@ def test_says_when_roots_program_goes_on(
 
     assert status == -124
     assert "Still running, because only root can stop it: process " in stderr
+
+
+@pytest.mark.parametrize(
+    ("ending", "timeout", "status"),
+    [("echo done", 30, 0), ("exit 7", 30, 7), ("sleep 5", 1, -124)],
+)
+def test_command_that_empties_tmp_keeps_its_result(
+    shell: ShellSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    timeout: float,
+    status: int,
+) -> None:
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    shell.run("V=before", output=False)
+
+    result = shell.run(
+        f"V=after; echo ran; sudo rm -rf {tmp}/*; {ending}",
+        output=False,
+        timeout=timeout,
+    )
+
+    assert result[0] == status
+    assert "ran" in result[1]
+    assert "what it changed in the shell" in result[2]
+    assert list(tmp.iterdir()) == []
+    assert shell.run('echo "$V"', output=False)[1] == "before"
+
+
+def test_state_written_again_is_private(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleaner that deletes only files leaves the folder, which nobody else can open."""
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+
+    status, stdout, stderr = shell.run(
+        f"umask 022; V=after; sudo find {tmp} -type f -delete; ls -ld {tmp}/*",
+        output=False,
+    )
+
+    assert (status, stderr) == (0, "")
+    assert stdout.startswith("drwx------")
+    assert shell.run('echo "$V"', output=False)[1] == "after"
+
+
+def test_state_of_another_user_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    subprocess.run(["bash", "-c", shell_tty.save_state(str(state))], check=True)
+    assert shell_tty.is_complete(str(state))
+
+    monkeypatch.setattr(os, "geteuid", lambda: state.stat().st_uid + 1)
+
+    assert not shell_tty.is_complete(str(state))

@@ -1696,14 +1696,19 @@ class ShellSession:
         # persistent value before running it, even if it fails or is interrupted,
         # rather than reuse a stale path.
         clear_last_arg = "builtin : ''"
-        with tempfile.NamedTemporaryFile(prefix="gptme-sudo-state-") as state:
+        # A directory of our own: the command runs as root and may empty /tmp. A file
+        # written again after that is still private in here, or is not written at all.
+        with tempfile.TemporaryDirectory(
+            prefix="gptme-sudo-state-", ignore_cleanup_errors=True
+        ) as private_dir:
+            state = os.path.join(private_dir, "state")
             status, _, _ = self._run_pipe(
-                f"{shell_tty.save_state(state.name)}; {clear_last_arg}",
+                f"{shell_tty.save_state(state)}; {clear_last_arg}",
                 output=False,
                 protected_pids=protected_pids,
                 reset_errexit=reset_errexit,
             )
-            if not shell_tty.is_complete(state.name):
+            if not shell_tty.is_complete(state):
                 # With its variables empty, the command could mean something else.
                 notice = "[gptme] Not run: could not pass on the shell's variables.\n"
                 return status or -1, "", notice
@@ -1712,14 +1717,21 @@ class ShellSession:
                 output=output,
                 timeout=timeout,
                 trim_output=False,
-                state_path=state.name,
+                state_path=state,
             )
-            if shell_tty.is_complete(state.name):
+            if shell_tty.is_complete(state):
                 self._run_pipe(
-                    f"{shell_tty.load_state(state.name)}; {clear_last_arg}",
+                    f"{shell_tty.load_state(state)}; {clear_last_arg}",
                     output=False,
                     reset_errexit=False,
                 )
+            else:
+                status, stdout, stderr = result
+                notice = (
+                    "[gptme] The command ran, but what it changed in the shell "
+                    "(variables, directory) is lost.\n"
+                )
+                result = status, stdout, stderr + notice
         return result
 
     def _run_pipe(

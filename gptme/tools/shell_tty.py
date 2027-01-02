@@ -6,6 +6,7 @@ are, and carries the shell's state to the second Bash and back. Without the stat
 ``DIR=/opt/app`` followed by ``sudo rm -rf "$DIR"/cache`` deletes ``/cache``.
 """
 
+import os
 import shlex
 from collections.abc import Iterator
 from pathlib import Path
@@ -69,10 +70,13 @@ def save_state(path: str, *, removals: bool = False) -> str:
     """Bash that writes all state of the shell that a command can depend on to ``path``.
 
     Every variable is in there, secrets too, so the file must stay private: the
-    caller makes it readable for its owner only and deletes it after the command.
+    caller puts it in a directory for its owner only and deletes it after the command.
+    If the command deleted that directory, nothing is written, not even if another
+    user has made a new one of the same name.
     """
     gone = "builtin printf '%s\\n' \"$__gptme_gone\"; builtin unset -v __gptme_gone; "
     return (
+        f"builtin test -O {shlex.quote(str(Path(path).parent))} && "
         f"{{ {gone if removals else ''}"
         "builtin printf 'builtin cd -- %q\\n' \"$(builtin pwd -P)\"; "
         "builtin printf 'builtin set --'; "
@@ -93,8 +97,16 @@ def load_state(path: str) -> str:
 
 
 def is_complete(path: str) -> bool:
-    """Whether :func:`save_state` got to the end, e.g. without filling the disk."""
-    return Path(path).read_bytes().endswith(_COMPLETE.encode() + b"\n")
+    """Whether :func:`save_state` got to the end, e.g. without filling the disk.
+
+    The command itself can have deleted the file, as ``sudo rm -rf /tmp/*`` does.
+    """
+    try:
+        if Path(path).stat().st_uid != os.geteuid():
+            return False
+        return Path(path).read_bytes().endswith(_COMPLETE.encode() + b"\n")
+    except OSError:
+        return False
 
 
 # Sets __gptme_d to the attributes of variable $__gptme_n, such as ``-ax``, with a
