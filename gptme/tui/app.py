@@ -140,6 +140,7 @@ from ..tools.restart import (
     parse_restart_target,
     prepare_web_switch,
 )
+from ..util import url_confirm
 from ..util.content import is_message_command
 from ..util.context import extract_urls, include_paths
 from ..util.context_measurement import format_context_status, last_provider_input_tokens
@@ -168,7 +169,6 @@ from ..util.turn_state import mid_turn_hook_msg
 from ..util.unrun_results import correction_after_step
 from ..util.url_confirm import (
     PASTED_LINKS_NOTE,
-    READ_DELAY,
     display_url,
     has_pasted_urls,
     note_paste,
@@ -3221,7 +3221,7 @@ class UrlConfirmScreen(DialogScreen[list[str]]):
         return {"y": self.action_confirm, "n": self.action_skip}
 
     async def on_key(self, event: events.Key) -> None:
-        early = event.time < self.opened_at + READ_DELAY
+        early = event.time < self.opened_at + url_confirm.READ_DELAY
         if (
             early
             and event.key == "enter"

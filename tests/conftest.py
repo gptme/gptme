@@ -471,9 +471,7 @@ def letters_answer_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     if tui := sys.modules.get("gptme.tui.app"):
         monkeypatch.setattr(tui.DialogScreen, "ANSWER_DELAY", 0)
-        monkeypatch.setattr(tui, "READ_DELAY", 0)
-    if url_confirm := sys.modules.get("gptme.util.url_confirm"):
-        monkeypatch.setattr(url_confirm, "READ_DELAY", 0)
+    monkeypatch.setattr("gptme.util.url_confirm.READ_DELAY", 0)  # CLI and TUI
 
 
 @pytest.fixture(autouse=True)
