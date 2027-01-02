@@ -328,6 +328,33 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
     return _compose_relative_tool_specs(base, spec, patterns_override=True)
 
 
+def apply_spec_to_saved_tools(spec: str, saved: list[str]) -> str:
+    """Resolve a ``+a``/``-a`` spec against a conversation's saved tools.
+
+    The saved list is the base the flag changes, exactly as a configured
+    ``TOOL_ALLOWLIST`` is for a new conversation: an exact list, a preset
+    or ``none`` (``[]``) yields a concrete list, and a saved relative
+    selector composes with the flag. An excluded tool the list doesn't
+    have is no error, as with an exclusion from the defaults.
+
+    Raises:
+        ValueError: if the saved selector is invalid, or a pattern in the
+            list may still match an excluded tool.
+    """
+    if any(
+        any(char in name for char in "*?[") for name in relative_spec_exclusions(spec)
+    ):
+        raise ValueError("Exclusions must name tools exactly, not patterns")
+    if base := relative_tool_selector(saved):
+        return _compose_relative_tool_specs(base, spec, patterns_override=True)
+    names = expand_tool_allowlist_presets(saved) or []
+    excluded = relative_spec_exclusions(spec)
+    kept = [name for name in names if name not in excluded]
+    kept += [t for t in relative_spec_additions(spec) if t not in kept]
+    _reject_overlapping_profile_exclusions(kept, excluded)
+    return ",".join(kept)
+
+
 def _reject_overlapping_profile_exclusions(
     selectors: list[str], excluded: Iterable[str]
 ) -> None:
