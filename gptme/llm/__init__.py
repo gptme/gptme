@@ -1576,7 +1576,7 @@ def _summarize_whole(s: str) -> str:
         limit = model.context * 3 // 4
         while (tokens := len_tokens(s, model.model)) > limit:
             left_out = True
-            keep = int(len(s) * limit / tokens * 0.48)
+            keep = max(0, int(len(s) * limit / tokens * 0.48) - 5)
             s = f"{s[:keep]}\n\n[...]\n\n{s[len(s) - keep :]}"
     summary = _summarize_str(s)
     if left_out:

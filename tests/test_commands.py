@@ -653,6 +653,20 @@ def test_summarize_reads_the_whole_conversation(tmp_path, capsys, context):
     assert ("Only the start and the end were read" in capsys.readouterr().out) != whole
 
 
+def test_summarize_ends_for_a_tiny_context():
+    """Shortening stopped making progress once the marker was most of the text."""
+    from gptme.llm import _summarize_whole
+    from gptme.llm.models import ModelMeta
+
+    model = ModelMeta("openai", "gpt-4o-mini", context=50)
+    with (
+        patch("gptme.llm.get_default_model_summary", return_value=model),
+        patch("gptme.llm._summarize_str", side_effect=lambda s: s),
+    ):
+        for text in ("🙂" * 200, "日本語" * 100, "word " * 200):
+            assert "[...]" in _summarize_whole(text)
+
+
 # ── Built-in Commands Smoke Tests ──
 
 
