@@ -37,6 +37,8 @@ def test_ended_on_user_interrupt_sees_past_turn_post_hook_output():
         [Message("system", "Reached max steps limit (1)")],
         # A previous turn's interrupt must not leak through the next user turn.
         [Message("system", INTERRUPT_CONTENT), Message("assistant", "ok")],
+        # A tool result is not the marker, even with the same text.
+        [Message("system", INTERRUPT_CONTENT, call_id="c1")],
     ],
 )
 def test_not_ended_on_user_interrupt(tail):

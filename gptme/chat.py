@@ -1203,11 +1203,15 @@ def _ended_on_user_interrupt(log: Log) -> bool:
 
     TURN_POST hooks (pre-commit, autocommit) append their output after the
     interrupt marker, so scan the trailing system messages, not just the last.
+    As in :func:`_should_prompt_for_input`, a tool result with the same text is
+    not the marker, unless the call was denied.
     """
     for msg in reversed(log.messages):
         if msg.role != "system":
             return False
-        if msg.content == INTERRUPT_CONTENT:
+        if msg.content == INTERRUPT_CONTENT and (
+            not msg.call_id or (msg.metadata or {}).get("tool_status") == "denied"
+        ):
             return True
     return False
 

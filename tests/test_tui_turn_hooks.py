@@ -203,7 +203,9 @@ async def test_ctrl_c_in_a_step_hook_skips_compaction(make_app, hook, monkeypatc
     ]
 
 
-@pytest.mark.parametrize("when", ["before the step", "after its last message"])
+@pytest.mark.parametrize(
+    "when", ["before the step", "after its last message", "after a look-alike result"]
+)
 @pytest.mark.asyncio
 async def test_ctrl_c_between_steps_is_saved(make_app, hook, monkeypatch, when):
     """Nothing runs that it could stop, but a resume must not go on by itself."""
@@ -221,7 +223,11 @@ async def test_ctrl_c_between_steps_is_saved(make_app, hook, monkeypatch, when):
 
     def one_tool(*args, **kwargs):
         yield Message("assistant", "```shell\necho hi\n```")
-        yield Message("system", "hi")
+        if when == "after a look-alike result":
+            # a native tool's result with the marker's text is not the marker
+            yield Message("system", "Interrupted by user", call_id="c1")
+        else:
+            yield Message("system", "hi")
         app._interrupt_event.set()
 
     hook(HookType.STEP_PRE, interrupt)
