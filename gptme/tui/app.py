@@ -5837,7 +5837,12 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager, from_user=from_user)
+                        return execute_cmd(
+                            msg,
+                            self.manager,
+                            from_user=from_user,
+                            ask=functools.partial(self._ask_for_command, cmd),
+                        )
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
@@ -6889,6 +6894,23 @@ class GptmeApp(App):
             finally:
                 self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
+
+    def _ask_for_command(
+        self, cmd: str, request: ElicitationRequest
+    ) -> ElicitationResponse:
+        """A slash-command's own question. Ctrl+C there answers it, like Esc.
+
+        The command goes on, so the log must not say that it was interrupted.
+        """
+        self._interrupt_event.clear()  # an earlier one, which the command handled
+        try:
+            answer = self._tui_elicit_hook(request)
+        except KeyboardInterrupt:
+            self._interrupt_event.clear()
+            answer = ElicitationResponse.cancel()
+        if not self._quitting:
+            self.call_from_thread(self._set_state, f"running /{cmd}…")
+        return answer
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():
