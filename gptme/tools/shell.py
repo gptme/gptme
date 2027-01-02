@@ -1319,7 +1319,7 @@ class ShellSession:
             res_code = res_cur[0]
             res_stdout += res_cur[1]
             res_stderr += res_cur[2]
-            if res_code == -125:
+            if res_code == -125 and not self._command_needs_tty(cmd):
                 # Byte-cap killpg takes bash down before a cwd marker. Timeout
                 # (-124) now keeps bash alive (or restores from the snapshot
                 # on the stuck-bash fallback), so do not wipe a verified cwd.
@@ -1408,6 +1408,9 @@ class ShellSession:
             )
             if state_path is not None:
                 command = shell_tty.with_state(command, state_path)
+                # The state has every exported variable. One that the shell has
+                # unset must not come back from gptme's own environment.
+                session_env = {"PATH": session_env.get("PATH", os.defpath)}
             shell_cmd = ["bash", "-c", command]
             if self._memory_limit is not None:
                 shell_cmd = apply_memory_limit(shell_cmd, self._memory_limit)
@@ -1431,7 +1434,10 @@ class ShellSession:
             # /dev/tty is the child's stdin and the process produces no output
             # before exiting. Poll via `_wait_readable` (not `select.select`)
             # so descriptors >= FD_SETSIZE still work; see gptme/gptme#3715.
-            data_q: Queue[tuple[str, bytes] | None] = Queue()
+            # Bounded, so that a flood waits in the pipe and not in memory.
+            data_q: Queue[tuple[str, bytes] | None] = Queue(maxsize=64)
+            max_output_bytes = _get_max_output_bytes()
+            output_bytes = 0
 
             stop_readers = threading.Event()
 
@@ -1487,12 +1493,15 @@ class ShellSession:
                         self._echo(text, sys.stderr)
 
             def consume(item: tuple[str, bytes] | None) -> None:
-                nonlocal sentinels
+                nonlocal sentinels, output_bytes
                 if item is None:
                     sentinels += 1
                     return
 
                 tag, chunk = item
+                kept = max(0, max_output_bytes - output_bytes)
+                output_bytes += len(chunk)
+                chunk = chunk[:kept]
                 append_text(tag, decoders[tag].decode(chunk))
 
             def finish_readers(*, stop: bool = False) -> None:
@@ -1524,6 +1533,8 @@ class ShellSession:
 
             try:
                 while sentinels < 2 or exit_code is None:
+                    if output_bytes > max_output_bytes:
+                        break
                     # The caller timeout applies while the direct child is running.
                     # Once it exits, use the separate post-exit grace below: a
                     # descendant retaining the pipes must not turn success into -124.
@@ -1581,6 +1592,19 @@ class ShellSession:
                 partial_stdout = trim_blank_lines("".join(stdout_chunks))
                 partial_stderr = trim_blank_lines("".join(stderr_chunks))
                 raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
+
+            if output_bytes > max_output_bytes:
+                # Only Bash can be killed: sudo's program belongs to root. It
+                # ends on its next write, once finish_readers closed the pipes.
+                proc.kill()
+                proc.wait()
+                finish_readers(stop=True)
+                cap_mib = max_output_bytes / (1024 * 1024)
+                append_text(
+                    "out",
+                    f"\n[output truncated at {cap_mib:.0f} MiB, process killed]\n",
+                )
+                return -125, "".join(stdout_chunks), "".join(stderr_chunks)
 
             if exit_code is None:
                 exit_code = proc.wait()

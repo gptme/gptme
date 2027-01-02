@@ -34,6 +34,7 @@ def shell(
         "sudo apt install vim",
         "sudo -u root ls",
         "sudo -uSam ls",  # the S belongs to the name
+        "sudo -un root ls",  # so does the n
         "sudo tail -n 50 /var/log/syslog",
         "sudo ss -tlnp",
         "sudo pacman -S ffmpeg",
@@ -55,6 +56,7 @@ def test_asks_for_password(command: str) -> None:
         "sudo -n true",
         "sudo -u root -n true",
         "sudo -En true",
+        "sudo -nu root true",
         "sudo --non-interactive true",
         "echo secret | sudo -S true",
         "sudo --stdin true",
@@ -144,3 +146,80 @@ def test_state_file_is_removed(
     assert status == 0
     assert "-rw-------" in stdout
     assert list(folder.iterdir()) == []
+
+
+def test_gptmes_own_environment_stays_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: ShellSession
+) -> None:
+    """What the script unset or stopped exporting must not come back."""
+    monkeypatch.setenv("GONE", "old")
+    monkeypatch.setenv("KEPT", "old")
+    monkeypatch.setenv("LATER", "new")  # the shell started without it
+    shell.run("export GONE=old KEPT=old", output=False)
+    shell.run("unset GONE LATER; export -n KEPT", output=False)
+    show = 'echo "${GONE-unset} ${LATER-unset} $KEPT"; env | grep -c ^KEPT= || true'
+
+    _, in_sudo, _ = shell.run(f"sudo true; {show}", output=False)
+    _, after, _ = shell.run(show, output=False)
+
+    assert in_sudo == after == "unset unset old\n0"
+
+
+def test_removals_in_a_sudo_line_come_back(shell: ShellSession) -> None:
+    shell.run("A=1; export B=2; f() { echo f; }", output=False)
+
+    shell.run("unset A && export -n B && unset -f f && sudo true", output=False)
+    _, stdout, _ = shell.run(
+        'echo "${A-unset} $B"; env | grep -c ^B= || true; type f 2>/dev/null || echo no f',
+        output=False,
+    )
+
+    assert stdout == "unset 2\n0\nno f"
+
+
+def test_no_names_of_our_own_are_left(shell: ShellSession) -> None:
+    names = "compgen -v | grep -v '^BASH'; compgen -A function"
+    before = shell.run(names, output=False)[1].split()
+
+    shell.run("sudo true", output=False)
+
+    assert set(shell.run(names, output=False)[1].split()) - set(before) == set()
+
+
+def test_memory_limit_holds(shell: ShellSession) -> None:
+    shell._memory_limit = 2 * 1024**3
+
+    assert shell.run("sudo true; ulimit -v", output=False)[1] == str(2 * 1024**2)
+
+
+def test_folder_that_is_missing_stops_the_sudo(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    (tmp_path / "x").mkdir()
+
+    status, _, _ = shell.run("cd missing && sudo rm -rf ./x", output=False)
+
+    assert status != 0
+    assert (tmp_path / "x").is_dir()
+
+
+def test_timeout_keeps_the_state(shell: ShellSession) -> None:
+    shell.run("V=3", output=False)
+
+    assert shell.run("V=4; sudo sleep 30", output=False, timeout=0.5)[0] == -124
+    assert shell.run('echo "$V"', output=False)[1] == "3"
+
+
+def test_output_is_capped(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GPTME_SHELL_MAX_OUTPUT_BYTES", "100000")
+    shell.run("V=3", output=False)
+
+    status, stdout, _ = shell.run("sudo yes", output=False, timeout=30)
+
+    assert status == -125
+    assert "output truncated" in stdout
+    assert 100_000 <= len(stdout) < 101_000
+    assert shell.run('echo "$V"', output=False)[1] == "3"
+    assert shell.get_cwd() == tmp_path.resolve()
