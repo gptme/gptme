@@ -311,8 +311,8 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
         names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
         excluded = relative_spec_exclusions(spec)
         kept = [name for name in names if name not in excluded]
-        _reject_overlapping_profile_exclusions(kept, excluded)
         kept += [t for t in relative_spec_additions(spec) if t not in kept]
+        _reject_overlapping_profile_exclusions(kept, excluded)
         return ",".join(kept)
     return _compose_relative_tool_specs(base, spec)
 

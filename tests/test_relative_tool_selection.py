@@ -470,6 +470,14 @@ def test_relative_flag_refuses_an_unclear_setting(tmp_path, monkeypatch, configu
         _setup(tmp_path, "-save", True)
 
 
+def test_relative_flag_refuses_an_addition_that_brings_an_exclusion_back(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    with pytest.raises(ValueError, match="save"):
+        _setup(tmp_path, "-save,+s*", True)
+
+
 def test_custom_tool_path_relative_spec(tmp_path):
     tool_file = tmp_path / "custom_rel.py"
     tool_file.write_text(
