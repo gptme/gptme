@@ -480,3 +480,60 @@ def test_check_counts_a_key_kept_only_in_home_dotenv(monkeypatch, tmp_path):
     assert result.exit_code == 0
     assert os.environ["GPTME_DOTENV_TEST_EXTRA"] == "from-home-test"
     assert dict(original_env) == original_values
+
+
+class TestNoProvider:
+    """Without a provider, the wizard connects one instead of only saying so."""
+
+    @pytest.fixture
+    def run(self, monkeypatch):
+        from gptme.cli import onboard
+
+        monkeypatch.setattr(
+            onboard, "_detect_providers", lambda: {"openai": (False, None)}
+        )
+
+        def _run(ask, *, tty: bool = True, check: bool = False) -> int:
+            monkeypatch.setattr(
+                "gptme.cli.setup.ask_for_api_key", lambda **_kwargs: ask()
+            )
+            monkeypatch.setattr("sys.stdin", MagicMock(isatty=lambda: tty))
+            return onboard._run_wizard(check_only=check)
+
+        return _run
+
+    @pytest.mark.parametrize(
+        ("current", "saves"),
+        [(None, True), ("openai/gpt-5", True), ("openrouter/some/model", False)],
+    )
+    def test_connects_and_saves_a_default_the_next_start_finds(
+        self, run, capsys, monkeypatch, current, saves
+    ):
+        """Without a default model, the next start would not find a custom provider."""
+        saved: list[str] = []
+        monkeypatch.setattr(
+            "gptme.cli.onboard._current_default_model", lambda: (current, False)
+        )
+        monkeypatch.setattr("gptme.config.save_default_model", saved.append)
+        assert run(lambda: ("openrouter", "key")) == 0
+        out = capsys.readouterr().out
+        assert "Connected to openrouter" in out
+        assert "Option 1" not in out
+        assert len(saved) == saves
+        assert all(m.startswith("openrouter/") for m in saved)
+
+    @pytest.mark.parametrize(
+        ("error", "shown"), [(EOFError(), ""), (RuntimeError("no [luck]"), "no [luck]")]
+    )
+    def test_leaving_or_failing_shows_the_manual_steps(self, run, capsys, error, shown):
+        assert run(MagicMock(side_effect=error)) == 1
+        out = capsys.readouterr().out
+        assert shown in out
+        assert "Option 1" in out
+
+    @pytest.mark.parametrize("kwargs", [{"tty": False}, {"check": True}])
+    def test_never_asks_when_checking_or_piped(self, run, capsys, kwargs):
+        ask = MagicMock()
+        assert run(ask, **kwargs) == 1
+        ask.assert_not_called()
+        assert "Option 1" in capsys.readouterr().out
