@@ -396,6 +396,10 @@ def _load_context_files(
 
         try:
             if full_path.exists() and full_path.is_file():
+                with full_path.open("rb") as f:
+                    if b"\0" in f.read(8192):
+                        logger.info("Skipping binary context file: %s", file_path)
+                        continue
                 content = full_path.read_text(encoding="utf-8", errors="replace")
 
                 # Truncate if too long
@@ -408,6 +412,16 @@ def _load_context_files(
                     for line in lines:
                         line_tokens = len_tokens(line, "gpt-4")
                         if current_tokens + line_tokens > max_tokens_per_file - 50:
+                            if line_tokens > max_tokens_per_file - 50:
+                                # No limit would fit this line whole (minified
+                                # code, one-line JSON): keep its beginning.
+                                line = _fit_prefix(
+                                    line,
+                                    max_tokens_per_file - 50 - current_tokens,
+                                    "gpt-4",
+                                )
+                                truncated_lines.append(line)
+                                current_tokens += len_tokens(line, "gpt-4")
                             truncated_lines.append(
                                 f"\n... (truncated, {tokens - current_tokens} tokens remaining)"
                             )
@@ -865,6 +879,7 @@ def _summarize_in_chunks(
     model: str,
     context_window: int,
     max_tokens: int,
+    compact_instructions: str | None = None,
 ) -> str | None:
     """Summarize ``msgs`` in fresh-context chunks that each fit the window.
 
@@ -874,7 +889,10 @@ def _summarize_in_chunks(
     summary. Returns None on any failure or empty chunk so the caller keeps the
     plain omission marker.
     """
-    request = Message("user", _CHUNK_SUMMARY_PROMPT)
+    prompt = _CHUNK_SUMMARY_PROMPT
+    if compact_instructions:
+        prompt += f"\n\nAdditional instructions:\n{compact_instructions}"
+    request = Message("user", prompt)
     chunk_budget = (
         context_window
         - SUMMARY_MAX_OUTPUT_TOKENS
@@ -1519,6 +1537,7 @@ def _resume_via_llm(
                 summary_model.model,
                 context_window,
                 max_tokens,
+                compact_instructions,
             )
             if result is not None:
                 _chunks_used[0] = True

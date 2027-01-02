@@ -690,6 +690,27 @@ def autocompact_hook(
             _effective_message_count(manager.log.messages),
         )
         _failed_summarize.pop(conv_key, None)
+        if (
+            budget is not None
+            and should_auto_compact(
+                manager.log.messages, limit=budget, keep_head=_get_keep_head()
+            )
+            == "summarize"
+        ):
+            # What a summary keeps (instructions, summary, recent messages) is
+            # over the budget by itself, so the next one would not help either.
+            # Wait as after a failure instead of summarizing after every answer.
+            _failed_summarize[conv_key] = _effective_message_count(manager.log.messages)
+            _prune_attempts(current_time)
+            yield Message(
+                "system",
+                "The conversation is still over its context budget "
+                f"({budget:,} tokens) after a summary. Its instructions and recent "
+                "messages alone take that much, so it won't be summarized again "
+                f"for the next {_FAILURE_RETRY_GROWTH_MESSAGES} messages. "
+                "A model with a larger context window avoids this.",
+                ui_only=True,
+            )
 
         try:
             compacted_tokens = len_tokens(manager.log.messages, m.model) if m else 0

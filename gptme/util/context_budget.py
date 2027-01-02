@@ -126,6 +126,11 @@ def get_context_budget(
             request_output is not None or leaves_no_input
         ) and max_output > model_context // 2:
             max_output = min(max_output, max(_DEFAULT_MAX_OUTPUT, model_context // 8))
+        # The default reserve is half of a 16k window. With no request cap to
+        # honour, reserve at most a quarter, as get_request_input_limit does:
+        # a budget below gptme's own instructions compacts after every answer.
+        if request_output is None and max_output <= _DEFAULT_MAX_OUTPUT:
+            max_output = min(max_output, model_context // 4)
     if request_output is not None:
         max_output = max(max_output, request_output)
     safe_ceiling = model_context - max_output - headroom
