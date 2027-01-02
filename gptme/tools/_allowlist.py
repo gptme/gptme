@@ -278,6 +278,9 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
 
     Like :func:`apply_spec_to_profile_tools`, but an excluded tool that the list
     doesn't have is no error, as with an exclusion from the defaults.
+    A relative setting is composed by the profile helper's relative-base branch:
+    ``-shell`` with ``+save`` becomes ``-shell,+save``, the saved-selector syntax
+    that ``relative_tool_selector`` and the resolver read on resume.
 
     Raises:
         ValueError: if the value is invalid, or a pattern in it may still match an

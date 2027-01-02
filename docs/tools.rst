@@ -196,7 +196,10 @@ If ``TOOL_ALLOWLIST`` is set, ``--tools +tool`` and ``--tools=-tool`` start from
 that list, not from the defaults. With ``TOOL_ALLOWLIST = "read,save"``,
 ``--tools=-save`` leaves only ``read``. An exact list such as ``--tools shell``
 replaces the setting. The resulting list is stored as an exact list, unless
-``TOOL_ALLOWLIST`` is relative itself.
+``TOOL_ALLOWLIST`` is relative itself. In that case the two selections are
+composed and stored as one relative expression: ``TOOL_ALLOWLIST=-shell`` with
+``--tools=+save`` saves ``-shell,+save``. On resume this excludes ``shell`` from
+the current defaults and adds ``save``, even without the setting or flag.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the

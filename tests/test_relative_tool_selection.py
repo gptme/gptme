@@ -374,6 +374,45 @@ def test_relative_flag_joins_a_relative_setting(tmp_path, monkeypatch):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-shell,save"]
 
 
+@pytest.mark.parametrize(
+    ("configured", "flag", "saved", "excluded", "added"),
+    [
+        ("-shell", "-save", "-shell,save", {"shell", "save"}, set()),
+        ("+read", "+save", "+read,save", set(), {"read", "save"}),
+        ("-shell", "+save", "-shell,+save", {"shell"}, {"save"}),
+        ("+save", "-save", "-save", {"save"}, set()),
+        ("-save", "+save", "+save", set(), {"save"}),
+        ("-complete", "+read", "-complete,+read", {"complete"}, {"read"}),
+    ],
+)
+@pytest.mark.parametrize("interactive", [False, True])
+def test_relative_config_and_flag_round_trip(
+    tmp_path, monkeypatch, configured, flag, saved, excluded, added, interactive
+):
+    """Compose both signs, then reload without the setting or flag.
+
+    In particular, composing ``-shell`` with ``+save`` stores
+    ``-shell,+save``: the plus is an addition inside a saved exclusion, not
+    another exclusion or the CLI parser's mixed-sign input syntax.
+    """
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, interactive)
+    assert first.chat
+    tools = set(first.chat.tools or [])
+    assert not excluded & tools
+    assert added <= tools
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    clear_tools()
+    resumed = _setup(tmp_path, None, interactive)
+    assert resumed.chat
+    assert set(resumed.chat.tools or []) == tools
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+
+
 def test_lone_sign_setting_means_the_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("TOOL_ALLOWLIST", "+")
     first = _setup(tmp_path, "-save", True)
