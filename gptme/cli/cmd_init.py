@@ -369,18 +369,17 @@ def _scaffold_project(
 
     # Project files. A project with a README.rst keeps it as its only README.
     readme = _existing_readme(target) or "README.md"
+    gptme_toml = GPTME_TOML_TEMPLATE.format(
+        name=_toml_string(name), readme=_toml_string(readme)
+    )
     github_toml = target / ".github" / "gptme.toml"
-    if not overwrite and github_toml.is_file() and not (target / "gptme.toml").exists():
-        # gptme reads this one only while there is none in the root.
-        click.echo("  Kept .github/gptme.toml (already exists)")
+    if github_toml.is_file() and not (target / "gptme.toml").exists():
+        # gptme reads this one only while there is none in the root, so a root
+        # file would shadow the project's config instead of replacing it.
+        _create_file(github_toml, gptme_toml, target=target, overwrite=overwrite)
     else:
         _create_file(
-            target / "gptme.toml",
-            GPTME_TOML_TEMPLATE.format(
-                name=_toml_string(name), readme=_toml_string(readme)
-            ),
-            target=target,
-            overwrite=overwrite,
+            target / "gptme.toml", gptme_toml, target=target, overwrite=overwrite
         )
     _create_file(
         target / "AGENTS.md",

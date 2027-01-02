@@ -58,14 +58,24 @@ def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str], say
     assert not mark.exists()
 
 
-def test_init_keeps_a_config_in_dot_github(tmp_path: Path):
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_init_keeps_a_config_in_dot_github(tmp_path: Path, force: list[str]):
     repo = tmp_path / "repo"
     (repo / ".github").mkdir(parents=True)
-    (repo / ".github/gptme.toml").write_text('prompt = "MARKER"\n')
-    result = _run(tmp_path, "gptme-init", cwd=repo)
+    project_config = repo / ".github/gptme.toml"
+    project_config.write_text('prompt = "MARKER"\n')
+    result = _run(tmp_path, "gptme-init", *force, cwd=repo)
     assert result.returncode == 0, result.stderr
-    assert "Kept .github/gptme.toml" in result.stdout
+    # A root gptme.toml would shadow the project's config, whether or not
+    # --force asks to overwrite the files that are already there.
     assert not (repo / "gptme.toml").exists()
+    if force:
+        # --force overwrites the project's config in place.
+        assert "Created .github/gptme.toml" in result.stdout
+        assert "MARKER" not in project_config.read_text()
+    else:
+        assert "Kept .github/gptme.toml" in result.stdout
+        assert "MARKER" in project_config.read_text()
 
 
 def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
