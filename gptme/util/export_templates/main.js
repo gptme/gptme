@@ -16,6 +16,24 @@ const marked = new Marked(
   })
 );
 
+// A message that says "add a <title>" or quotes `File "<stdin>"` means those
+// characters. Read as HTML, the sanitizer drops them, and for <title> or <textarea>
+// also all text after them. So tags are text, apart from a collapsible section.
+// For marked, `undefined` means "no token here"; `false` would run its own rule.
+marked.use({
+  tokenizer: {
+    html(src) {
+      const raw = /^ {0,3}(?:<details>\s*<summary>[^<]*<\/summary>|<\/details>)/i.exec(
+        src
+      )?.[0];
+      return raw && { type: "html", block: true, pre: false, raw, text: raw };
+    },
+    tag() {
+      return undefined;
+    },
+  },
+});
+
 new Vue({
   el: "#app",
   data: {
@@ -555,10 +573,11 @@ new Vue({
     },
 
     wrapThinkingInDetails(text) {
-      // replaces <thinking>...</thinking> with <details><summary>Thinking</summary>...</details>
-      const thinkingBlockRegex = /<thinking>([\s\S]*?)<\/thinking>/g;
-      return text.replace(thinkingBlockRegex, function (match, content) {
-        return `<details><summary>Thinking</summary>\n\n${content}\n\n</details>`;
+      // replaces <think(ing)>...</think(ing)> with <details><summary>Thinking</summary>...</details>
+      const thinkingBlockRegex = /<(think|thinking)>([\s\S]*?)<\/\1>/g;
+      return text.replace(thinkingBlockRegex, function (match, tag, content) {
+        // Blank lines around it, as only a tag that starts a line opens a section.
+        return `\n\n<details><summary>Thinking</summary>\n\n${content}\n\n</details>\n\n`;
       });
     },
 

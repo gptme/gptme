@@ -105,6 +105,47 @@ def test_standalone_attachments_are_explicitly_omitted(
     assert not any("/files/" in url or "example.invalid" in url for url in requests)
 
 
+def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> None:
+    """Read as HTML, a tag is dropped, and <title> takes all text after it along."""
+    plain = [
+        "Use List<String> and Map<K, V> here",
+        "Put it in a <title> element, then the rest",
+        'File "<stdin>", line 1, in <module>',
+        "Write to <path> or <your-name>@example.com today",
+        "if a<b and c>d then stop",
+        "<textarea> opens this line",
+        "<div>\nnext line",
+        "before <!-- a comment --> after",
+        "a <b>tag</b> and <script>alert(1)</script> and <img src=x onerror=alert(1)>",
+        "say <details> in a sentence, then the rest",
+    ]
+    sections = [
+        "<think>\nplan with <path>\n</think>\nthe answer",
+        "Sure. <thinking>plan with <path></thinking> the answer",
+        "<details>\n<summary>Log</summary>\n\n**plan** with <path>\n\n</details>\n\nthe answer",
+    ]
+    output = tmp_path / "export.html"
+    log = Log([Message("user", text) for text in [*plain, *sections]])
+    export_chat_to_html("synthetic", log, output)
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(output.as_uri())
+    page.locator(".chat-msg").first.wait_for()
+    messages = page.locator(".chat-msg").all()
+    shown = [" ".join((m.text_content() or "").split()) for m in messages]
+    for text, got in zip(plain, shown, strict=False):
+        assert " ".join(text.split()) in got
+    for message, got in zip(messages[len(plain) :], shown[len(plain) :], strict=True):
+        section = message.locator("details")
+        assert section.count() == 1
+        assert "plan with <path>" in (section.text_content() or "")
+        assert "the answer" not in (section.text_content() or "")
+        assert "the answer" in got
+        assert "think" not in got
+    assert page.locator(".chat-msg").locator("script, img, b, textarea").count() == 0
+    assert not errors
+
+
 @pytest.mark.parametrize("visible", [True, False])
 def test_standalone_page_without_hidden_messages(
     page: "Page", tmp_path: Path, visible: bool
