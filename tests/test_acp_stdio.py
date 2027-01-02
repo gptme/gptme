@@ -223,10 +223,11 @@ async def test_command_that_asks_leaves_the_protocol_alone(
             )
             assert result.stop_reason == "end_turn"
 
-    # The plain sentence, without the unanswered question or a code block.
-    assert (
+    # The sentence closes what the command showed before it asked.
+    hint = (
         f"{command} asks for more input, which an editor chat can't give. "
         "Add it after the command, or see /help."
-    ) in editor.chunks
+    )
+    assert any(c.endswith(hint) for c in editor.chunks)
     # Not "Echo: still": /impersonate itself stays in the chat, before this message.
     assert editor.text.endswith("still there?")

@@ -9,6 +9,7 @@ new test dependency.
 
 import asyncio
 import builtins
+import io
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1351,6 +1352,40 @@ class TestHandleSlashCommand:
         assert shown == "Set model to openai/gpt-4o\na visible note"
         # The model still gets the prompt.
         assert log.append.call_count == 2
+
+    def test_what_a_command_showed_before_asking_is_still_shown(self, monkeypatch):
+        """A command that prints or yields, then calls input(): show both."""
+        from gptme.message import Message
+
+        def ask_after_showing(content, log, from_user):
+            print("current: a, b")
+            yield Message("system", "preview of the change")
+            input()
+
+        monkeypatch.setattr("gptme.commands.handle_cmd", ask_after_showing)
+        # input() reads fd 0, which capture_stdio_transport() empties in a
+        # real ACP server; here the same EOFError comes from an empty stdin.
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        agent = self._make_agent_with_conn()
+        text_block, update_agent_message = _make_mock_acp_factories()
+
+        result = _run(
+            agent._handle_slash_command(
+                Message("user", "/setup"),
+                _make_mock_log(),
+                "session_1",
+                text_block,
+                update_agent_message,
+            )
+        )
+
+        assert result["stop_reason"] == "end_turn"
+        update = agent._conn.session_update.call_args.kwargs["update"]
+        assert update["content"][0]["text"] == (
+            "current: a, b\npreview of the change\n\n"
+            "/setup asks for more input, which an editor chat can't give. "
+            "Add it after the command, or see /help."
+        )
 
     def test_truncated_file_is_not_called_a_question(self, monkeypatch, caplog):
         """Other readers raise EOFError too; that one is a failure to log."""
