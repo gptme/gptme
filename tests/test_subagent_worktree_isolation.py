@@ -12,6 +12,7 @@ Unit-style — mocks the LLM/execution layer; no real API calls needed.
 
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1265,6 +1266,48 @@ def test_cleanup_preserves_index_before_working_tree(
 
 
 @pytest.mark.parametrize(
+    "also_new", [False, True], ids=["removed only", "and a new file"]
+)
+def test_staged_removal_is_not_added_again(
+    tmp_path: Path,
+    git_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    also_new: bool,
+) -> None:
+    """``git rm`` is saved, then cleanup must not ``git add`` that path again.
+
+    The staged commit removes the path from the index. Adding the same
+    pathspec afterwards fails, so cleanup used to keep the folder even though
+    the deletion was already on the branch.
+    """
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    _git(worktree, "rm", "README.md")
+    if also_new:
+        (worktree / "new.py").write_text("x = 1\n")
+    agent = Subagent(
+        agent_id="a",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+    assert subagent_execution._cleanup_isolation(agent) == "sub-1"
+    assert not worktree.exists()
+    saved = set(_git(git_repo, "ls-tree", "-r", "--name-only", "sub-1").split())
+    assert "README.md" not in saved
+    assert ("new.py" in saved) is also_new
+
+
+@pytest.mark.parametrize(
     "why",
     ["other branch", "detached", "no identity", "filter", "conflict", "repository"],
 )
@@ -1632,3 +1675,136 @@ def test_unfinished_operation_names_the_command_that_continues_it(
         (admin / name).write_text(content)
     assert unfinished_operation(worktree) == expected
     assert subagent_execution._cleanup_isolation(unfinished) == str(worktree)
+
+
+@pytest.fixture
+def lfs_subagent(tmp_path, git_repo, monkeypatch):
+    """An isolated subagent in a repository with three git-lfs files."""
+    if shutil.which("git-lfs") is None:
+        pytest.skip("git-lfs is not installed")
+    from gptme.util.git_worktree import create_worktree
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    _git(git_repo, "lfs", "install", "--local")
+    _git(git_repo, "lfs", "track", "*.bin")
+    for i in range(3):
+        (git_repo / f"f{i}.bin").write_bytes(os.urandom(100_000 + i))
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-q", "--no-verify", "-m", "lfs files")
+    worktree = create_worktree(
+        git_repo, branch_name="sub-1", worktree_base=tmp_path / "wts"
+    )
+    return Subagent(
+        agent_id="a",
+        prompt="test",
+        thread=None,
+        logdir=tmp_path / "log",
+        model=None,
+        isolated=True,
+        worktree_path=worktree,
+        repo_path=git_repo,
+    )
+
+
+def _touch_lfs_files(worktree: Path) -> None:
+    # A new mtime makes git compare contents, as it does for a file checked out
+    # in the same second the index was written, but every time.
+    for path in worktree.glob("*.bin"):
+        os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 5))
+
+
+@pytest.mark.parametrize("touched", [False, True], ids=["checked out", "touched"])
+def test_unchanged_lfs_files_leave_nothing_behind(
+    lfs_subagent: Subagent, git_repo: Path, touched: bool
+) -> None:
+    """With filters off git reads each real file as a change to its pointer."""
+    from gptme.util.git_worktree import has_uncommitted_changes
+
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    if touched:
+        _touch_lfs_files(worktree)
+    assert not has_uncommitted_changes(worktree)
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) is None
+    assert not worktree.exists()
+    assert "sub-1" not in _git(git_repo, "branch", "--list")
+
+
+def test_edits_beside_lfs_files_are_committed_without_them(
+    lfs_subagent: Subagent, git_repo: Path
+) -> None:
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    (worktree / "README.md").write_text("# Edited\n")
+    (worktree / "new.py").write_text("x = 1\n")
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == "sub-1"
+    assert not worktree.exists()
+    changed = _git(git_repo, "diff", "--name-only", "main", "sub-1").split()
+    assert changed == ["README.md", "new.py"]  # the pointers were not replaced
+
+
+@pytest.mark.parametrize("change", ["content", "staged", "executable"])
+def test_changed_lfs_file_keeps_the_folder(
+    lfs_subagent: Subagent, git_repo: Path, change: str
+) -> None:
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    if change == "executable":
+        if sys.platform == "win32":
+            pytest.skip("no executable bit")
+        (worktree / "f0.bin").chmod(0o755)
+    else:
+        (worktree / "f0.bin").write_bytes(b"changed")
+    if change == "staged":
+        _git(worktree, "add", "f0.bin")  # with the filter: a new pointer
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == str(worktree)
+    if change != "executable":
+        assert (worktree / "f0.bin").read_bytes() == b"changed"
+    assert _git(git_repo, "rev-parse", "sub-1") == _git(git_repo, "rev-parse", "main")
+
+
+def _blob(cwd: Path, rev: str) -> bytes:
+    return subprocess.run(
+        ["git", "show", rev], cwd=cwd, capture_output=True, check=True
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    "drop",
+    ["untrack", "edit"],
+    ids=["git lfs untrack", "edit .gitattributes"],
+)
+def test_dropping_lfs_keeps_the_file_bytes(
+    lfs_subagent: Subagent, git_repo: Path, drop: str
+) -> None:
+    """Once ``filter=lfs`` is gone, a pointer match is a real change.
+
+    Cleanup runs ``git status`` with filters off, so each git-lfs file looks
+    modified. Dropping it as unchanged used to commit only ``.gitattributes``
+    and delete the worktree. The branch then stored the pointer with no LFS
+    attribute, and a checkout yielded the pointer text.
+    """
+    worktree = lfs_subagent.worktree_path
+    assert worktree is not None
+    _touch_lfs_files(worktree)
+    raw = {
+        name: (worktree / name).read_bytes() for name in ("f0.bin", "f1.bin", "f2.bin")
+    }
+    if drop == "untrack":
+        # The command a subagent runs. It deletes the ``*.bin`` line.
+        _git(worktree, "lfs", "untrack", "*.bin")
+    else:
+        (worktree / ".gitattributes").write_text("# no longer lfs\n")
+
+    assert subagent_execution._cleanup_isolation(lfs_subagent) == "sub-1"
+    assert not worktree.exists()
+    changed = _git(git_repo, "diff", "--name-only", "main", "sub-1").split()
+    assert changed == [".gitattributes", "f0.bin", "f1.bin", "f2.bin"]
+    assert "filter=lfs" not in _git(git_repo, "show", "sub-1:.gitattributes")
+    for name, content in raw.items():
+        assert _blob(git_repo, f"sub-1:{name}") == content

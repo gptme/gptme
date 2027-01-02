@@ -25,6 +25,7 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
+
 from ..base import ToolFormat, ToolUse
 
 if TYPE_CHECKING:
@@ -483,18 +484,25 @@ class SubagentBudget:
 
 
 def clarification_result_from_content(content: str) -> ReturnType | None:
-    """Return a clarification result if content contains a clarify block."""
-    if "```clarify" not in content:
-        return None
+    """Return a clarification result if content calls ``clarify`` in any format."""
+    from ..yield_checkpoint import find_signal_payloads, without_signal_calls
 
-    match = re.search(r"```clarify\s*\n(.*?)\n```", content, re.DOTALL)
-    if not match:
+    # A native child also stops on a call it only wrote in its reasoning, so such
+    # a call counts, but never ahead of a real one.
+    real = find_signal_payloads(content, "clarify", "question", skip_reasoning=True)
+    questions = real or find_signal_payloads(content, "clarify", "question")
+    if not questions:
         return None
-
-    question = match.group(1).strip()
+    # ``complete`` ends the child's session before ``clarify`` does (see the hook
+    # priorities), so it wins, unless it is only quoted in the question. Mask
+    # the question calls by source span, never by globally replacing their text.
+    rest = without_signal_calls(content, "clarify")
+    if find_signal_payloads(rest, "complete", "result", skip_reasoning=bool(real)):
+        return None
     return ReturnType(
         "clarification_needed",
-        question or "Subagent needs clarification (no question provided)",
+        str(questions[0]).strip()
+        or "Subagent needs clarification (no question provided)",
     )
 
 
@@ -1131,7 +1139,7 @@ class Subagent:
             if "Task complete" in message.content:
                 task_completed = True
 
-        # Check for clarify code block — subagent is asking the parent for more info.
+        # Check for a clarify call — subagent is asking the parent for more info.
         # Must be checked before the complete block so a "clarify" isn't misread as failure.
         clarification_result = clarification_result_from_content(terminal_msg.content)
         if clarification_result:
@@ -1144,29 +1152,68 @@ class Subagent:
                 duration_s=duration_s,
             )
 
-        # Check for a complete tool call in the terminal assistant message.
-        # Try parsing as ToolUse first
-        tool_uses = list(
-            ToolUse.iter_from_content(
-                terminal_msg.content, tool_format_override="markdown"
-            )
+        # Ignore quoted calls in questions when reading the finished report too.
+        from ..yield_checkpoint import (
+            _markdown_blocks_with_ranges,
+            iter_xml_signal_calls,
+            native_call_in_reasoning,
+            without_signal_calls,
         )
+
+        completion_content = without_signal_calls(terminal_msg.content, "clarify")
+        # Parse markdown independently of the parent's loaded tools, just as
+        # clarification detection does. Every format participates in source order.
+        blocks = list(_markdown_blocks_with_ranges(completion_content))
+        tool_uses = [
+            ToolUse("complete", [], block.content, start=start)
+            for block, start, _ in blocks
+            if block.lang.split() == ["complete"]
+        ]
         # A child's native tool format need not match the parent's current format.
-        native_tools = list(
-            ToolUse.iter_from_content(terminal_msg.content, tool_format_override="tool")
-        )
+        native_tools = [
+            call
+            for call in ToolUse.iter_from_content(
+                completion_content, tool_format_override="tool"
+            )
+            if call.kwargs is not None
+            and not any(start <= (call.start or 0) < end for _, start, end in blocks)
+        ]
+        # Markdown tool blocks remain prose-recovery boundaries too. The child's
+        # toolset may differ from the parent's loaded one, so any tool gptme can
+        # discover counts, not only the parent's.
+        from .. import get_available_tools
+
+        known_block_types = {
+            block_type
+            for spec in get_available_tools(include_mcp=False)
+            for block_type in spec.block_types
+        } - {"complete", "clarify"}
+        for block, start, _ in blocks:
+            if (call := ToolUse._from_codeblock(block)) is not None:
+                native_tools.append(replace(call, start=start))
+            elif block.lang.split(" ")[0] in known_block_types:
+                native_tools.append(
+                    ToolUse(block.lang.split(" ")[0], [], block.content, start=start)
+                )
         # Skip XML groups quoted in fences, but preserve fences inside real
         # completion answers. Yield recognition shares the same boundary rule.
-        from ..yield_checkpoint import iter_xml_signal_calls
-
-        xml_tools = list(iter_xml_signal_calls(terminal_msg.content))
-        complete_tool = next(
+        xml_tools = list(iter_xml_signal_calls(completion_content))
+        # A call written in the reasoning is a draft if a real completion exists.
+        real_tools = [
+            tu
+            for tu in native_tools
+            if tu.kwargs is None or not native_call_in_reasoning(completion_content, tu)
+        ]
+        if any(tu.tool == "complete" for tu in tool_uses + real_tools + xml_tools):
+            native_tools = real_tools
+        complete_tool = min(
             (
                 tu
                 for tu in tool_uses + native_tools + xml_tools
                 if tu.tool == "complete"
             ),
-            None,
+            key=lambda tu: tu.start or 0,
+            default=None,
         )
 
         if complete_tool:
@@ -1202,12 +1249,28 @@ class Subagent:
                     # Reasoning and provider signatures are not a report. Strip
                     # them before deciding whether to recover preceding prose.
                     summary, _ = strip_reasoning(
-                        _strip_think_sig(terminal_msg.content[:first_call_start])
+                        _strip_think_sig(completion_content[:first_call_start])
                     )
+                    # Masking an XML signal leaves its now-empty call envelope.
+                    # That envelope is syntax, not substantive report prose.
+                    summary = re.sub(
+                        r"<(tool-use|function_calls)>\s*</\1>", "", summary
+                    ).strip()
+                    if summary:
+                        # A real prose report may quote a clarification example.
+                        # Keep it intact, but a question alone is not a report.
+                        summary, _ = strip_reasoning(
+                            _strip_think_sig(terminal_msg.content[:first_call_start])
+                        )
                     # Only walk back to earlier messages when ``complete`` was
                     # the message's sole call: other calls in this message are
-                    # work done after any earlier prose.
-                    if not summary and len(native_tools) == 1:
+                    # work done after any earlier prose. A masked question is
+                    # one of those calls.
+                    if (
+                        not summary
+                        and len(native_tools) == 1
+                        and completion_content == terminal_msg.content
+                    ):
                         for previous in reversed(
                             log[self.fork_message_count : terminal_index]
                         ):
@@ -1249,27 +1312,6 @@ class Subagent:
                 tool_uses=n_tool_uses,
                 duration_s=duration_s,
             )
-
-        # Fallback: Check for complete code block directly
-        if "```complete" in terminal_msg.content:
-            # Extract content between ```complete and ```
-            match = re.search(
-                r"```complete\s*\n(.*?)\n```", terminal_msg.content, re.DOTALL
-            )
-            if match:
-                content = match.group(1).strip()
-                if content:
-                    result = content
-                    result = self._normalize_json_result(result)
-                else:
-                    result = "Task completed (no summary provided)"
-                return ReturnType(
-                    "success",
-                    result + f"\n\nFull log: {self.logdir}",
-                    **usage,
-                    tool_uses=n_tool_uses,
-                    duration_s=duration_s,
-                )
 
         # Check if session ended with system completion message
         if task_completed:

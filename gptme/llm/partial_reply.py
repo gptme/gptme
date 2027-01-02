@@ -1,4 +1,4 @@
-"""Keep stopped reply text across interfaces, excluding unexecuted tool calls.
+"""Keep the text of a reply that was stopped or broke off, excluding unexecuted tool calls.
 
 Keeping those calls could execute them via /replay or send them without results.
 """
@@ -112,13 +112,13 @@ def _partial_reply(
     )
 
 
-def attach_partial_reply(error: KeyboardInterrupt, message: Message | None) -> None:
-    """Let the interrupt carry the stopped reply to whoever owns the log."""
+def attach_partial_reply(error: BaseException, message: Message | None) -> None:
+    """Let the error carry the unfinished reply to whoever owns the log."""
     setattr(error, _PARTIAL_REPLY_ATTR, message)
 
 
-def save_partial_reply(manager: LogManager, error: KeyboardInterrupt) -> Message | None:
-    """Append the reply that ``error`` stopped, if any text of it was shown."""
+def save_partial_reply(manager: LogManager, error: BaseException) -> Message | None:
+    """Append the reply that ``error`` cut off, if any text of it was shown."""
     message: Message | None = getattr(error, _PARTIAL_REPLY_ATTR, None)
     if message is None:
         return None

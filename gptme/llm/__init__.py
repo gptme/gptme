@@ -1379,6 +1379,15 @@ def _reply_stream(
             _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR,
             bool(output) and (display_enabled or emit_active),
         )
+        from ._degeneration import DegenerationDetected
+        from .partial_reply import attach_partial_reply, partial_reply
+
+        # Only for a failed reply, not for a fault in our own code. Degenerate
+        # text is not worth keeping, and could derail the next reply.
+        if is_llm_reply_error(exc) and not isinstance(exc, DegenerationDetected):
+            attach_partial_reply(
+                exc, partial_reply(output, get_tool_format(), stream.metadata)
+            )
         raise
     except KeyboardInterrupt as interrupt:
         from .partial_reply import attach_partial_reply, partial_reply

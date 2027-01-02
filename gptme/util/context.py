@@ -39,6 +39,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
+from .rest_hint import _stopped_at, _with_rest_hint
 from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
@@ -428,7 +429,8 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
     label = display_path if display_path is not None else path
-    return md_codeblock(label, _document_text(path, path.name))
+    block = md_codeblock(label, _document_text(path, path.name))
+    return _with_rest_hint(block, path)
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -453,7 +455,13 @@ def _document_text(path: Path, name: str) -> str:
     header = f"Text extracted from {name} ({doc.summary}"
     header += ", truncated)" if doc.truncated else ")"
     text = doc.text.replace(path.name, name) if doc.scanned else doc.text
-    return header + "\n\n" + _check_content_size(text, name)
+    sized = _check_content_size(text, name)
+    # The cap keeps the start and drops this line. Put it back, or the hint
+    # cannot tell a finished document from one that stopped early.
+    stopped = _stopped_at(text)
+    if stopped and stopped not in sized:
+        sized = f"{sized}\n{stopped}"
+    return header + "\n\n" + sized
 
 
 def textfile_as_codeblock(
@@ -513,6 +521,8 @@ def embed_attached_file_content(
 
     read_paths: dict[Path, Path] = {}
     scan_images: list[Path] = []
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -548,8 +558,16 @@ def embed_attached_file_content(
                 stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
-            # Use stored content (preserves original version)
-            files_text[orig_f] = md_codeblock(f, stored_content)
+            # Use stored content (preserves original version). A document
+            # gets the same convert hint as a live read; the snapshot is
+            # what fresh context shows the model. The hint names the snapshot:
+            # the file under the label may have changed since.
+            block = md_codeblock(f, stored_content)
+            if f.suffix.lower() in DOCUMENT_SUFFIXES:
+                block = _with_rest_hint(
+                    block, stored_path or f, name_path=stored_path is not None
+                )
+            files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
         else:
@@ -955,7 +973,7 @@ def _include_paths(
         # Non-interactive mode: read all URLs
         confirmed_urls = urls_found
 
-    append_msg = ""
+    attached: list[str] = []
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
@@ -1022,7 +1040,7 @@ def _include_paths(
                                     skip_local(word)
                                     continue
                                 total_content_size += content_size
-                                append_msg += "\n\n" + stripped
+                                attached.append(stripped)
                                 included_paths.update(
                                     _prompt_file_path(token).resolve()
                                     for token, _ in blocks
@@ -1079,7 +1097,7 @@ def _include_paths(
                     skipped_paths.append(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
-                append_msg += "\n\n" + contents
+                attached.append(contents)
                 included_paths.add(f.resolve())
                 continue  # processed as text: skip binary handling
         # Binary/image attachment: runs when use_fresh_context() or
@@ -1121,7 +1139,7 @@ def _include_paths(
                 skipped_paths.append(url)
                 continue
             total_content_size += content_size
-            append_msg += "\n\n" + contents
+            attached.append(contents)
 
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
@@ -1134,6 +1152,7 @@ def _include_paths(
         if key not in included_paths:
             omitted.setdefault(key, path)
     skipped_paths = list(omitted.values())
+    left_out: list[str] = []
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
@@ -1143,8 +1162,8 @@ def _include_paths(
 
         # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
-        append_msg += (
-            "\n\nNot included, because this message is over its size limit: "
+        left_out.append(
+            "Not included, because this message is over its size limit: "
             + ", ".join(skipped_paths)
             + ". Read them with a tool if you can. Otherwise say that they were "
             "left out instead of answering as if you had read them."
@@ -1159,8 +1178,19 @@ def _include_paths(
         msg = msg.replace(files=msg.files + files)
 
     # append the message with the file contents
-    if append_msg:
-        msg = msg.replace(content=msg.content + append_msg)
+    if attached or left_out:
+        from .screen_text import shorten_for_screen  # fmt: skip
+
+        # The terminal shows the start and end of each: the user has the file.
+        # The names of those left out are not in any file, so they stay whole.
+        typed = msg.terminal_display_content  # already short if it was piped in
+        typed = msg.content if typed is None else typed
+        shown = "\n\n".join([typed, *map(shorten_for_screen, attached), *left_out])
+        content = "\n\n".join([msg.content, *attached, *left_out])
+        msg = msg.replace(
+            content=content,
+            terminal_display_content=shown if shown != content else None,
+        )
 
     return msg
 

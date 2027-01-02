@@ -472,7 +472,6 @@ async def test_a_message_begun_with_the_letter_that_just_answered(
 
 @pytest.mark.asyncio
 async def test_an_ignored_press_does_not_begin_a_later_message(app, delay):
-    delay(1.5)  # a busy machine took longer than 0.3 s to press the third
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
         app.push_screen(
@@ -480,8 +479,10 @@ async def test_an_ignored_press_does_not_begin_a_later_message(app, delay):
             lambda _: app.push_screen(DIALOGS["choice"]()),
         )
         await pilot.pause()
-        await pilot.press("y", "y", "y")  # the third is ignored
-        await asyncio.sleep(1.8)
+        # The third is ignored, however late a busy computer presses it.
+        await pilot.press("y", "y", "y")
+        delay(0.2)
+        await asyncio.sleep(0.4)
         await pilot.press("o", "k")
         await pilot.pause()
         assert app.query_one("#input", ChatInput).text == "ok"

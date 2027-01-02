@@ -41,6 +41,10 @@ as dates, a presentation by slide with its speaker notes. Nothing extra needs
 installing. A scanned PDF has no text layer; gptme says so instead of sending an
 empty page. The ``read`` tool reads the same files the same way.
 
+The terminal shows only the first and last lines of a long attachment. The model
+gets all of it, up to 100,000 characters per file. Of a longer document it gets
+the beginning, and can search the rest with its tools.
+
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.
 Ordinary pasted text follows the same rules as typed text.
@@ -127,6 +131,12 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--tools``: the model is told about the tools you resume with.
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain.
+``--agent-profile default`` ends
+another profile: its instructions go, and so do the tools it brought. A list you
+typed with ``--tools`` stays, even one identical to the profile's. A change you
+made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
+default tools from then on. Conversations saved by older versions don't record
+where their tools came from and keep them.
 
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the

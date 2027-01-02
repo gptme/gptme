@@ -7,6 +7,7 @@ import re
 import select
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -936,3 +937,21 @@ def test_plain_busy_still_reports_a_non_multiple_message_count(monkeypatch):
         on_first_reply=lambda *args: None,
     )
     assert result["messages"] == written == 4
+
+
+def test_waits_for_a_first_frame_before_calling_the_tui_ready():
+    """A long history loads silently between terminal setup and the first frame."""
+    reader, writer = os.pipe()
+    tui = bench.TerminalTUI.__new__(bench.TerminalTUI)
+    tui.master, tui.output, tui.frames, tui._marker_tail = reader, b"", [], b""
+    os.write(writer, b"\x1b[?1049h")  # setup codes, then silence
+    frame = b"screen\x1b]777;gptme-bench;1;0;0;0\x07"
+    timer = threading.Timer(0.5, os.write, (writer, frame))
+    timer.start()
+    try:
+        tui.wait_until_quiet(0.05, 10)
+        assert [f["frame"] for f in tui.frames] == [1]
+    finally:
+        timer.join()
+        os.close(reader)
+        os.close(writer)

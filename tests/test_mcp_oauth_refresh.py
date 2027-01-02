@@ -278,10 +278,6 @@ def test_changed_sign_in_server_registers_this_sessions_redirect(
     server, session, tmp_path: Path
 ):
     """The old server's refresh token is useless there, and so is its client."""
-    from mcp.shared.auth import OAuthClientInformationFull
-
-    if "issuer" not in OAuthClientInformationFull.model_fields:
-        pytest.skip("this mcp version doesn't record the sign-in server")
 
     async def run() -> None:
         first = session()  # keeps listening on the registered port
