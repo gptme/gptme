@@ -6147,7 +6147,7 @@ class TestDegenerationStreamBehaviour:
             )
 
         assert len(calls) == 1
-        assert exc_info.value.degenerate_provider == "together"
+        assert exc_info.value.degenerate_provider == "openrouter@together"
         assert exc_info.value.score >= 0.85
 
     def test_local_provider_runaway_loop_aborts(self, monkeypatch):
@@ -6165,7 +6165,7 @@ class TestDegenerationStreamBehaviour:
             )
 
         assert len(calls) == 1
-        assert exc_info.value.degenerate_provider is None
+        assert exc_info.value.degenerate_provider == "local"
 
     def test_local_provider_streams_live_with_retry_enabled(self, monkeypatch):
         """Only OpenRouter can retry, so other backends must not withhold output."""
@@ -6247,7 +6247,7 @@ class TestDegenerationStreamBehaviour:
         assert calls[1]["extra_body"]["provider"]["ignore"] == ["together"]
         # No abandoned prefix was appended to the caller's output.
         assert text == "Hello"
-        assert metadata["degeneration"]["provider"] == "together"
+        assert metadata["degeneration"]["provider"] == "openrouter@together"
         assert metadata["degeneration"]["retried"] is True
 
     def test_degenerate_retry_is_aborted(self, monkeypatch):
@@ -6270,7 +6270,7 @@ class TestDegenerationStreamBehaviour:
 
         assert len(calls) == 2
         assert calls[1]["extra_body"]["provider"]["ignore"] == ["together"]
-        assert exc_info.value.degenerate_provider == "fireworks"
+        assert exc_info.value.degenerate_provider == "openrouter@fireworks"
 
     def test_pinned_provider_is_not_retried_against_itself(self, monkeypatch):
         """A single-provider pin resolves to no alternative host: abort, no retry."""
@@ -6287,7 +6287,7 @@ class TestDegenerationStreamBehaviour:
             )
 
         assert len(calls) == 1
-        assert exc_info.value.degenerate_provider is None
+        assert exc_info.value.degenerate_provider == "openrouter@together"
 
     def test_failure_after_streaming_marks_visible_output(self, monkeypatch):
         """A late trip raises without looking atomic to higher-level retries."""

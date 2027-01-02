@@ -299,6 +299,28 @@ def _make_resolved_model(model: str, openrouter_provider: str) -> str | None:
     return resolved
 
 
+def _degeneration_provider_label(
+    provider: Provider | str,
+    model: str,
+    resolved: str | None,
+    *,
+    uses_openrouter_backend: bool,
+) -> str:
+    """Label the provider that produced a degenerate response.
+
+    Routed requests carry the subprovider, e.g. ``openrouter@modal``; direct
+    providers use their own name, e.g. ``venice``.
+    """
+    if resolved and "@" in resolved:
+        return f"{provider}@{resolved.split('@', 1)[1]}"
+    if uses_openrouter_backend and "@" in model:
+        suffix = model.split("@", 1)[1].lower()
+        # A multi-provider allowlist does not identify the host that served it.
+        if "," not in suffix:
+            return f"{provider}@{suffix}"
+    return str(provider)
+
+
 def _openrouter_provider_from(obj: Any) -> str | None:
     """Return the serving provider OpenRouter reports in a response body.
 
@@ -3263,11 +3285,17 @@ def _stream_with_client(
             and not _degen_emitted
             and bool(_raw_or_provider)
         )
+        degen_provider = _degeneration_provider_label(
+            provider,
+            model,
+            _or_resolved,
+            uses_openrouter_backend=_uses_openrouter_backend(provider, model_meta),
+        )
         # Preserve the first attempt's event across a retry.  If the retry also
         # degenerates, overwrite it with the terminal failure (retried=False).
         if _degen_data is None or _is_degen_retry:
             _degen_data = DegenerationData(
-                provider=_raw_or_provider or "unknown",
+                provider=degen_provider,
                 score=detector.score,
                 retried=can_retry,
             )
@@ -3277,7 +3305,7 @@ def _stream_with_client(
                 "Degeneration detected mid-stream (score=%.2f, provider=%r); "
                 "retrying on a different OpenRouter subprovider.",
                 detector.score,
-                _raw_or_provider,
+                degen_provider,
             )
             _ignored_providers = [_raw_or_provider]
             # Discard the withheld degenerate prefix so the retry starts clean.
@@ -3290,14 +3318,14 @@ def _stream_with_client(
                 "Degeneration detected mid-stream (score=%.2f, provider=%r); "
                 "failing response. Set %s=1 to allow a clean retry.",
                 detector.score,
-                _raw_or_provider,
+                degen_provider,
                 _ENV_DEGEN_RETRY,
             )
             # A partial answer is not a successful assistant response: callers
             # must not persist it or execute a truncated tool call.  If output
             # was already streamed, the raised exception is tagged by the caller
             # so higher-level retry logic cannot append another response.
-            raise DegenerationDetected(_raw_or_provider, detector.score)
+            raise DegenerationDetected(degen_provider, detector.score)
 
     if captured_metadata is None and (
         reasoning_effort is not None or served_model is not None
