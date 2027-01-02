@@ -217,6 +217,55 @@ def test_acp_load_fails_closed_when_profile_cannot_be_read(tmp_path):
     agent._cleanup_session("unreadable")
 
 
+def test_acp_load_fails_closed_when_saved_config_cannot_be_read(tmp_path):
+    """A config.toml that does not parse may have named a read-only profile."""
+    pytest.importorskip("acp")
+    from gptme.acp.agent import GptmeAgent
+
+    _conversation("garbled", tmp_path, "reviewer")
+    (get_logs_dir() / "garbled" / "config.toml").write_text(
+        "agent_profile = [unterminated", encoding="utf-8"
+    )
+    agent = GptmeAgent()
+    agent._tools = list(init_tools(["read", "shell", "save"], include_mcp=False))
+
+    async def run():
+        agent._conn = MagicMock(session_update=AsyncMock())
+        with patch.object(
+            agent, "_create_session_mcp_tools", AsyncMock(return_value=([], {}))
+        ):
+            assert await agent.load_session(session_id="garbled", cwd=str(tmp_path))
+
+    asyncio.run(run())
+    assert "garbled" in agent._read_only_sessions
+    assert {t.name for t in agent._session_tools["garbled"]} == {"read"}
+    agent._cleanup_session("garbled")
+
+
+def test_acp_load_fails_closed_when_config_loading_raises(tmp_path):
+    pytest.importorskip("acp")
+    from gptme.acp.agent import GptmeAgent
+
+    _conversation("unloadable", tmp_path, "reviewer")
+    agent = GptmeAgent()
+    agent._tools = list(init_tools(["read", "shell", "save"], include_mcp=False))
+
+    async def run():
+        agent._conn = MagicMock(session_update=AsyncMock())
+        with (
+            patch.object(ChatConfig, "from_logdir", side_effect=OSError("denied")),
+            patch.object(
+                agent, "_create_session_mcp_tools", AsyncMock(return_value=([], {}))
+            ),
+        ):
+            assert await agent.load_session(session_id="unloadable", cwd=str(tmp_path))
+
+    asyncio.run(run())
+    assert "unloadable" in agent._read_only_sessions
+    assert {t.name for t in agent._session_tools["unloadable"]} == {"read"}
+    agent._cleanup_session("unloadable")
+
+
 def test_server_create_ignores_read_only_left_on_the_thread(client, tmp_path):
     """A new ordinary conversation gets the full default tools on a reused thread."""
     set_read_only_session(True)  # what a read-only conversation's step leaves behind

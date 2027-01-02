@@ -2569,11 +2569,28 @@ class GptmeAgent:
             chat_config = ChatConfig.from_logdir(logdir, create_workspace=False)
             if not cwd and chat_config.workspace:
                 cwd = str(chat_config.workspace)
+            if chat_config._degraded or chat_config._logdir is None:
+                # from_logdir does not raise for an unreadable or partly invalid
+                # config.toml: it returns defaults, with no profile. The server
+                # refuses to step such a conversation; here it may have named a
+                # read-only profile, so fail closed.
+                logger.warning(
+                    "load_session: saved config for %s is degraded, loading read-only",
+                    session_id[:16],
+                )
+                read_only = True
         except Exception as e:
-            logger.debug("load_session: no ChatConfig for %s: %s", session_id, e)
+            # Fail closed for the same reason. A conversation with no config.toml
+            # does not raise.
+            logger.warning(
+                "load_session: cannot read config for %s, loading read-only: %s",
+                session_id[:16],
+                e,
+            )
+            read_only = True
         if chat_config is not None:
             try:
-                read_only = is_read_only_profile(chat_config.agent_profile)
+                read_only = read_only or is_read_only_profile(chat_config.agent_profile)
             except Exception as e:
                 # Fail closed: a profile we cannot read may be read-only.
                 logger.warning(
