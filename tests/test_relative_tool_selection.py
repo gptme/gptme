@@ -439,6 +439,26 @@ def test_excluded_complete_stays_out_of_a_configured_list(tmp_path, monkeypatch,
     first = _setup(tmp_path, flag, False)
     assert first.chat
     assert ("complete" in (first.chat.tools or [])) == (flag != "-complete")
+    first.chat.save()
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert ("complete" in (resumed.chat.tools or [])) == (flag != "-complete")
+    # An explicit replacement clears the exclusion, rather than inheriting it.
+    replaced = _setup(tmp_path, "read", False)
+    assert replaced.chat
+    assert "complete" in (replaced.chat.tools or [])
+
+
+@pytest.mark.parametrize("configured", ["+save", "read,save"])
+def test_configured_list_rejects_nonliteral_exclusions(
+    tmp_path, monkeypatch, configured
+):
+    """The CLI rejects -s*; direct setup callers must not silently ignore it."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    with pytest.raises(ValueError, match="Exclusions must name tools exactly"):
+        _setup(tmp_path, "-s*", True)
 
 
 @pytest.mark.parametrize("configured", ["s*,read", "read,-shell"])

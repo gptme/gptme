@@ -200,6 +200,8 @@ replaces the setting. The resulting list is stored as an exact list, unless
 composed and stored as one relative expression: ``TOOL_ALLOWLIST=-shell`` with
 ``--tools=+save`` saves ``-shell,+save``. On resume this excludes ``shell`` from
 the current defaults and adds ``save``, even without the setting or flag.
+An explicit ``--tools=-complete`` is also remembered when the result is an exact
+list, so a non-interactive resume does not add ``complete`` back.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the

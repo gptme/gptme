@@ -254,6 +254,9 @@ class ChatConfig:
     # concrete saved list. Relative ``+x``/``-x`` selectors persist False and
     # re-derive watch each run. Never infer intent from a list's shape.
     implicit_watch: bool = False
+    # An exact list cannot encode an explicit -complete selector. Keep that
+    # intent across non-interactive resume without broadening the saved list.
+    exclude_complete: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -523,6 +526,10 @@ class ChatConfig:
             chat_data["implicit_watch"], bool
         ):
             raise ValueError("chat.implicit_watch must be a boolean")
+        if "exclude_complete" in chat_data and not isinstance(
+            chat_data["exclude_complete"], bool
+        ):
+            raise ValueError("chat.exclude_complete must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(
@@ -1121,6 +1128,8 @@ class ChatConfig:
         # conversations after a rollback. Missing already means False.
         if not self.implicit_watch:
             config_dict.pop("implicit_watch", None)
+        if not self.exclude_complete:
+            config_dict.pop("exclude_complete", None)
 
         # Save chat-specific settings into [chat] table
         for k in list(config_dict):

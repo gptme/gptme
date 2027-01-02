@@ -297,6 +297,10 @@ def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
         ValueError: if the value is invalid, or a pattern in it may still match an
             excluded tool.
     """
+    if any(
+        any(char in name for char in "*?[") for name in relative_spec_exclusions(spec)
+    ):
+        raise ValueError("Exclusions must name tools exactly, not patterns")
     if any(part.strip() for part in configured.split(",")):
         base = parse_tool_specs([configured])
         if base is None:

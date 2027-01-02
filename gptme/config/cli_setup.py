@@ -570,6 +570,11 @@ def setup_config_from_cli(
             config.chat.tools = [*(config.chat.tools or []), *not_here]
             config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
+    if tool_allowlist is not None:
+        # An explicit override replaces the old intent, including clearing it.
+        config.chat.exclude_complete = (
+            excludes_complete(tool_allowlist) and persist_relative_spec is None
+        )
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
@@ -653,7 +658,7 @@ def setup_config_from_cli(
         answer_only = stop_on_answer and not tools
         # ``--tools=-complete`` counts after it was merged into TOOL_ALLOWLIST, too.
         if not answer_only and not (
-            excludes_complete(allowlist_spec) or excludes_complete(tool_allowlist)
+            excludes_complete(allowlist_spec) or config.chat.exclude_complete
         ):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with
