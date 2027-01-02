@@ -270,6 +270,31 @@ async def test_tui_provider_error_keeps_shown_text(tmp_path: Path, monkeypatch):
         await app._generation_done()
         await pilot.pause()
         assert [w.content for w in app.query(AssistantMessage)] == [saved]
+        assert app._can_resume()  # an empty Enter tries again
 
     log = LogManager.load(tmp_path, lock=False).log
-    assert [m.content for m in log] == ["a story", saved]
+    assert [m.content for m in log[:-1]] == ["a story", saved]
+    assert log[-1].content.startswith(LLM_REQUEST_FAILED_PREFIX)
+
+
+def test_half_reply_of_a_retried_attempt_is_not_kept(tmp_path: Path, monkeypatch):
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    replies = iter(["Once upon", "A whole story."])
+
+    def gen(text: str):
+        yield text
+        if text == "Once upon":
+            raise httpx.RemoteProtocolError("peer closed connection")
+
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        llm,
+        "_stream",
+        lambda *a, **kw: llm._StreamWithMetadata(gen(next(replies)), MODEL),
+    )
+
+    chat._process_message_conversation(manager, True, "markdown", MODEL)
+
+    log = LogManager.load(tmp_path, lock=False).log
+    assert [m.content for m in log if not m.hide] == ["a story", "A whole story."]
