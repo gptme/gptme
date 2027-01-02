@@ -127,15 +127,18 @@ def main(
 
     Quick start (single instance, no Docker)::
 
+    \b
         gptme-eval-swebench -m anthropic/claude-sonnet-4-6 \\
             -i django__django-11099
 
     Full evaluation with official harness (requires Docker)::
 
+    \b
         gptme-eval-swebench -m anthropic/claude-sonnet-4-6 --run-harness
 
     After generation, run the official harness manually::
 
+    \b
         python -m swebench.harness.run_evaluation \\
             --predictions_path runs/swebench/predictions.jsonl \\
             --run_id gptme_eval \\

@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator
 from contextlib import ExitStack
 from contextvars import ContextVar
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import cast
 
 from .codeblock import find_unterminated_heredocs
 from .commands import append_cli_resume_prompt, execute_cmd, is_resume_only_prompt
+from .commands.resume_prompt import _apply_resume_msgs
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
     DECLINED_CONTENT,
@@ -38,7 +39,6 @@ from .message import (
     MessageMetadata,
     MessageTimings,
     get_output_format,
-    is_other_run_msg,
     is_output_json,
     is_output_quiet,
     len_tokens,
@@ -64,7 +64,8 @@ from .tools.complete import (
     is_turn_end_marker,
 )
 from .util import console, path_with_tilde
-from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.auto_naming import in_naming_window, try_auto_name
+from .util.clock import to_local
 from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
@@ -187,14 +188,13 @@ def maybe_start_auto_naming(
     """Auto-name the conversation in the background, if it is time to.
 
     Shared by the CLI chat loop and the TUI; call after each step. The naming
-    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks the
-    assistant count so no thread is spawned (or config read) once the naming
-    window (``MAX_ASSISTANT_MSGS_FOR_NAMING``) has closed. *on_named* gets the
+    itself is :func:`gptme.util.auto_naming.try_auto_name`. Pre-checks
+    :func:`gptme.util.auto_naming.in_naming_window` so no thread is spawned (or
+    config read) outside it. *on_named* gets the
     new name, on the naming thread.
     """
     current_model = get_default_model()
-    assistant_count = sum(1 for m in messages if m.role == "assistant")
-    if not current_model or not 1 <= assistant_count <= MAX_ASSISTANT_MSGS_FOR_NAMING:
+    if not current_model or not in_naming_window(messages):
         return
     chat_config = ChatConfig.from_logdir(logdir)
     # One naming call per conversation: the thread runs across several loop
@@ -262,73 +262,6 @@ def _log_token_usage(msgs: list[Message], msg_response: Message, model: str) -> 
         logger.warning("track-tokens failed: %s", e)
 
 
-def _leading_system_messages(msgs: Iterable[Message]) -> list[Message]:
-    """Return the leading contiguous run of system messages."""
-    leading: list[Message] = []
-    for msg in msgs:
-        if msg.role != "system":
-            break
-        leading.append(msg)
-    return leading
-
-
-def _apply_resume_msgs(manager: LogManager, resume_msgs: list[Message]) -> None:
-    """Append prompt messages that must take effect when resuming an existing log.
-
-    ``initial_msgs`` only seeds a *new* log — ``LogManager.load`` keeps the
-    persisted history when one exists — so a message meant to be (re-)applied on
-    resume (e.g. an agent profile) would be discarded.
-
-    Messages are keyed by ``resume_key`` metadata, never by content substring:
-    substring matching over the whole log let any user or assistant message that
-    merely quoted the marker suppress the prompt, and a profile edit kept the
-    stale copy.  A message already embedded in the persisted startup prompt is
-    left alone — re-applying it would duplicate the profile captured at
-    conversation creation.
-
-    The message is appended (preserving chronology and dual-writing to any
-    restored compacted view), and ``prepare_messages`` hoists the newest message
-    per key into the leading system block so it keeps system authority.
-    """
-    if not resume_msgs:
-        return
-
-    for msg in resume_msgs:
-        key = msg.metadata.get("resume_key") if msg.metadata else None
-        content = msg.content if isinstance(msg.content, str) else ""
-
-        latest = next(
-            (
-                m
-                for m in reversed(list(manager.log))
-                if key
-                and m.metadata
-                and m.metadata.get("resume_key") == key
-                and not is_other_run_msg(m)
-            ),
-            None,
-        )
-        if latest is not None and latest.content == content:
-            continue
-
-        # Already part of the persisted startup prompt (exact match only)?
-        # Substring matching is intentionally avoided: a profile edit that
-        # shortens the system_prompt to text contained in the old startup
-        # prompt would never be re-applied, silently leaving a stale profile
-        # in effect.  Embedded copies (profile text inside a larger block) are
-        # stripped by _hoist_resume_msgs so the provider receives only the
-        # newest standalone copy; here we only skip appending when the startup
-        # message IS the profile exactly, meaning the profile was already
-        # captured at conversation creation and has not changed.
-        if content and any(
-            isinstance(m.content, str) and m.content == content
-            for m in _leading_system_messages(manager.log)
-        ):
-            continue
-
-        manager.append(msg)
-
-
 @trace_function(name="chat.main", attributes={"component": "chat"})
 def chat(
     prompt_msgs: list[Message],
@@ -347,6 +280,7 @@ def chat(
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
     piped_input: str | None = None,
+    on_open: Callable[[LogManager], None] | None = None,
 ) -> bool:
     """
     Run the chat loop. Returns True if a non-interactive run was interrupted.
@@ -358,6 +292,8 @@ def chat(
         e.g. a runtime-config-derived prompt that would otherwise be discarded
         because ``initial_msgs`` only seeds a new log. Applied idempotently by
         ``resume_key`` metadata (see ``_apply_resume_msgs``).
+    on_open: called with the open conversation. Its ``logdir`` changes when
+        the user forks, so read it when it is needed.
 
     Callable from other modules.
     """
@@ -438,6 +374,8 @@ def chat(
         if not is_output_json() and not is_output_quiet():
             console.log(f"Using logdir: {path_with_tilde(logdir)}")
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
+        if on_open is not None:
+            on_open(manager)
         # Repair before resume injections: a user-role injection would hide
         # the trailing unanswered assistant call from recovery. History replay
         # below displays the repair, so do not also print it while appending.
@@ -445,10 +383,12 @@ def chat(
 
         # ``initial_msgs`` is ignored when the log already has history, so
         # resume-only injections (e.g. a re-applied agent profile) must be
-        # applied after load to actually reach the model.
-        _apply_resume_msgs(manager, resume_msgs or [])
+        # applied after load to actually reach the model. The prompt goes first: if
+        # generating it fails, the saved profile is undone, so no message of the new
+        # one may be in the log yet.
         if tool_format:
             append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
+        _apply_resume_msgs(manager, resume_msgs or [])
 
         from .lessons.skill_events import skill_session
 
@@ -884,6 +824,8 @@ def _run_chat_loop_inner(
                 parked = 0
             if not interactive:
                 raise
+            # Only here: a headless run must still answer the prompt on resume.
+            save_partial_reply(manager, e)
             reason = describe_provider_failure(e)
             logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, reason)
             manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}"))
@@ -1037,10 +979,9 @@ def _process_message_conversation(
                 f"Invalid GPTME_MAX_STEPS value: {max_steps_str!r}, ignoring"
             )
     step_count = 0
-    # Set when a compaction checkpoint request is injected: records whether
-    # the interrupted task still owed a model response, so the turn that
-    # completes the checkpoint can resume it instead of stopping.
-    checkpoint_followup = False
+    from .step_follow_up import StepFollowUp
+
+    follow_up = StepFollowUp()
     persister = StepPersister(manager)
 
     while True:
@@ -1057,20 +998,7 @@ def _process_message_conversation(
                 for msg in pre_msgs:
                     manager.append(msg)
 
-            # Restore a saved checkpoint's follow-up before its response can
-            # replace the request with a compacted view (including restarts
-            # between the checkpoint's tool calls).
-            from .tools.autocompact.hook import _pending_checkpoint_turn
-
-            pending_checkpoint = _pending_checkpoint_turn(
-                manager.log.messages, manager.current_view or ""
-            )
-            if pending_checkpoint is not None and pending_checkpoint[1] is None:
-                checkpoint_followup = bool(
-                    (manager.log.messages[pending_checkpoint[0]].metadata or {}).get(
-                        "compaction_checkpoint_needs_continuation"
-                    )
-                )
+            follow_up.before_step(manager)
 
             response_msgs = list(
                 step(
@@ -1161,14 +1089,7 @@ def _process_message_conversation(
             _finish_stopped_turn(manager, exc)
             raise
 
-        pending_continuation = _has_pending_tooluse(manager.log)
-        mid_turn_compacted = _run_post_tool_compaction(manager)
-        checkpoint_requested = bool(
-            manager.log.messages
-            and manager.log.messages[-1].role == "user"
-            and "compaction_checkpoint_view"
-            in (manager.log.messages[-1].metadata or {})
-        )
+        follow_up.after_step(manager)
         # Auto-generate display name in background thread to avoid blocking.
         # Shared with the TUI; the naming itself is shared with the server
         # (gptme/util/auto_naming.py::try_auto_name).
@@ -1196,49 +1117,14 @@ def _process_message_conversation(
             _idle_autowake_blocked.set(True)
             break
 
-        # Check if there are any runnable tools left. After a mid-turn
-        # compaction the resumed view ends with the summary resume instead of
-        # the assistant's tool call, so the content-based check would wrongly
-        # end the turn — keep the pre-compaction continuation decision.
-        if mid_turn_compacted and checkpoint_followup:
-            # The checkpoint turn just completed: the resumed view ends with
-            # the checkpoint summary instead of the pre-compaction task
-            # state, so the content-based checks cannot see the pending
-            # work. Resume the task the original turn still owed a response
-            # to, then fall back to the normal continuation decision.
-            checkpoint_followup = False
-            has_runnable = True
-        elif mid_turn_compacted:
-            has_runnable = pending_continuation
-        elif checkpoint_requested:
-            # Autocompaction injected a user request for a normal checkpoint
-            # turn. Re-enter step() immediately even when the completed task
-            # response had no tool call (especially important for -n runs,
-            # whose outer loop exits when the prompt queue is empty).
-            checkpoint_followup = bool(
-                (manager.log.messages[-1].metadata or {}).get(
-                    "compaction_checkpoint_needs_continuation"
-                )
-            )
-            has_runnable = True
-        else:
-            last_content = next(
-                (m.content for m in reversed(manager.log) if m.role == "assistant"),
-                "",
-            )
-            # A native call to a tool that isn't runnable still gets an error
-            # result (execute_msg), which the model needs to see.
-            has_runnable = any(
-                tooluse.is_runnable or tooluse.call_id
-                for tooluse in ToolUse.iter_from_content(last_content)
-            )
+        goes_on = follow_up.goes_on(manager)
         # A reply that reports what no tool did gets one more step.
-        if not (mid_turn_compacted or checkpoint_requested) and (
+        if not follow_up.compacting and (
             correction := correction_after_step(manager.log.messages, manager.workspace)
         ):
             manager.append(correction)
-            has_runnable = True
-        if not has_runnable:
+            goes_on = True
+        if not goes_on:
             break
 
     _trigger_turn_post(manager)
@@ -1547,7 +1433,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         take_queued_completions,
         take_queued_progress,
     )
-    from .tools.watch import format_watch_event, take_queued_watch_events
+    from .tools.watch import take_queued_watch_messages
 
     branch = manager.current_branch
     messages = [
@@ -1560,12 +1446,7 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
             manager.logdir, branch=branch
         )
     ]
-    terminal.extend(
-        Message("system", format_watch_event(watch_id, text, status))
-        for watch_id, text, status in take_queued_watch_events(
-            manager.logdir, branch=branch
-        )
-    )
+    terminal.extend(take_queued_watch_messages(manager.logdir, branch=branch))
     for msg in messages + terminal:
         meta = dict(msg.metadata or {})
         meta["idle_notification"] = True
@@ -1625,7 +1506,8 @@ def _get_user_input(
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
         if last_user_msg and log:
-            diff = log[-1].timestamp - last_user_msg.timestamp
+            # The first message of a web chat has an offset, later ones don't.
+            diff = to_local(log[-1].timestamp) - to_local(last_user_msg.timestamp)
             console.log(f"Worked for {diff.total_seconds():.2f} seconds")
 
     if manager is None:
@@ -1881,7 +1763,7 @@ def step(
             workspace=workspace,
         ):
             for msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {msg}")
+                logger.debug(f"Generation post hook yielded: {msg!r}")
 
         # log response and run tools
         if msg_response:

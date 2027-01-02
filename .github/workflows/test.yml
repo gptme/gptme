@@ -46,12 +46,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       pull-requests: read
+      actions: write
     outputs:
       # Core Python code changed (any gptme source, tests, deps, or docs read by tests)
       code: ${{ steps.filter.outputs.code }}
-      # LLM/API-related code changed (llm, acp, tools, agent, conftest), or a changed test file
-      # uses requires_api (the only tests the API job runs)
-      api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
       # Files the macOS descriptor-walk slice runs or depends on
@@ -68,9 +66,50 @@ jobs:
       no-api-shards: ${{ steps.affected.outputs.shards }}
       no-api-files: ${{ steps.affected.outputs.files }}
     steps:
+    # When the merge queue rebuilds an entry for a PR (because an earlier entry
+    # failed or was evicted), GitHub starts a new merge_group run on a fresh SHA
+    # without cancelling the previous one. Cancel any older active merge_group
+    # Test run for the same PR before starting the 6 test shards.
+    - name: Cancel superseded merge_group Test runs
+      if: github.event_name == 'merge_group'
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        REF_NAME: ${{ github.ref_name }}
+        CURRENT_RUN_ID: ${{ github.run_id }}
+        CURRENT_RUN_NUMBER: ${{ github.run_number }}
+        CURRENT_SHA: ${{ github.sha }}
+      run: |
+        if [[ ! "$REF_NAME" =~ ^(gh-readonly-queue/.+/pr-[0-9]+-) ]]; then
+          echo "Ref '$REF_NAME' is not a per-PR merge_group ref; skipping."
+          exit 0
+        fi
+        prefix="${BASH_REMATCH[1]}"
+        cancelled=0
+        for status in in_progress queued; do
+          payload=$(gh api "repos/${REPO}/actions/workflows/test.yml/runs?event=merge_group&status=${status}&per_page=100") || continue
+          ids=$(jq -r \
+            --arg prefix "$prefix" \
+            --arg sha "$CURRENT_SHA" \
+            --argjson cur_id "$CURRENT_RUN_ID" \
+            --argjson cur_num "$CURRENT_RUN_NUMBER" \
+            '.workflow_runs[]
+             | select((.head_branch // "") | startswith($prefix))
+             | select(.id != $cur_id and .run_number < $cur_num and .head_sha != $sha)
+             | .id' <<< "$payload") || continue
+          while IFS= read -r rid; do
+            [ -n "$rid" ] || continue
+            echo "Cancelling superseded merge_group Test run ${rid} for ${prefix}*"
+            gh api -X POST "repos/${REPO}/actions/runs/${rid}/cancel" >/dev/null || true
+            cancelled=$((cancelled + 1))
+          done <<< "$ids"
+        done
+        echo "Cancelled ${cancelled} superseded merge_group Test run(s)."
     - uses: actions/checkout@v7
       if: github.event_name == 'pull_request'
       with:
+        persist-credentials: false
         # The PR merge commit and its first parent (the base), for the test selection.
         fetch-depth: 2
     - uses: dorny/paths-filter@v4
@@ -102,32 +141,12 @@ jobs:
             - 'docs/*'
             - 'docs/!(_*)/**'
             - 'README.md'
-          api-related:
-            - 'gptme/llm/**'
-            - 'gptme/acp/**'
-            - 'gptme/tools/**'
-            - 'gptme/agent/**'
-            - 'gptme/eval/**'
-            - 'gptme/chat.py'
-            - 'gptme/codeblock.py'
-            - 'gptme/message.py'
-            - 'gptme/prompts.py'
-            - 'gptme/session.py'
-            - 'gptme/executor.py'
-            # Only conftest (the requires_api fixtures), the shared helpers it loads
-            # (retry_compat, thread_leak, slow_budget, ...) and fixtures here: a changed test
-            # file counts when it uses requires_api (the "Detect changed tests that need API
-            # keys" step below).
-            - 'tests/!(test_)*.py'
-            - 'tests/fixtures/**'
-            - 'uv.lock'
-            - 'Makefile'
-            - '.github/workflows/test.yml'
           windows:
             - 'gptme/**'
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
             - 'tests/test_bash_cmd.py'
+            - 'tests/test_guards_without_nonblock.py'
             - 'scripts/smoke_first_tool_call.sh'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
@@ -146,6 +165,13 @@ jobs:
             - 'gptme/prompts/**'
             - 'tests/!(test_)*.py'
             - 'tests/test_prompt_agent_file_walk.py'
+            - 'gptme/guards/**'
+            - 'tests/test_guards_grep_filter_reading.py'
+            - 'tests/test_guards_grep_on_a_mac.py'
+            - 'gptme/tools/shell.py'
+            - 'gptme/util/macos_proc.py'
+            - 'tests/test_shell_stderr_sync.py'
+            - 'tests/test_util_macos_proc.py'
             - 'uv.lock'
             - 'pyproject.toml'
             - '.github/workflows/test.yml'
@@ -154,8 +180,9 @@ jobs:
             - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
-            # Splits the tests of the no-extras job (gptme/gptme#7030).
+            # Splits and filters the tests of sharded jobs (gptme/gptme#7030).
             - 'scripts/ci_shard_tests.py'
+            - 'scripts/pytest_shard_filter.py'
           # Slow server/shell tests otherwise first run in the merge queue
           # (gptme/gptme#5837: #5785 broke three there).
           server-shell:
@@ -168,17 +195,6 @@ jobs:
           changed-tests:
             - added|modified: 'tests/**/test_*.py'
             - added|modified: 'gptme/**/tests/test_*.py'
-    - name: Detect changed tests that need API keys
-      id: api-tests
-      if: github.event_name == 'pull_request'
-      env:
-        CHANGED_TESTS: ${{ steps.filter.outputs.changed-tests_files }}
-      run: |
-        hit=false
-        while IFS= read -r f; do
-          if [ -n "$f" ] && [ -f "$f" ] && grep -q 'requires_api' "$f"; then hit=true; fi
-        done < <(jq -r '.[]?' <<<"${CHANGED_TESTS:-[]}")
-        echo "hit=$hit" >> "$GITHUB_OUTPUT"
     # PRs run only the tests their change can affect; the merge queue, nightly and
     # manual runs still run all of them. ALL (any doubt, a change that reaches every
     # test, or the full-tests label) keeps the four shards. The label counts from the
@@ -224,10 +240,15 @@ jobs:
     runs-on: ubuntu-latest
     # About 3x p95 per shard (~4-5 min PR, ~8-9 min with SLOW=true); catches
     # hung xdist workers faster than the old 75m unsharded cap while leaving
-    # comfortable headroom for the merge queue.
-    timeout-minutes: 30
+    # comfortable headroom for the merge queue. PRs get the advisory check's
+    # full 11-minute budget on top: on 1/2 shards it shares slow/perf work, and
+    # continue-on-error cannot catch a job-level timeout.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 41 || 30 }}
     strategy:
-      fail-fast: false
+      # On PRs/nightly keep running all shards so every failure surfaces at once.
+      # In the merge queue one failed shard dooms the entry and blocks every PR
+      # behind it, so abort sibling shards immediately.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         # PRs: one or two shards over the selected tests; everything else: all four.
         shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.changes.outputs.no-api-shards || '[1, 2, 3, 4]') }}
@@ -248,6 +269,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -303,20 +325,22 @@ jobs:
         fi
         # Reserve 6% of total suite weight on shard 1 so it finishes alongside
         # shards 2-4 after also running the serial performance suite below.
-        shard_output=$(python3 scripts/ci_shard_tests.py \
+        python3 scripts/ci_shard_tests.py \
           --shard "$SHARD" --total "$TOTAL_SHARDS" \
-          "${slow_flag[@]}" "${only[@]}" --reserve 1=0.06)
-        mapfile -t shard_files <<< "$shard_output"
-        if [ "${#shard_files[@]}" -eq 0 ] || [ -z "${shard_files[0]}" ]; then
+          "${slow_flag[@]}" "${only[@]}" --reserve 1=0.06 > shard-files.txt
+        if [ ! -s shard-files.txt ]; then
           echo "ERROR: ci_shard_tests.py produced no test files for shard ${SHARD}/${TOTAL_SHARDS}" >&2
           exit 1
         fi
-        echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        echo "Shard ${SHARD}/${TOTAL_SHARDS}: $(wc -l < shard-files.txt) test files"
         rc=0
+        # Four workers on the runner's 4 vCPUs (2 cores) took 29% fewer runner minutes
+        # than two, over three runs each (ErikBjare/bob#2915).
         make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
+          PYTEST_WORKERS=4 \
           NO_COV_REPORT=1 \
           JUNIT_XML="junit-shard${SHARD}.xml" \
-          PYTEST_TARGETS="${shard_files[*]}" || rc=$?
+          PYTEST_SHARD_FILE="shard-files.txt" || rc=$?
         # Selected files can hold nothing but slow tests, which this step leaves out.
         if [ "$rc" -ne 0 ] && [ "${#only[@]}" -gt 0 ] \
           && python3 scripts/ci_affected_tests.py --ran-nothing "junit-shard${SHARD}.xml"; then
@@ -351,6 +375,29 @@ jobs:
         uv run pytest "${files[@]}" -v --no-cov -n 4 \
           -m "slow and not eval and not perf" \
           --timeout 60 --retries 2 --retry-delay 5 || [ $? -eq 5 ]
+
+    # CONTRIBUTING asks a fix for a test that fails without it. Run the changed
+    # test files with the PR's other files put back to the base commit, and write
+    # the verdict to the job summary (gptme/gptme#8162). Informational only.
+    # Run once, on the last shard, for any size of the consecutive 1..N matrix.
+    - name: Check the changed tests fail without the fix (PRs)
+      if: matrix.shard == strategy.job-total && github.event_name == 'pull_request' && needs.changes.outputs.changed-tests != '' && needs.changes.outputs.changed-tests != '[]'
+      continue-on-error: true
+      # Two runs of up to 5 minutes, then the report. The PR job reserves these
+      # 11 minutes in addition to its existing 30-minute test/setup budget.
+      timeout-minutes: 11
+      env:
+        TERM: xterm
+        MODEL: local/test
+      run: |
+        # HEAD is the PR's merge commit; its first parent is the base. Depth two
+        # includes both parent trees even when checkout started at depth one.
+        if ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA"; then
+          echo '### Inconclusive: could not fetch the merge commit parents; no tests were run.' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 2
+        fi
+        uv run python scripts/ci_test_fails_without_fix.py --base HEAD^1 --timeout 300 \
+          -- --no-cov -m "not eval and not perf"
 
     - name: Run performance tests serially
       if: matrix.shard == 1
@@ -392,6 +439,8 @@ jobs:
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: needs.test-no-api-shard.result != 'skipped'
 
     - name: Download shard coverage and test results
@@ -479,7 +528,8 @@ jobs:
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 40 || 20 }}
     strategy:
-      fail-fast: false
+      # Same as test-no-api-shard: abort sibling shard immediately in merge_group.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     env:
@@ -491,6 +541,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       # zsh/fish: the real-shell completion tests skip without them (gptme/gptme#5118).
@@ -531,17 +582,16 @@ jobs:
           slow_flag=(--slow)
           make_slow="SLOW=true"
         fi
-        shard_output=$(python3 scripts/ci_shard_tests.py \
-          --shard "$SHARD" --total "$TOTAL_SHARDS" "${slow_flag[@]}")
-        mapfile -t shard_files <<< "$shard_output"
-        if [ "${#shard_files[@]}" -eq 0 ] || [ -z "${shard_files[0]}" ]; then
+        python3 scripts/ci_shard_tests.py \
+          --shard "$SHARD" --total "$TOTAL_SHARDS" "${slow_flag[@]}" > shard-files.txt
+        if [ ! -s shard-files.txt ]; then
           echo "ERROR: ci_shard_tests.py produced no test files for shard ${SHARD}/${TOTAL_SHARDS}" >&2
           exit 1
         fi
-        echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        echo "Shard ${SHARD}/${TOTAL_SHARDS}: $(wc -l < shard-files.txt) test files"
         make test NO_COVERAGE=1 $make_slow \
           JUNIT_XML="junit-minimal-shard${SHARD}.xml" \
-          PYTEST_TARGETS="${shard_files[*]}"
+          PYTEST_SHARD_FILE="shard-files.txt"
 
     - name: Upload test results to Codecov
       if: ${{ !cancelled() }}
@@ -570,7 +620,7 @@ jobs:
   # Newest supported Python: the minimal install on 3.15, without coverage uploads.
   # Runs nightly and on dispatch. On PRs it runs only when dependencies or the
   # interpreter setup change: for a code-only PR it mostly repeats the full
-  # suite (3.11) at ~18 runner-minutes, the second-largest job in this workflow.
+  # suite (3.11) at 20 or more runner-minutes, the second-largest job in this workflow.
   # A 3.15-only regression from a code PR surfaces on the nightly instead, and
   # release.yml's pre-flight check reads that result before releasing.
   test-py315:
@@ -582,6 +632,8 @@ jobs:
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
+      # This job never uploads coverage, and on 3.15 measuring it doubles a test's time.
+      NO_COVERAGE: '1'
       RELEASE: false
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''
@@ -590,6 +642,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install
@@ -612,11 +665,13 @@ jobs:
 
     # Slow-marked tests are skipped on PRs, so the nightly and dispatch runs are
     # where 3.15/no-extras exercises them (SLOW=true).
+    # Four workers on the runner's 4 vCPUs: with two, PR runs took 21 to 29 minutes of
+    # the 30 they have, and one was cut off at 98%.
     - name: Run tests (no extras; slow tests on schedule and dispatch)
       env:
         TERM: xterm
         MODEL: local/test
-      run: make test ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
+      run: make test PYTEST_WORKERS=4 ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'SLOW=true' || '' }}
 
   # Windows smoke tests: a narrow, no-API slice covering the areas that actually
   # bit users (filesystem paths, config loading, CLI entrypoints). Deliberately
@@ -640,6 +695,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -658,6 +714,7 @@ jobs:
       run: |
         uv run pytest -v `
           tests/test_bash_cmd.py `
+          tests/test_guards_without_nonblock.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `
@@ -682,7 +739,8 @@ jobs:
         PATH="$PWD/.venv/Scripts:$PATH" bash scripts/smoke_first_tool_call.sh
 
   # macOS has no O_PATH, so instruction-file reads take a different descriptor
-  # walk than Linux (gptme/gptme#5538). A narrow slice, not a full matrix.
+  # walk than Linux (gptme/gptme#5538), and no /proc, so the shell tool asks
+  # libproc who still holds its stderr. A narrow slice, not a full matrix.
   test-macos:
     needs: changes
     # Skip draft PRs so review-round pushes do not occupy the 20-job org pool.
@@ -699,6 +757,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -715,7 +774,7 @@ jobs:
         TERM: xterm
         MODEL: local/test
       run: |
-        uv run pytest -v tests/test_prompt_agent_file_walk.py
+        uv run pytest -v tests/test_prompt_agent_file_walk.py tests/test_guards_grep_filter_reading.py tests/test_guards_grep_on_a_mac.py tests/test_guards_grep_options.py tests/test_shell_stderr_sync.py tests/test_util_macos_proc.py
 
   # Quick lockfile health check: verifies that [dependency-groups] resolves
   # and the installed env satisfies the two most basic CLI smoke tests.
@@ -739,6 +798,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -759,20 +819,18 @@ jobs:
           tests/test_cli.py::test_help \
           tests/test_cli.py::test_version
 
-  # API tests: only run requires_api tests, across multiple cheap models
-  # Skipped on docs/config-only PRs to reduce API spend (~$30+/day in Haiku costs)
-  # Note: Anthropic tests route through OpenRouter (OPENROUTER_API_KEY) for cost controls
+  # API tests: only run requires_api tests, across multiple cheap models.
+  # No Claude row until the repository has a working direct Anthropic key (no Claude
+  # models through OpenRouter). The job blanks ANTHROPIC_API_KEY: no model here uses
+  # it, and a dead key made the start-of-session check skip every requires_api test,
+  # for every model.
   test-api:
     needs: changes
-    # Run nightly, or on ready (non-draft) PRs when API-related code
-    # changed (and not a fork). Drafts skip so review rounds cost no API or runners.
-    if: |
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
-      (
-        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') ||
-        (needs.changes.outputs.api-related == 'true' &&
-         (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'))
-      )
+    # Nightly and by hand only. The real-model tests did not run on PRs in practice
+    # (every one was skipped for months, see the key note below), and the first
+    # honest run has to show what they cost before they return to PRs. Bring them
+    # back to PRs only if a day of runs stays under 1 USD.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: API tests with ${{ matrix.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -781,19 +839,20 @@ jobs:
       # OpenRouter can treat omitted max_tokens as the model's full output ceiling,
       # which is wasteful and can exceed the CI account's credit budget.
       GPTME_MAX_TOKENS: "8192"
+      ANTHROPIC_API_KEY: ''
     continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - model: 'openai/gpt-6-luna'
-          - model: 'openrouter/anthropic/claude-haiku-4-5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true
 
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         submodules: 'recursive'
     - name: Install apt dependencies
       uses: ./.github/actions/apt-install
@@ -827,6 +886,24 @@ jobs:
         max_attempts: 1  # favor pytest retries (mark with flaky)
         retry_wait_seconds: 10
         command: make test-api
+
+    # An all-skipped run exits 0. A skip for a used-up quota is fine for a single
+    # test; a run where nothing executed means the job checked nothing.
+    - name: Fail if no API test ran
+      run: |
+        python3 - <<'PY'
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+        if not Path("junit.xml").is_file():
+            raise SystemExit("API test report junit.xml is missing; check the test step output")
+        root = ET.parse("junit.xml").getroot()
+        suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+        total = sum(int(s.get("tests", 0)) for s in suites)
+        skipped = sum(int(s.get("skipped", 0)) for s in suites)
+        print(f"{total} collected, {skipped} skipped")
+        if total - skipped == 0:
+            raise SystemExit("No requires_api test ran: every one was skipped")
+        PY
 
     - name: Upload coverage reports to Codecov
       if: ${{ !cancelled() }}

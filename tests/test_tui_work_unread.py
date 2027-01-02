@@ -9,6 +9,7 @@ import pytest
 pytest.importorskip("textual")
 
 from textual.widgets import Static
+from tui_overview import overview_loaded
 
 from gptme.logmanager import LogManager
 from gptme.message import Message
@@ -67,7 +68,7 @@ async def test_indicator_and_completion_acknowledgement(
         app._show_statusline("custom status")
         assert "custom status" in str(app.query_one("#status", Static).render())
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         parent = app.screen_stack[0]
         overview = app.screen
         assert isinstance(overview, WorkOverviewScreen)
@@ -89,7 +90,7 @@ async def test_indicator_and_completion_acknowledgement(
         assert app.screen is parent
         assert app._child_view is None
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         overview = app.screen
         assert isinstance(overview, WorkOverviewScreen)
         overview._refresh_summary()
@@ -99,7 +100,7 @@ async def test_indicator_and_completion_acknowledgement(
         # Closing/reopening the overview alone does not acknowledge anything.
         await pilot.press("escape")
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert "unviewed" in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
@@ -112,7 +113,7 @@ async def test_indicator_and_completion_acknowledgement(
         assert app.screen is parent
         assert app._child_view is None
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert isinstance(app.screen, WorkOverviewScreen)
         app.screen._refresh_summary()
         content = str(app.screen.query_one("#work-overview-content", Static).render())
@@ -149,13 +150,13 @@ async def test_acknowledgement_does_not_cross_parent_branch(
         indicator = parent.query_one("#work-indicator", Static)
         assert "1 attention" in str(indicator.render())
         app.push_screen(WorkOverviewScreen(manager.logdir, "main"))
-        await pilot.pause()
+        await overview_loaded(pilot)
         await pilot.press("enter", "escape")
         await pilot.pause()
         assert app.screen is parent
         assert app._child_view is None
         app.push_screen(WorkOverviewScreen(manager.logdir, "main"))
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert isinstance(app.screen, WorkOverviewScreen)
         app.screen._refresh_summary()
         content = str(app.screen.query_one("#work-overview-content", Static).render())
@@ -166,7 +167,7 @@ async def test_acknowledgement_does_not_cross_parent_branch(
         assert not indicator.display
         await pilot.press("escape")
         app.push_screen(WorkOverviewScreen(manager.logdir, "other"))
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert "unviewed" in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
@@ -232,7 +233,7 @@ async def test_real_snapshots_keep_unread_and_progress_after_model_delivery(
     # Hold a modal while injecting notifications so no real model generation starts.
     async with app.run_test() as pilot:
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert isinstance(app.screen, WorkOverviewScreen)
         owner = manager.logdir
         branch = manager.current_branch
@@ -324,7 +325,7 @@ async def test_parent_can_finish_while_child_transcript_is_open(
             app._start_generation()
             assert await asyncio.to_thread(started.wait, 5)
             app.action_show_work()
-            await pilot.pause()
+            await overview_loaded(pilot)
             await pilot.press("enter")
             assert app.screen is parent
             child_view = app._child_view
@@ -453,7 +454,7 @@ async def test_clarification_stays_attention_after_opening(
         assert "1 attention" in str(indicator.render())
         assert "unread" not in str(indicator.render())
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert "unviewed" in str(
             app.screen.query_one("#work-overview-content", Static).render()
         )
@@ -463,7 +464,7 @@ async def test_clarification_stays_attention_after_opening(
         await pilot.pause()
         assert "1 attention" in str(indicator.render())
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         for _ in range(50):
             content = str(
                 app.screen.query_one("#work-overview-content", Static).render()
@@ -494,7 +495,7 @@ async def test_invalid_utf8_viewed_markers_do_not_break_tui(
     async with app.run_test() as pilot:
         assert not app.query_one("#work-indicator", Static).display
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         for _ in range(50):
             content = str(
                 app.screen.query_one("#work-overview-content", Static).render()
@@ -546,7 +547,7 @@ async def test_open_child_remains_responsive_while_viewed_save_waits(
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         assert isinstance(app.screen, WorkOverviewScreen)
         app.screen._refresh_summary()
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -641,7 +642,7 @@ async def test_viewed_marker_survives_restart(
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
         app.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         await pilot.press("enter")
         await pilot.pause()
         await pilot.press("escape")
@@ -654,7 +655,7 @@ async def test_viewed_marker_survives_restart(
         indicator = app2.query_one("#work-indicator", Static)
         assert not indicator.display
         app2.action_show_work()
-        await pilot.pause()
+        await overview_loaded(pilot)
         # Wait for the overview's off-loop first read to land, then assert the
         # child row is actually rendered before checking it is not "unviewed":
         # an empty or still-loading panel would pass a bare negative assertion.
@@ -703,7 +704,7 @@ async def test_running_background_job_is_in_indicator_and_overview(
             assert indicator.display
             assert "1 job" in str(indicator.render())
             app.action_show_work()
-            await pilot.pause()
+            await overview_loaded(pilot)
             overview = app.screen
             assert isinstance(overview, WorkOverviewScreen)
             monitors = overview.query_one("#work-overview-monitors", Static)

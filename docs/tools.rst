@@ -192,6 +192,29 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+If ``TOOL_ALLOWLIST`` is set, ``--tools +tool`` and ``--tools=-tool`` start from
+that list, not from the defaults. With ``TOOL_ALLOWLIST = "read,save"``,
+``--tools=-save`` leaves only ``read``. An exact list such as ``--tools shell``
+replaces the setting. The resulting list is stored as an exact list, unless
+``TOOL_ALLOWLIST`` is relative itself. In that case the two selections are
+composed and stored as one relative expression: ``TOOL_ALLOWLIST=-shell`` with
+``--tools=+save`` saves ``-shell,+save``. On resume this excludes ``shell`` from
+the current defaults and adds ``save``, even without the setting or flag.
+``--tools=-complete`` on an exact list keeps ``complete`` out of that run only;
+a later non-interactive resume adds it back. Agent
+profiles supply their own starting list; their relative selectors, and relative
+``GPTME_TOOL_ALLOWLIST`` values, do not compose with ``TOOL_ALLOWLIST``.
+Exclusions that cannot be established without loading a configured
+pattern, hint, or custom tool file are refused: use exact tool names instead.
+
+Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
+expression and re-resolved against the current default toolset when the
+conversation is resumed — so a tool that later becomes a default is included,
+and ``-watch`` keeps excluding watch. Custom tool-file paths in a relative
+selector are stored absolute so resume does not depend on the later cwd. An
+exact list, ``none``, or a named preset is a frozen boundary. ``/tools load``
+replaces a stored selector with the resolved names.
+
 ``gptme-server serve --tools`` takes the same syntax. There the result is also the
 limit for every conversation: a client can pick from these tools, but not add
 others. MCP tools are not among the defaults that ``+name`` and ``-name`` start

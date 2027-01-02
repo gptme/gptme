@@ -4,6 +4,7 @@ import errno
 import os
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -370,6 +371,185 @@ def test_undo_prints_no_escape_sequence_of_the_model(
     assert "bad record \\x1b]52" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("next_turn", [False, True])
+def test_undo_names_what_stays_of_a_compacted_turn(
+    manager, tmp_path, capsys, monkeypatch, next_turn
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    early = tmp_path / "early.txt"
+    write(early, "new\n")
+    manager.append(Message("assistant", "```shell\ntouch summarised.txt\n```"))
+    # The view keeps neither the message that started the turn nor that command.
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("assistant", "```shell\ntouch removed.txt\n```"))
+    if next_turn:
+        manager.append(Message("user", "next"))
+    n = "2" if next_turn else "1"
+    cmd_undo(CommandContext(args=[n], full_args=n, manager=manager))
+
+    out = capsys.readouterr().out
+    named = [line for line in out.splitlines() if "may have changed files" in line]
+    assert named == [
+        "Not taken back, this command may have changed files: touch removed.txt"
+    ]
+    assert "changed 1 file(s), which stay as they are" in out
+    assert str(early.resolve()) in out
+    assert early.read_text() == "new\n"
+
+
+def test_undo_after_a_checkpoint_names_every_file_of_the_turn(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write(tmp_path / "before.txt", "new\n")
+    manager.append(
+        Message("user", "Checkpoint.", metadata={"compaction_checkpoint_view": ""})
+    )
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    write(tmp_path / "after.txt", "new\n")
+    manager.append(Message("assistant", "Wrote both."))
+    cmd_undo(CommandContext(args=[], full_args="", manager=manager))
+
+    out = capsys.readouterr().out
+    assert "changed 2 file(s), which stay as they are" in out
+    assert "before.txt" in out and "after.txt" in out
+
+
+def test_the_turn_a_compacted_view_begins_in(manager):
+    at_start = file_history.turn_at_view_start
+    first = file_history.turn_id(manager)
+    reply = Message("assistant", "Done.")
+    manager.append(reply)
+    assert at_start(manager) is None  # not compacted
+    manager.append(Message("user", "next"))
+    later = Message("assistant", "Done too.")
+    manager.append(later)
+    second = file_history.turn_id(manager)
+
+    summary = Message("system", "Summary so far.")
+    for name, tail, expected in [
+        ("compacted-001", [later], second),
+        ("compacted-002", [reply, manager.log.messages[-2], later], first),
+        ("compacted-003", manager.log.messages, None),
+    ]:
+        manager.create_view(name, [summary, *tail] if expected else list(tail))
+        manager.switch_view(name)
+        assert at_start(manager) == expected
+        manager.switch_to_master()
+
+
+def test_undo_offers_files_an_older_version_kept_under_a_nudge(manager, tmp_path):
+    file = tmp_path / "a.txt"
+    file.write_text("mine\n")
+    write(file, "first\n")
+    nudge = Message("user", "Go on.")
+    manager.append(nudge)  # not marked yet, so the files get an id of their own
+    write(file, "second\n")
+    marked = nudge.replace(metadata={"harness_nudge": True})
+    messages = [*manager.log.messages[:-1], marked]
+    turns, partial = file_history.turns_of_tail(messages, len(messages))
+    assert len(turns) == 2 and partial is None
+    for turn in turns:
+        file_history.take_back(manager.logdir, turn, keep=tuple(turns))
+    assert file.read_text() == "mine\n"
+
+
+def test_undoing_a_whole_turn_after_compaction_names_no_earlier_one(
+    manager, tmp_path, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write(tmp_path / "early.txt", "new\n")
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("user", "next"))
+    write(tmp_path / "late.txt", "new\n")
+    manager.append(Message("assistant", "ok"))
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert "early.txt" not in out
+    assert out.count("late.txt") == 1 and "which stay as they are" not in out
+
+
+def test_taking_back_a_turn_keeps_the_files_of_a_compacted_one(
+    manager, tmp_path, monkeypatch, capsys
+):
+    """After two weeks, room for the newer turn must not come from the older."""
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a0\n")
+    b.write_text("b0\n")
+    write(a, "a1\n")
+    first = current_turn(manager)
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    manager.append(Message("assistant", "done"))
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    for turn_dir in (manager.logdir / file_history.HISTORY_DIR).iterdir():
+        os.utime(turn_dir, (old, old))
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda _: "y")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    assert (a.read_text(), b.read_text()) == ("a1\n", "b0\n")
+    assert str(a.resolve()) in capsys.readouterr().out
+    file_history.take_back(manager.logdir, first)
+    assert a.read_text() == "a0\n"
+
+
+def test_a_compacted_turn_that_shares_its_id_is_reported_once(tmp_path, capsys):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    token = _current_log_var.set(None)
+    manager = LogManager(
+        [Message("user", "first", timestamp=stamp)], logdir=tmp_path / "log"
+    )
+    manager.create_view("compacted-001", [Message("system", "Summary so far.")])
+    manager.switch_view("compacted-001")
+    call = "```shell\ntouch removed.txt\n```"
+    manager.append(Message("assistant", "one", timestamp=stamp))
+    manager.append(Message("user", "second", timestamp=stamp))
+    manager.append(Message("assistant", call, timestamp=stamp))
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    _current_log_var.reset(token)
+    assert capsys.readouterr().out.count("may have changed files") == 1
+
+
+def test_a_compacted_turn_with_equal_timestamps_starts_at_the_removed_part():
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    history = [
+        Message("user", "first", timestamp=stamp),
+        Message("assistant", "one", timestamp=stamp),
+        Message("user", "second", timestamp=stamp),
+        Message("assistant", "two", timestamp=stamp),
+        Message("assistant", "three", timestamp=stamp),
+    ]
+    notice = Message("system", "only in the view")
+    turn = stamp.strftime("%Y%m%dT%H%M%S%f")
+    find = file_history.turn_compacted_away
+    assert find(history, [notice, history[-1]]) == (turn, 4)
+    assert find(history, history[-2:]) == (turn, 3)
+    assert find(history, [notice]) is None
+
+
 def test_turns_of_tail_cuts_only_the_turn_it_enters():
     u1, a1, u2, a2 = (
         Message("user", "one"),
@@ -550,6 +730,72 @@ def test_undo_asks_in_a_terminal_but_never_on_the_servers(
 
     assert len(asked) == (0 if server else 1)
     assert file.read_text() == ("after\n" if server else "before\n")
+
+
+def test_undo_shows_the_differences_before_it_asks_again(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+
+    file, new, binary = (tmp_path / n for n in ("a.txt", "new.txt", "b.bin"))
+    file.write_text("keep\nbefore\n")
+    binary.write_bytes(b"\0old")
+    write_text_preserving_original(
+        file, "keep\nafter \x1b[31mred\n" + "x" * 9000, newline="\n"
+    )
+    write_text_preserving_original(
+        new, "".join(f"line {n}\n" for n in range(500)), newline="\n"
+    )
+    write_text_preserving_original(binary, "text\n", newline="\n")
+    answers = iter(["d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "-before" in out and "+after" in out
+    assert "\x1b" not in out  # the file's own escape sequences don't reach the terminal
+    assert "+line 0" in out and "+line 499" not in out and "more line(s)" in out
+    assert "cannot be shown" in out
+    assert "+xxx" in out and "x" * 600 not in out  # e.g. a minified file
+    assert next(answers, None) is None  # asked again after showing them
+    assert file.read_text().startswith("keep\nafter")  # "n": nothing taken back
+
+
+def test_undo_differences_keep_tabs_readable_and_can_be_stopped(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands import session
+    from gptme.util import interrupt
+
+    interrupt.clear_interruptible()  # an earlier test in this worker may leave it on
+    file, empty = tmp_path / "Makefile", tmp_path / "empty.txt"
+    file.write_text("all:\n")
+    write_text_preserving_original(file, "all:\n\tmake x\n", newline="\n")
+    write_text_preserving_original(empty, "", newline="\n")
+    answers = iter(["d", "d", "n"])
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda q: next(answers))
+    monkeypatch.setattr("gptme.config.trust.can_prompt", lambda: True)
+    real, calls = file_history.diff_lines, []
+
+    def diff_lines(*args):
+        calls.append(interrupt._interruptible_var.get())
+        if len(calls) == 3:  # Ctrl-C while the second "d" compares the files
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(file_history, "diff_lines", diff_lines)
+    session._offer_take_back(manager.logdir, current_turn(manager))
+
+    out = capsys.readouterr().out
+    assert "+    make x" in out and "x09" not in out
+    assert "an empty file" in out
+    assert "Stopped showing" in out
+    assert calls == [True] * 3  # Ctrl-C is only heard while this is set
+    assert not interrupt._interruptible_var.get()
+    assert next(answers, None) is None  # asked again after the stop
+    assert file.read_text() == "all:\n\tmake x\n"
 
 
 def test_undoing_several_turns_offers_each_despite_the_age_limit(

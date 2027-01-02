@@ -13,7 +13,10 @@ from ..checkpoint import (
     diff_checkpoint,
     list_checkpoints,
     restore_checkpoint,
+    uncommitted_note,
+    untracked_note,
 )
+from ..util.clock import format_stored
 from .base import CommandContext, command
 
 
@@ -91,6 +94,8 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
                 f"Checkpoint created: {record.head_sha[:12]} "
                 f"(session={record.session_id})"
             )
+        if include_dirty and (note := uncommitted_note(target)):
+            print(note)
         return
 
     if subcommand == "list":
@@ -117,7 +122,7 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
         print(f"{'#':>3}  {'Session':<14}  {'Timestamp':<20}  {'HEAD':<12}  Workspace")
         for i, record in enumerate(records, start=1):
             marker = " *" if record.head_sha == current_sha else ""
-            ts = record.timestamp[:19].replace("T", " ")
+            ts = format_stored(record.timestamp)
             print(
                 f"{i:>3}  {record.session_id:<14}  {ts:<20}  "
                 f"{record.head_sha[:12]:<12}  {record.workspace}{marker}"
@@ -131,13 +136,18 @@ def cmd_checkpoint(ctx: CommandContext) -> None:
             return
         try:
             output = diff_checkpoint(target, args[0])
+            note = untracked_note(target)
         except (CheckpointError, OSError) as exc:
             print(f"checkpoint: {exc}")
             return
         if output:
             print(output, end="")
+        elif note:
+            print("No changes to tracked files since checkpoint.")
         else:
             print("No changes since checkpoint.")
+        if note:
+            print(note)
         return
 
     if subcommand == "restore":

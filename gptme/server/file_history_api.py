@@ -6,7 +6,6 @@ The records live in the conversation's own log directory
 that this conversation has changed.
 """
 
-import difflib
 import logging
 import re
 from pathlib import Path
@@ -31,7 +30,6 @@ logger = logging.getLogger(__name__)
 file_history_api = flask.Blueprint("file_history_api", __name__)
 
 _TURN_ID = re.compile(r"\d{8}T\d{12}")
-_MAX_DIFF_BYTES = 200_000
 _MAX_DIFF_LINES = 400
 
 
@@ -58,6 +56,10 @@ class TurnFileChanges(BaseModel):
     commands: list[str] = Field(
         ..., description="Commands that may have changed files and can't be undone"
     )
+    prompt_compacted: bool = Field(
+        False,
+        description="The compacted chat begins within this turn, without its user message",
+    )
 
 
 class FileChangesResponse(BaseModel):
@@ -82,26 +84,9 @@ def _display(path: Path, workspace: Path) -> str:
 
 
 def _diff(logdir: Path, turn: str, path: Path) -> str | None:
-    """Diff from the kept version to the file now; None if not text or not readable."""
-    try:
-        before = file_history.kept_bytes(logdir, turn, path)
-        try:
-            with file_history.open_regular(path) as f:
-                after = f.read(_MAX_DIFF_BYTES + 1)
-        except FileNotFoundError:
-            after = b""
-        if max(len(before), len(after)) > _MAX_DIFF_BYTES or b"\0" in before + after:
-            return None
-        lines = difflib.unified_diff(
-            before.decode().splitlines(),
-            after.decode().splitlines(),
-            "before",
-            "after",
-            lineterm="",
-        )
-        return "\n".join(list(lines)[:_MAX_DIFF_LINES])
-    except (OSError, KeyError, ValueError):  # one lost copy must not hide the others
-        return None
+    """The first lines of the diff from the kept version to the file now."""
+    lines = file_history.diff_lines(logdir, turn, path)
+    return None if lines is None else "\n".join(lines[:_MAX_DIFF_LINES])
 
 
 def _turn_changes(
@@ -144,7 +129,8 @@ def _turn_changes(
         turn=turn,
         message_timestamp=timestamp,
         files=files,
-        commands=file_history.commands_in_turn(manager.log.messages, turn),
+        commands=file_history.commands_in_turn(manager.history_log.messages, turn),
+        prompt_compacted=False,  # the list knows
     )
 
 
@@ -156,9 +142,10 @@ def _load(conversation_id: str) -> LogManager | None:
 
 
 def _turns(manager: LogManager) -> list[tuple[str, str]]:
+    # Not ``starts_turn``: older versions kept files under a checkpoint request's id.
     return [
         (m.timestamp.strftime("%Y%m%dT%H%M%S%f"), isoformat_with_offset(m.timestamp))
-        for m in manager.log.messages
+        for m in manager.history_log.messages
         if m.role == "user" and not is_message_command(m.content)
     ]
 
@@ -183,6 +170,9 @@ def list_file_changes(conversation_id: str):
             for turn, timestamp in _turns(manager)
             if (found := _turn_changes(manager, turn, timestamp, turn == wanted))
         ]
+        begins_in = file_history.turn_at_view_start(manager)
+        for found in turns:
+            found.prompt_compacted = found.turn == begins_in
         return flask.jsonify(FileChangesResponse(turns=turns).model_dump())
     except Exception as e:
         logger.exception("Error listing file changes")

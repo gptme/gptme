@@ -364,7 +364,160 @@ def test_restore_accepts_four_char_sha_prefix(clean_repo):
     assert _git(clean_repo, "rev-parse", "HEAD") == first.head_sha
 
 
+def test_sha_names_a_commit_that_was_checkpointed_twice(clean_repo):
+    first, _ = create_checkpoint(clean_repo)
+    assert first is not None
+    (clean_repo / "README.md").write_text("v2\n")
+    _git(clean_repo, "commit", "-qam", "v2")
+    create_checkpoint(clean_repo)
+    restore_checkpoint(clean_repo, "1")
+    again, _ = create_checkpoint(clean_repo)
+    assert again is not None
+    _git(clean_repo, "reset", "-q", "--hard", "HEAD@{1}")
+
+    for identifier in (first.head_sha, first.head_sha[:12]):
+        assert "+v2" in diff_checkpoint(clean_repo, identifier)
+    restore_checkpoint(clean_repo, first.head_sha)
+    assert _git(clean_repo, "rev-parse", "HEAD") == first.head_sha
+
+
 # --- diff_checkpoint ---
+
+
+def _checkpoint(surface: str, repo: Path, capsys, *args: str) -> tuple[str, str]:
+    """Run a checkpoint command as the CLI or in a chat; return (stdout, stderr)."""
+    if surface == "cli":
+        result = CliRunner().invoke(checkpoint_main, [*args, str(repo)])
+        return result.stdout, result.stderr
+    manager = MagicMock()
+    manager.workspace = repo
+    capsys.readouterr()
+    list(handle_cmd(f"/checkpoint {' '.join(args)}", manager))
+    captured = capsys.readouterr()
+    return captured.out, captured.err
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_diff_names_new_files(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    out, _ = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert out == "No changes since checkpoint.\n"
+
+    (clean_repo / "new.py").write_text("x = 1\n")
+    (clean_repo / "né w.py").write_text("x = 1\n", encoding="utf-8")
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "No changes since checkpoint" not in out
+    assert "Untracked files, not in the diff: new.py, né w.py" in out + err
+
+    # On the command line the diff can be piped into a patch file.
+    (clean_repo / "README.md").write_text("edited\n")
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "+edited" in out
+    assert "new.py" in (err if surface == "cli" else out)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_diff_survives_an_unreadable_file_name(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    (clean_repo / "README.md").write_text("edited\n")
+    with open(os.fsencode(clean_repo) + b"/caf\xe9", "wb"):
+        pass
+    out, err = _checkpoint(surface, clean_repo, capsys, "diff", "1")
+    assert "+edited" in out
+    assert "could not be listed" in out + err
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_restore_names_the_untracked_files_it_deletes(clean_repo, capsys, surface):
+    create_checkpoint(clean_repo)
+    # The checkpoint does not ignore secret.env yet, so restoring it deletes that too.
+    (clean_repo / ".gitignore").write_text("secret.env\n")
+    _git(clean_repo, "add", ".gitignore")
+    _git(clean_repo, "commit", "-qm", "ignore")
+    (clean_repo / "secret.env").write_text("x\n")
+    (clean_repo / "scratch").mkdir()
+    (clean_repo / "scratch" / "né w.py").write_text("x = 1\n", encoding="utf-8")
+    nested = clean_repo / "nested"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+
+    out, err = _checkpoint(surface, clean_repo, capsys, "restore", "1")
+    assert "also deletes untracked files: scratch/né w.py\n" in out + err
+    assert "ignored now can be deleted too" in out + err
+    assert (clean_repo / "scratch" / "né w.py").exists()
+
+    out, _ = _checkpoint(surface, clean_repo, capsys, "restore", "1", "--include-dirty")
+    assert "Deleted untracked files: scratch/né w.py, secret.env\n" in out
+    assert not (clean_repo / "scratch").exists()
+    assert not (clean_repo / "secret.env").exists()
+    # git clean -fd keeps a repository of its own, so it is not named.
+    assert (nested / ".git").is_dir()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+def test_restore_says_when_it_cannot_list_untracked_files(clean_repo):
+    create_checkpoint(clean_repo)
+    unreadable = os.fsencode(clean_repo) + b"/caf\xe9"
+    with open(unreadable, "wb"):
+        pass
+    with pytest.raises(CheckpointError, match="could not be listed"):
+        restore_checkpoint(clean_repo, "1")
+    assert os.path.exists(unreadable)
+    message = restore_checkpoint(clean_repo, "1", include_dirty=True)
+    assert "could not be listed" in message
+    assert not os.path.exists(unreadable)
+
+
+def test_restore_names_no_files_when_it_deletes_none(clean_repo):
+    create_checkpoint(clean_repo)
+    (clean_repo / "README.md").write_text("edited\n")
+    for identifier in ("1", "99"):
+        with pytest.raises(CheckpointError, match="--include-dirty") as exc:
+            restore_checkpoint(clean_repo, identifier)
+        assert "delete" not in str(exc.value)
+    assert "ntracked" not in restore_checkpoint(clean_repo, "1", include_dirty=True)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder whose files cannot be deleted",
+)
+def test_restore_that_fails_halfway_names_what_it_deleted(clean_repo):
+    create_checkpoint(clean_repo)
+    (clean_repo / "gone.txt").write_text("x\n")
+    locked = clean_repo / "locked"
+    locked.mkdir()
+    (locked / "kept.txt").write_text("x\n")
+    locked.chmod(0o500)
+    try:
+        with pytest.raises(CheckpointError, match="git clean -fd failed") as exc:
+            restore_checkpoint(clean_repo, "1", include_dirty=True)
+    finally:
+        locked.chmod(0o700)
+    assert str(exc.value).endswith("Deleted untracked files: gone.txt")
+    assert (locked / "kept.txt").exists()
+
+
+@pytest.mark.parametrize("surface", ["cli", "chat"])
+def test_create_says_uncommitted_changes_are_not_saved(dirty_repo, capsys, surface):
+    out, err = _checkpoint(surface, dirty_repo, capsys, "create")
+    assert "without them" in out + err
+    for _ in range(2):  # the second time, this commit already has a checkpoint
+        out, _err = _checkpoint(
+            surface, dirty_repo, capsys, "create", "--include-dirty"
+        )
+        assert "Uncommitted changes are not saved" in out
+
+    _git(dirty_repo, "add", "-A")
+    _git(dirty_repo, "commit", "-qm", "all of it")
+    out, _err = _checkpoint(surface, dirty_repo, capsys, "create", "--include-dirty")
+    assert "Checkpoint created" in out
+    assert "not saved" not in out
 
 
 def test_diff_checkpoint_shows_changes(clean_repo):
@@ -408,6 +561,76 @@ def test_checkpoint_in_a_folder_with_a_non_ascii_name(clean_repo, cp1252_locale)
     record, _ = create_checkpoint(repo)
     assert record is not None
     assert record.workspace == str(repo.resolve())
+
+
+def _ignore_from_now_on(repo, name):
+    _git(repo, "rm", "-rq", name)
+    (repo / ".gitignore").write_text(f"{name}\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore it")
+
+
+@pytest.mark.parametrize("now", ["same path", "file for a folder"])
+def test_restore_does_not_overwrite_an_ignored_file(clean_repo, now):
+    """Git calls the tree clean, but the checkpoint has an older version."""
+    old = clean_repo / "conf" / "local [1].cfg"
+    old.parent.mkdir()
+    old.write_text("old\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "tracked")
+    create_checkpoint(clean_repo)
+    _ignore_from_now_on(clean_repo, "conf")
+    if now == "same path":
+        old.parent.mkdir(exist_ok=True)
+        new = old
+    else:
+        new = clean_repo / "conf"
+    new.write_text("new\n")
+    head = _git(clean_repo, "rev-parse", "HEAD")
+
+    with pytest.raises(CheckpointError, match="would overwrite them: conf"):
+        restore_checkpoint(clean_repo, "1")
+    assert new.read_text() == "new\n"
+    assert _git(clean_repo, "rev-parse", "HEAD") == head
+
+    restore_checkpoint(clean_repo, "1", include_dirty=True)
+    assert old.read_text() == "old\n"
+
+
+def test_restore_swaps_a_tracked_folder_and_file_without_asking(clean_repo):
+    """Nothing untracked is in the way, so nothing can be lost."""
+    (clean_repo / "x").mkdir()
+    (clean_repo / "x" / "y").write_text("old\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "folder")
+    create_checkpoint(clean_repo)
+    _git(clean_repo, "rm", "-rq", "x")
+    (clean_repo / "x").write_text("a file now\n")
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "file")
+    create_checkpoint(clean_repo)
+
+    restore_checkpoint(clean_repo, "1")
+    assert (clean_repo / "x" / "y").read_text() == "old\n"
+    restore_checkpoint(clean_repo, "2")
+    assert (clean_repo / "x").read_text() == "a file now\n"
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file name that is not text"
+)
+def test_restore_brings_back_a_file_with_an_unreadable_name(clean_repo):
+    raw = os.fsencode(clean_repo) + b"/caf\xe9"
+    with open(raw, "wb"):
+        pass
+    _git(clean_repo, "add", ".")
+    _git(clean_repo, "commit", "-q", "-m", "add")
+    create_checkpoint(clean_repo)
+    _git(clean_repo, "rm", "-q", "caf*")
+    _git(clean_repo, "commit", "-q", "-m", "remove")
+
+    restore_checkpoint(clean_repo, "1")
+    assert os.path.exists(raw)
 
 
 # --- CLI ---
@@ -549,7 +772,7 @@ def test_failed_inspection_refuses_operations(
             if failure == "decode":
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
             return subprocess.CompletedProcess(
-                command, 128, "", "synthetic query error"
+                command, 128, b"", b"synthetic query error"
             )
         return real_run(command, *args, **kwargs)
 
@@ -604,7 +827,7 @@ def test_invalid_inspection_output_refuses_operations(
         if kind in {"reset", "clean"}:
             mutations.append(command)
         if kind == query:
-            return subprocess.CompletedProcess(command, 0, output, "")
+            return subprocess.CompletedProcess(command, 0, output.encode(), b"")
         return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(checkpoint.subprocess, "run", invalid_query)
@@ -640,9 +863,11 @@ def test_unusable_metadata_is_not_a_clean_or_non_git_workspace(clean_repo, damag
 
 def test_unborn_repository_refuses_checkpoint(tmp_path):
     _git(tmp_path, "init", "-q")
-    assert classify(tmp_path).kind == "inspection_failed"
-    with pytest.raises(CheckpointError, match="inspection"):
-        create_checkpoint(tmp_path)
+    assert classify(tmp_path).kind == "no_commits"
+    with pytest.raises(CheckpointError, match="no commits yet"):
+        create_checkpoint(tmp_path, include_dirty=True)
+    with pytest.raises(CheckpointError, match="no commits yet"):
+        restore_checkpoint(tmp_path, "1", include_dirty=True)
     assert not get_ledger_path(tmp_path).exists()
 
 

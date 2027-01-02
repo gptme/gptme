@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from collections.abc import Iterator
+from copy import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -180,10 +181,39 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     previous = get_config()
     set_config(config)
     try:
+        from ..tools import resolve_tool_allowlist_spec
+        from ..tools._allowlist import (
+            excludes_complete,
+            is_tool_file_path,
+            relative_spec_additions,
+            relative_tool_selector,
+        )
+        from ..tools.base import load_from_file
+
+        try:
+            if spec := relative_tool_selector(chat_config.tools):
+                # Check what init_tools() makes of a saved +x/-x selection. The
+                # conversation's own config keeps the selection.
+                chat_config = copy(chat_config)
+                chat_config.tools, _ = resolve_tool_allowlist_spec(
+                    spec,
+                    interactive=chat_config.interactive,
+                    include_mcp=False,
+                    strict=False,
+                )
+                if (
+                    not chat_config.interactive
+                    and not excludes_complete(spec)
+                    and "complete" not in chat_config.tools
+                ):
+                    chat_config.tools.append("complete")
+                # init_tools() skips a tool the selector adds that cannot run
+                # here by the names after the sign, not the raw "+x" entry.
+                chat_config._saved_tools = relative_spec_additions(spec)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         if error := _unknown_tool_error(chat_config):
             return error
-        from ..tools._allowlist import is_tool_file_path
-        from ..tools.base import load_from_file
 
         for entry in chat_config.tools or []:
             if not is_tool_file_path(entry):
@@ -241,8 +271,13 @@ def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
     return flask.jsonify({"error": error}), 400
 
 
-def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+def _init_request_tools(
+    chat_config: ChatConfig, requested: list[str] | None = None
+) -> tuple[flask.Response, int] | None:
     """Set this request thread's config and initialize its tool registry.
+
+    ``requested`` is a tool list sent with the request, used instead of the
+    conversation's own.
 
     A saved ``chat.tools`` entry naming an unknown tool is a client config
     error, reported as a 400 like the message route, not a 500.
@@ -258,7 +293,10 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     set_config(config)
     clear_tools()
     try:
-        if SessionManager.restricts_tools():
+        if requested is not None:
+            # A list sent with the request is never a saved one.
+            init_tools(SessionManager.clamp_to_server_tools(requested), saved_tools=())
+        elif SessionManager.restricts_tools():
             # Cut to --tools, the list no longer equals the saved one: name that.
             init_tools(
                 SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -885,6 +923,8 @@ class ErrorEvent(BaseEvent):
 
     error: str
     code: NotRequired[str]
+    # The text the reply had before it broke off, as saved in the conversation.
+    message: NotRequired[MessageDict]
 
 
 class ConfigChangedEvent(BaseEvent):

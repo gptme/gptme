@@ -30,6 +30,7 @@ from gptme.eval.run import (
 )
 from gptme.eval.suites import suites, tests_map
 from gptme.eval.types import CaseResult, EvalResult, ModelConfig, Status
+from gptme.llm.models import get_model
 from gptme.message import Message
 
 # importlib.import_module returns the actual module object from sys.modules,
@@ -39,6 +40,7 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
 
 if TYPE_CHECKING:
     from gptme.eval.types import EvalSpec
+    from gptme.tools import ToolFormat
 
 
 def test_no_duplicate_test_names():
@@ -676,7 +678,10 @@ def test_eval(test):
     See pytest_generate_tests() below.
     """
     provider = _detect_model()
-    agent = GPTMe(provider)
+    # The format a user gets by default. GPTMe alone defaults to markdown, which a
+    # tool-format model (gpt-6-luna) answers with "I'll read the file" and no call.
+    tool_format = get_model(provider).default_tool_format or "markdown"
+    agent = GPTMe(provider, tool_format=cast("ToolFormat", tool_format))
     result = execute(test, agent, timeout=30, parallel=False)
     assert result.results
     assert all(case.passed for case in result.results)

@@ -35,9 +35,9 @@ name = {name}
 
 [prompt]
 files = [
-  "README.md",
+  {readme},
   "AGENTS.md",
-  "gptme.toml"
+  {config}
 ]
 
 [lessons]
@@ -186,8 +186,22 @@ def _toml_string(value: str) -> str:
     return tomlkit.string(value).as_string()
 
 
-def _create_directory(path: Path, *, target: Path) -> None:
-    """Create scaffold directories without following existing directory links."""
+def _render_gptme_toml(name: str, readme: str, config_path: str) -> str:
+    """The scaffold's config, listing ``config_path`` as its own prompt file.
+
+    Prompt files are looked up from the project root, so a config kept in
+    ``.github/`` names itself there. Each value is quoted on its own, which keeps
+    a project name that looks like a path from being rewritten.
+    """
+    return GPTME_TOML_TEMPLATE.format(
+        name=_toml_string(name),
+        readme=_toml_string(readme),
+        config=_toml_string(config_path),
+    )
+
+
+def _find_obstacle(path: Path, *, target: Path) -> tuple[str, Path] | None:
+    """First component of ``path`` below ``target`` that is no plain directory."""
     current = target
     for part in path.relative_to(target).parts:
         current = current / part
@@ -200,16 +214,26 @@ def _create_directory(path: Path, *, target: Path) -> None:
             # The component does not exist yet, so it cannot be a link.
             continue
         if stat.S_ISLNK(component_stat.st_mode):
-            raise click.ClickException(
-                f"Refusing to write through symlink directory: {current}"
-            )
+            return "symlink", current
         # Path.is_junction() only exists on Python 3.12+. lstat exposes this
         # tag on Windows on every supported Python, including 3.11.
         reparse_tag = getattr(component_stat, "st_reparse_tag", 0)
         if reparse_tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003):
-            raise click.ClickException(
-                f"Refusing to write through junction directory: {current}"
-            )
+            return "junction", current
+        if not stat.S_ISDIR(component_stat.st_mode):
+            return "file", current
+    return None
+
+
+def _create_directory(path: Path, *, target: Path) -> None:
+    """Create scaffold directories without following existing directory links."""
+    if obstacle := _find_obstacle(path, target=target):
+        kind, found = obstacle
+        if kind == "file":
+            raise click.ClickException(f"Not a directory: {found}")
+        raise click.ClickException(
+            f"Refusing to write through {kind} directory: {found}"
+        )
     path.mkdir(parents=True, exist_ok=True)
 
 
@@ -250,8 +274,36 @@ def _write_file_atomic(path: Path, content: str, *, newline: str | None = None) 
         raise
 
 
-def _create_file(path: Path, content: str, *, target: Path) -> None:
-    """Create a file with given content."""
+def _existing_readme(target: Path) -> str | None:
+    """Name of an existing plain-text README, in any case."""
+    text_suffixes = {"", ".md", ".markdown", ".rst", ".txt", ".adoc", ".org"}
+    names = sorted(
+        p.name
+        for p in target.iterdir()
+        if p.stem.lower() == "readme"
+        and p.suffix.lower() in text_suffixes
+        and p.is_file()
+    )
+    markdown = (n for n in names if n.lower() == "readme.md")
+    return next(markdown, next(iter(names), None))
+
+
+def _create_file(
+    path: Path, content: str, *, target: Path, overwrite: bool = True
+) -> None:
+    """Create a file with given content, or keep the one that is there."""
+    if not overwrite:
+        # lexists: a dangling symlink is the user's too, and must not be written through.
+        if os.path.lexists(path):
+            click.echo(f"  Kept {path.relative_to(target)} (already exists)")
+            return
+        if obstacle := _find_obstacle(path.parent, target=target):
+            kind, found = obstacle
+            click.echo(
+                f"  Skipped {path.relative_to(target)} "
+                f"({found.relative_to(target)} is a {kind})"
+            )
+            return
     _create_directory(path.parent, target=target)
     if path.is_symlink():
         # Replace the link itself: writing through it would overwrite the
@@ -277,6 +329,7 @@ def _scaffold_project(
     with_lessons: bool = False,
     with_skills: bool = False,
     template_repo: str | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Create the project scaffold.
 
@@ -292,6 +345,7 @@ def _scaffold_project(
         with_lessons: Create lessons/ directory.
         with_skills: Create skills/ directory.
         template_repo: Custom template repository (org/repo).
+        overwrite: Replace existing files instead of keeping them.
 
     Returns:
         Path to the created project.
@@ -319,27 +373,47 @@ def _scaffold_project(
 
     for subdir in dirs:
         if subdir in ("tasks", ".github/workflows"):
-            _create_directory(target / subdir, target=target)
-        else:
+            # Without overwrite, a link or file in the way is kept as it is.
+            if overwrite or not _find_obstacle(target / subdir, target=target):
+                _create_directory(target / subdir, target=target)
+        elif overwrite or not os.path.lexists(target / subdir):
             # These directories receive no scaffold files. Existing directory
             # links are safe to leave in place; only write paths need guarding.
             (target / subdir).mkdir(parents=True, exist_ok=True)
 
-    # Project files
-    _create_file(
-        target / "gptme.toml",
-        GPTME_TOML_TEMPLATE.format(name=_toml_string(name)),
-        target=target,
-    )
+    # Project files. A project with a README.rst keeps it as its only README.
+    readme = _existing_readme(target) or "README.md"
+    github_toml = target / ".github" / "gptme.toml"
+    if github_toml.is_file() and not (target / "gptme.toml").exists():
+        # gptme reads this one only while there is none in the root, so a root
+        # file would shadow the project's config instead of replacing it.
+        _create_file(
+            github_toml,
+            _render_gptme_toml(name, readme, ".github/gptme.toml"),
+            target=target,
+            # A linked .github is shared with other projects: keep its config.
+            overwrite=overwrite
+            and not _find_obstacle(github_toml.parent, target=target),
+        )
+    else:
+        _create_file(
+            target / "gptme.toml",
+            _render_gptme_toml(name, readme, "gptme.toml"),
+            target=target,
+            overwrite=overwrite,
+        )
     _create_file(
         target / "AGENTS.md",
         AGENTS_MD_TEMPLATE.format(name=name, description=description),
         target=target,
+        overwrite=overwrite,
     )
     _create_file(
-        target / "README.md",
+        target / readme,
         README_TEMPLATE.format(name=name, description=description),
         target=target,
+        # The template is Markdown: never write it into a README.rst.
+        overwrite=overwrite and Path(readme).suffix.lower() == ".md",
     )
     if with_tasks:
         _create_file(
@@ -348,17 +422,25 @@ def _scaffold_project(
                 date=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             ),
             target=target,
+            overwrite=overwrite,
         )
 
     # Symlink CLAUDE.md -> AGENTS.md
     agents_path = target / "AGENTS.md"
     claude_path = target / "CLAUDE.md"
-    if claude_path.is_symlink() and not claude_path.exists():
+    if overwrite and claude_path.is_symlink() and not claude_path.exists():
         # Dangling link: replace the link itself (never write through it, the
         # target may be outside the project) so CLAUDE.md is readable again.
         logger.warning("Replacing dangling symlink: %s", claude_path)
         claude_path.unlink()
-    if not claude_path.exists():
+    if os.path.lexists(claude_path):
+        reason = (
+            "dangling symlink"
+            if claude_path.is_symlink() and not claude_path.exists()
+            else "already exists"
+        )
+        click.echo(f"  Kept {claude_path.name} ({reason})")
+    else:
         try:
             claude_path.symlink_to("AGENTS.md")
             click.echo(f"  Created {claude_path.name} -> AGENTS.md")
@@ -394,7 +476,7 @@ jobs:
         pip install gptme
         gptme --version
 """
-        _create_file(ci_file, ci_content, target=target)
+        _create_file(ci_file, ci_content, target=target, overwrite=overwrite)
 
     # Optional: Makefile
     if with_makefile:
@@ -410,7 +492,9 @@ format:
 typecheck:
 \tmypy .
 """
-        _create_file(target / "Makefile", makefile_content, target=target)
+        _create_file(
+            target / "Makefile", makefile_content, target=target, overwrite=overwrite
+        )
 
     return target
 
@@ -615,7 +699,7 @@ def _scaffold_from_template(
 
 @click.command(
     name="init",
-    help="Create a new gptme project scaffold.",
+    help="Create a gptme project, or add what is missing to an existing one.",
     context_settings={"auto_envvar_prefix": "GPTME"},
 )
 @click.argument(
@@ -675,7 +759,7 @@ def _scaffold_from_template(
 @click.option(
     "--force",
     is_flag=True,
-    help="Overwrite existing files.",
+    help="Overwrite existing files instead of keeping them.",
 )
 def main(
     path: Path | None,
@@ -692,7 +776,8 @@ def main(
     """Create a new gptme project scaffold.
 
     Creates a minimal project structure with gptme configuration,
-    agent instructions, and standard directories.
+    agent instructions, and standard directories. In an existing project,
+    only what is missing is added.
 
     Examples:
 
@@ -742,16 +827,28 @@ def main(
             raise click.ClickException(
                 f"Target {target} exists and is not a directory."
             )
-        target_is_nonempty = target_exists and any(target.iterdir())
+        # A fresh `git init` leaves only .git, which init never writes to.
+        target_is_nonempty = target_exists and any(
+            p.name != ".git" for p in target.iterdir()
+        )
     except OSError as e:
         raise click.ClickException(f"Cannot inspect {target}: {e.strerror or e}") from e
-    if target_is_nonempty:
-        if not force:
+    # Protect even an empty home (or one containing only .git).
+    # expanduser: Path.home() raises for a user without a home directory.
+    if not force and target == Path(os.path.expanduser("~")).resolve():
+        raise click.ClickException(
+            f"{target} is your home directory. Run `gptme init my-project` "
+            "to create a project in a new directory."
+        )
+    if target_is_nonempty and force:
+        click.echo(f"Overwriting files in {target}...")
+    elif target_is_nonempty:
+        if template_repo:
             raise click.ClickException(
                 f"Target directory {target} already exists and is not empty. "
-                "Use --force to overwrite existing files."
+                "Use --force to overwrite the files that are also in the template."
             )
-        click.echo(f"Overwriting files in {target}...")
+        click.echo(f"Adding missing project files to {target}...")
     else:
         try:
             target.mkdir(parents=True, exist_ok=True)
@@ -775,6 +872,7 @@ def main(
             with_lessons=lessons,
             with_skills=skills,
             template_repo=template_repo,
+            overwrite=force,
         )
     except Exception as e:
         raise click.ClickException(str(e)) from e

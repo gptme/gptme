@@ -156,7 +156,7 @@ def _is_multi_frame(path: Path) -> bool:
 def _para_to_md(para: DocxParagraph) -> str:
     """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
-    Headings become ``#``, list paragraphs ``-``, bold and italic runs
+    Headings become ``#``, bullets ``-``, numbers literal labels, bold and italic runs
     ``**text**`` and ``*text*``; every other character stays literal. Links
     contribute their label, not their target. A paragraph without text becomes
     an empty line.
@@ -177,8 +177,13 @@ def _para_to_md(para: DocxParagraph) -> str:
         inline,
         flags=re.MULTILINE,
     )
+    # Keep all numbers literal: Markdown renumbers adjacent restarted/sublevel lists.
+    number = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", para.number)
     if para.heading:
-        return "#" * para.heading + " " + inline
+        return "#" * para.heading + " " + (number + " " if number else "") + inline
+
+    if number:
+        return number + " " + inline
     if para.is_list:
         # Structural indentation keeps every continuation block in this item;
         # the character references above preserve its literal Word whitespace.
@@ -960,7 +965,8 @@ def _docx_to_text(src: Path, *, markdown: bool) -> str:
         if markdown and lines:
             lines.append("")
         if isinstance(block, DocxParagraph):
-            lines.append(_para_to_md(block) if markdown else block.text)
+            number = f"{block.number} " if block.number and block.text.strip() else ""
+            lines.append(_para_to_md(block) if markdown else number + block.text)
         elif markdown and block:
             rows = [_markdown_table_row(row) for row in block]
             separator = "| " + " | ".join(["---"] * len(block[0])) + " |"
@@ -1008,6 +1014,21 @@ def _docx_expanded_size_error(src: Path) -> str | None:
     )
 
 
+def _reads_built_in(src: Path) -> bool:
+    """Whether our own reader converts this document, not LibreOffice."""
+    # LibreOffice keeps more of a text document than our reader does.
+    return is_document(src) and not (
+        src.suffix.lower() == ".odt" and get_availability().libreoffice
+    )
+
+
+def _package_size_error(src: Path) -> str | None:
+    """Why this document is too large to convert to text, if it is."""
+    if src.suffix.lower() == ".docx" or not _reads_built_in(src):
+        return _docx_expanded_size_error(src)
+    return None
+
+
 class DocumentToTextConverter(Converter):
     """Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice."""
 
@@ -1048,11 +1069,8 @@ class DocumentToTextConverter(Converter):
         avail = get_availability()
         warnings: list[str] = []
         suffix = src.suffix.lower()
-        # LibreOffice keeps more of a text document than our reader does.
-        built_in = is_document(src) and not (suffix == ".odt" and avail.libreoffice)
-        if (suffix == ".docx" or not built_in) and (
-            error := _docx_expanded_size_error(src)
-        ):
+        built_in = _reads_built_in(src)
+        if error := _package_size_error(src):
             return ConversionResult(False, None, self.name, error=error)
 
         if built_in:
@@ -1392,6 +1410,7 @@ def convert_file(
 def _show_document(src: Path) -> Message:
     # Loads gptme.config, which `gptme-convert --help` has no use for.
     from ..util.context import document_as_codeblock
+    from ..util.screen_text import shorten_for_screen
 
     if error := _source_error(src):
         return Message("system", f"Error: {error}")
@@ -1407,9 +1426,10 @@ def _show_document(src: Path) -> Message:
             "system", attached_scan_note(src, document_to_text(src)), files=[src]
         )
     text = document_as_codeblock(src)
-    if "[Content truncated from " in text[-200:]:
-        text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
-    return Message("system", text)
+    shown = shorten_for_screen(text)
+    return Message(
+        "system", text, terminal_display_content=shown if shown != text else None
+    )
 
 
 def _is_plain_text(src: Path) -> bool:

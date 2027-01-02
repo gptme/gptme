@@ -56,6 +56,7 @@ from ..util.workspace import (
 )
 from ._required_args import missing_required, missing_required_error
 from ._results import describe_error, no_result_message, tool_result_message
+from ._results import unanswered_call_ids as unanswered_call_ids
 from ._xml_calls import iter_xml_blocks, trim_content
 
 if TYPE_CHECKING:
@@ -710,6 +711,7 @@ class ToolSpec:
     hooks: dict[str, tuple[str, HookFunc, int]] = field(default_factory=dict)
     commands: dict[str, Callable] = field(default_factory=dict)
     text_only: bool = False
+    source_path: Path | None = field(default=None, compare=False, repr=False)
 
     def __init__(
         self,
@@ -734,6 +736,7 @@ class ToolSpec:
         hooks: dict[str, tuple[str, HookFunc, int]] | None = None,
         commands: dict[str, Callable] | None = None,
         text_only: bool = False,
+        source_path: Path | None = None,
     ):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "desc", desc)
@@ -760,6 +763,7 @@ class ToolSpec:
         object.__setattr__(self, "hooks", hooks or {})
         object.__setattr__(self, "commands", commands or {})
         object.__setattr__(self, "text_only", text_only)
+        object.__setattr__(self, "source_path", source_path)
 
     @staticmethod
     def _normalize_functions(
@@ -1359,8 +1363,13 @@ class ToolUse:
                         tool_format=self._format,
                     )
 
+                    # A ValueError is how a tool rejects a call; its text is the
+                    # result below. Anything else may be a bug: show where.
+                    if type(e) is ValueError and not execution_completed:
+                        logger.debug("tool rejected the call", exc_info=True)
+                    else:
+                        logger.exception(e)
                     # if we are testing, raise the exception
-                    logger.exception(e)
                     if "pytest" in globals():
                         raise e
                     # Only attribute the error to this call_id if no real result
@@ -1674,7 +1683,7 @@ class ToolUse:
             after = 0
             for tooluse in tool_use_nodes:
                 after = cls._find_tag(content, "tool-use", after) or after
-                for child in tooluse:
+                for child in tooluse.iterchildren(_lxml_etree.Element):  # no comments
                     tool_name = child.tag
                     args = list(child.attrib.values())
                     # Use itertext() to capture text across child elements
@@ -1969,7 +1978,10 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         ) from err
 
     # Discover ToolSpec instances in the imported module
-    tools = list(_iter_tool_specs(module))
+    tools = [
+        dataclasses.replace(tool, source_path=resolved_path)
+        for tool in _iter_tool_specs(module)
+    ]
 
     if tools:
         tool_names = [t.name for t in tools]
@@ -1978,22 +1990,3 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         logger.warning("No ToolSpec instances found in %s", path)
 
     return tools
-
-
-def unanswered_call_ids(messages: Sequence[Message]) -> list[str]:
-    """Native tool calls of the latest assistant turn that have no result yet."""
-    last = next(
-        (i for i in range(len(messages) - 1, -1, -1) if messages[i].role != "system"),
-        None,
-    )
-    if last is None or messages[last].role != "assistant":
-        return []
-    done = {m.call_id for m in messages[last + 1 :] if m.call_id}
-    return [
-        tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(
-            messages[last].content,
-            (messages[last].metadata or {}).get("tool_format"),
-        )
-        if tooluse.call_id and tooluse.call_id not in done
-    ]

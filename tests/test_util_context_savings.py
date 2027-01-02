@@ -94,6 +94,9 @@ def test_summarize_context_savings_skips_non_numeric_saved_tokens(tmp_path: Path
     with (tmp_path / CONTEXT_SAVINGS_FILENAME).open("a", encoding="utf-8") as f:
         f.write('{"source": "read", "saved_tokens": "n/a"}\n')
         f.write('{"source": "read", "saved_tokens": "12oops"}\n')
+        f.write('{"source": "read", "saved_tokens": true}\n')
+        f.write('{"source": "read", "saved_tokens": false}\n')
+        f.write('{"source": "read", "saved_tokens": Infinity}\n')
 
     summary = summarize_context_savings(tmp_path)
 

@@ -64,10 +64,11 @@ def _should_open_browser(no_browser: bool) -> bool:
     return not no_browser and not _is_headless()
 
 
-def _print_callback_hint(port: int) -> None:
+def _print_callback_hint(port: int, callback_url: str | None = None) -> None:
     """Explain how a browser on another machine can reach the local callback."""
+    address = callback_url or f"http://localhost:{port}"
     console.print(
-        f"  Sign-in finishes by redirecting to http://localhost:{port}, which must reach"
+        f"  Sign-in finishes by redirecting to {address}, which must reach"
         " this machine.\n"
         "  From another computer, forward the port before opening the URL:\n"
         f"    [cyan]ssh -L {port}:localhost:{port} <this host>[/cyan]\n"
@@ -261,6 +262,14 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
         status = e.response.status_code if e.response is not None else "unknown"
         console.print(f"[red]✗ Authorization request failed: {status}[/red]")
         sys.exit(1)
+    except requests.exceptions.RequestException as e:
+        # MissingSchema, InvalidURL, and other bad-argument faults the
+        # specific catches above don't cover: a clean exit, not a traceback (#7731)
+        console.print(
+            f"[red]✗ Could not reach {escape(auth_base)}: {escape(str(e))}[/red]"
+        )
+        console.print("  Check your --auth-url argument.")
+        sys.exit(1)
 
     try:
         data = resp.json()
@@ -308,13 +317,20 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
                 f"HTTP {poll_resp.status_code}", response=poll_resp
             )
 
+        # A 429 can carry an answer about the sign-in (RFC 8628). Anything else in
+        # it, such as a proxy's page, only means: ask less often.
+        rate_limited = poll_resp.status_code == 429
         try:
             error_data = poll_resp.json()
-            error = error_data.get("error", "unknown_error")
         except json.JSONDecodeError:
-            raise _DeviceAuthError(
-                f"Unexpected server response (HTTP {poll_resp.status_code})"
-            ) from None
+            error_data = None
+        if not isinstance(error_data, dict):
+            if not rate_limited:
+                raise _DeviceAuthError(
+                    f"Unexpected server response (HTTP {poll_resp.status_code})"
+                )
+            error_data = {}
+        error = error_data.get("error", "unknown_error")
 
         if error == "authorization_pending":
             return None  # normal, keep polling
@@ -325,6 +341,9 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
             raise _DeviceAuthError("Authorization was denied.")
         if error == "expired_token":
             raise _DeviceAuthError("Device code expired. Please try again.")
+        if rate_limited:
+            interval += 5
+            return _SlowDown(interval)
         raise _DeviceAuthError(f"Unexpected error: {error}")
 
     token_data = _poll_device_authorization(
@@ -399,19 +418,28 @@ def auth_logout(url: str):
 )
 def auth_status(url: str):
     """Show current login status for gptme cloud."""
-    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token
+    from ..llm.llm_gptme import DEFAULT_SERVICE_URL, _load_token, sign_in_expired
 
     base_url = url.rstrip("/")
-    token_data = _load_token(base_url)
-    # Migration fallback: when checking the default Supabase URL and no new
-    # token exists, _load_token() (no args) also searches legacy paths like
-    # fleet.gptme.ai tokens saved before the Supabase URL migration.
-    if not token_data and base_url == DEFAULT_SERVICE_URL:
-        token_data = _load_token()
+    # Without a URL the lookup also finds tokens saved under a legacy service URL.
+    service_url = None if base_url == DEFAULT_SERVICE_URL else base_url
+    # `login` stores the token under its own --url (default: DEFAULT_SERVICE_URL),
+    # so a custom status URL needs the same --url to fix the right sign-in.
+    login_cmd = "gptme-auth login"
+    if base_url != DEFAULT_SERVICE_URL:
+        login_cmd += f" --url {base_url}"
+    if sign_in_expired(service_url):
+        console.print(
+            f"[yellow]Your sign-in to {escape(base_url)} has expired[/yellow]"
+        )
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
+        return
+
+    token_data = _load_token(service_url)
 
     if not token_data:
         console.print(f"[yellow]Not logged in to {escape(base_url)}[/yellow]")
-        console.print("  Run: [cyan]gptme-auth login[/cyan]")
+        console.print(f"  Run: [cyan]{escape(login_cmd)}[/cyan]")
         return
 
     sub = token_data.get("sub", "unknown")
@@ -589,6 +617,8 @@ def auth_grok_subscription(no_browser: bool):
         _get_grok_cli_auth_path,
         _load_grok_cli_tokens,
         _save_tokens,
+        callback_handler,
+        oauth_callback_url,
     )
 
     # If grok CLI tokens already exist and are valid, skip the OAuth flow
@@ -602,19 +632,18 @@ def auth_grok_subscription(no_browser: bool):
                 f"[green]✓ Found valid grok CLI tokens at {escape(str(_get_grok_cli_auth_path()))}[/green]"
             )
             console.print(
-                "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+                "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
             )
             return
 
     # Full OAuth PKCE flow (for users without grok CLI)
     import base64
     import hashlib
-    import http.server
     import secrets
     import threading
     import time
     import webbrowser
-    from urllib.parse import parse_qs, urlencode, urlparse
+    from urllib.parse import urlencode
 
     import requests  # lazy: only needed for the PKCE flow
 
@@ -631,7 +660,7 @@ def auth_grok_subscription(no_browser: bool):
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
 
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
@@ -647,34 +676,7 @@ def auth_grok_subscription(no_browser: bool):
     # Local callback server
     result: dict = {}
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-            received_state = params.get("state", [None])[0]
-            if received_state != state:
-                result["error"] = "Invalid state (possible CSRF)"
-                self._respond(400, "Security error: invalid state.")
-                return
-            if "code" in params:
-                result["code"] = params["code"][0]
-                self._respond(
-                    200,
-                    "Authentication successful. You can close this window.",
-                )
-            elif "error" in params:
-                result["error"] = params.get("error_description", params["error"])[0]
-                self._respond(400, f"Error: {result['error']}")
-
-        def _respond(self, status, msg):
-            body = f"<html><body><p>{msg}</p></body></html>".encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
+    _Handler = callback_handler(state, result)
 
     try:
         server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
@@ -700,7 +702,7 @@ def auth_grok_subscription(no_browser: bool):
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        _print_callback_hint(OAUTH_CALLBACK_PORT)
+        _print_callback_hint(OAUTH_CALLBACK_PORT, callback_url)
         console.print("   Open this URL to authenticate:")
         console.print(f"   {auth_url}", markup=False, highlight=False, soft_wrap=True)
     console.print(f"   Waiting for callback on port {OAUTH_CALLBACK_PORT}...")
@@ -764,7 +766,7 @@ def auth_grok_subscription(no_browser: bool):
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(
-        "\nYou can now use models like: [cyan]grok-subscription/grok-4.6[/cyan]"
+        "\nYou can now use models like: [cyan]grok-subscription/grok-4.7[/cyan]"
     )
 
 
@@ -824,7 +826,44 @@ def auth_openrouter(no_browser: bool):
     # Persist to config
     from ..config import set_config_value
 
-    set_config_value("env.OPENROUTER_API_KEY", api_key, local=True)
+    try:
+        set_config_value("env.OPENROUTER_API_KEY", api_key, local=True, reload=False)
+    except Exception as exc:
+        # The OAuth exchange already minted a permanent key on the user's
+        # OpenRouter account; the only copy is in memory. Show it only to a
+        # person at a terminal: when an agent runs this in a shell tool, or the
+        # output goes to a file or pipe, the key would land in the conversation
+        # (and at the model provider) or in a log.
+        console.print(
+            f"\n[red bold]✗ Could not save the API key to your gptme config:"
+            f" {escape(str(exc))}[/red bold]"
+        )
+        if sys.stdout.isatty():
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. Keep it"
+                " safe, then either fix the config file and add it manually as"
+                " [cyan]env.OPENROUTER_API_KEY[/cyan] (e.g. in"
+                " [cyan]config.local.toml[/cyan]), or export it:"
+            )
+            # soft_wrap: a real key is longer than 80 columns with the prefix,
+            # and a hard wrap would split it across lines (and past redaction).
+            console.print(
+                f"\n  OPENROUTER_API_KEY={api_key}\n",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                "\nYour new OpenRouter API key was created but not saved. It is not"
+                " printed because stdout is not a terminal; run `gptme-auth"
+                " openrouter` again from a terminal after fixing the config file."
+            )
+        console.print(
+            "You can revoke the key at https://openrouter.ai/settings/keys"
+            " if you do not need it."
+        )
+        sys.exit(1)
 
     console.print("\n[green bold]✓ Authentication successful![/green bold]")
     console.print(f"  API key saved to config (key: {escape(str(api_key[:16]))}…)")

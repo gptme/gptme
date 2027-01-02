@@ -73,8 +73,13 @@ def _make_entry_point(plugin: ProviderPlugin) -> MagicMock:
     that the entry-point name or import target declared in your pyproject.toml
     match the installed package. Test that separately by installing the package
     and running ``importlib.metadata.entry_points(group="gptme.providers")``.
+
+    It also skips the security scan that gptme runs on an installed plugin before
+    importing it. If gptme logs "Skipping provider plugin" with your package
+    installed, that scan refused it.
     """
     ep = MagicMock(spec=importlib.metadata.EntryPoint)
+    del ep.dist  # no installed distribution, so nothing to scan
     ep.name = plugin.name
     ep.load.return_value = plugin
     return ep

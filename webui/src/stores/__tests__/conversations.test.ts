@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import {
+  addMessage,
   conversations$,
   initConversation,
   updateConversationData,
@@ -13,6 +14,8 @@ import {
   toAbsoluteIndex,
   toLocalIndex,
   markAnswered,
+  removeEmptyPlaceholder,
+  selectBranch,
   takeStartingTool,
 } from '../conversations';
 import type { ConversationResponse } from '@/types/api';
@@ -305,5 +308,34 @@ describe('generation retry notice', () => {
     setGenerationRetry(id, retry);
     setGenerating(id, true);
     expect(conversations$.get(id).generationRetry.get()).toBeNull();
+  });
+});
+
+describe('removeEmptyPlaceholder', () => {
+  it('keeps a prompt sent in the same millisecond', () => {
+    const id = 'empty-placeholder';
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    const prompt: Message = { role: 'user', content: 'Run ls', timestamp };
+    initConversation(id, makeResponse({ id, log: [prompt] }));
+    addMessage(id, { role: 'assistant', content: '', timestamp, isComplete: false });
+
+    removeEmptyPlaceholder(id);
+
+    expect(conversations$.get(id).data.log.get()).toEqual([prompt]);
+  });
+
+  it('removes it from main while another branch is shown', () => {
+    const id = 'empty-placeholder-branch';
+    const prompt: Message = { role: 'user', content: 'Run ls' };
+    const branches = { main: [prompt], backup: [msg('user', 'Before the edit')] };
+    initConversation(id, makeResponse({ id, log: [prompt], branches }));
+    addMessage(id, { role: 'assistant', content: '', isComplete: false });
+    setCurrentBranch(id, 'backup');
+    expect(conversations$.get(id).currentBranch.get()).toBe('backup');
+
+    removeEmptyPlaceholder(id);
+
+    selectBranch(id, 'main');
+    expect(conversations$.get(id).data.log.get()).toEqual([prompt]);
   });
 });

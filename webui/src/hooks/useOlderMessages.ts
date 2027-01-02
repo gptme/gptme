@@ -11,22 +11,22 @@ export function useOlderMessages(
   api: IApiClient,
   toast: ReturnType<typeof useToast>['toast']
 ) {
-  const loadingOlderMessagesRef = useRef(false);
+  // The request on its way: a second caller waits for it instead of returning at
+  // once, so "the load is over" means the same to everyone who asked.
+  const loadingOlderMessagesRef = useRef<Promise<void> | null>(null);
   const isLoadingOlderMessages$ = useObservable(false);
   const isLoadingOlderMessages = use$(isLoadingOlderMessages$);
 
-  const loadOlderMessages = async () => {
+  const fetchOlderMessages = async (downTo?: number) => {
     const conv$ = conversations$.get(conversationId);
     if (!conv$) return;
     const logOffset = conv$.logOffset.peek();
     if (logOffset <= 0) return;
-    if (loadingOlderMessagesRef.current) return;
-    loadingOlderMessagesRef.current = true;
     isLoadingOlderMessages$.set(true);
     const revision = conv$.logRevision.peek();
     try {
       const data = await api.getConversation(conversationId, {
-        limit: 50,
+        limit: Math.max(50, logOffset - (downTo ?? logOffset)),
         before: logOffset,
       });
       // A reconnect resync or edit replaced the window while this page was in
@@ -50,9 +50,17 @@ export function useOlderMessages(
         description,
       });
     } finally {
-      loadingOlderMessagesRef.current = false;
       isLoadingOlderMessages$.set(false);
     }
+  };
+
+  const loadOlderMessages = (downTo?: number): Promise<void> => {
+    if (loadingOlderMessagesRef.current) return loadingOlderMessagesRef.current;
+    const loading = fetchOlderMessages(downTo).finally(() => {
+      loadingOlderMessagesRef.current = null;
+    });
+    loadingOlderMessagesRef.current = loading;
+    return loading;
   };
 
   return { isLoadingOlderMessages, loadOlderMessages };

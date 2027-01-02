@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,10 @@ logger = logging.getLogger(__name__)
 
 # From here on no test can signal a process that this test run didn't start.
 kill_guard.install()
+
+# ``shutdown()`` waits until ``serve_forever`` looks for it, by default every half
+# second. Tests start and stop hundreds of local servers.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
@@ -119,8 +124,23 @@ def _check_anthropic_quota_exhausted() -> bool:
 
     Returns True if quota is exhausted or the API key is invalid/missing,
     False if the API is available or ANTHROPIC_API_KEY is not configured.
-    Runs whenever ANTHROPIC_API_KEY is configured, regardless of MODEL env var.
+    Runs whenever ANTHROPIC_API_KEY is configured, unless MODEL names another
+    provider: a key that MODEL never uses must not skip that model's tests.
     """
+    model = os.environ.get("MODEL", "")
+    if model:
+        provider = model.split("/", 1)[0]
+        if "/" not in model:
+            from gptme.llm.models import get_model
+
+            try:
+                provider = get_model(model).provider
+            except ValueError:
+                # An invalid selection must fail its own tests, not skip them
+                # because of a key it may never use.
+                return False
+        if provider != "anthropic":
+            return False
     api_key = os.environ.get("GPTME_ANTHROPIC_API_KEY") or os.environ.get(
         "ANTHROPIC_API_KEY", ""
     )
@@ -180,6 +200,9 @@ def pytest_configure(config):
     os.environ["GPTME_CHAT_HISTORY"] = "false"
     # Conversations the suite starts (also in subprocesses) are not work
     os.environ["GPTME_RUN_KIND"] = "test"
+    # A developer's own setting: it would report the suite's runs, and adds
+    # 1.5 seconds to each gptme process that a test starts
+    os.environ.pop("GPTME_TELEMETRY_ENABLED", None)
 
 
 def pytest_exception_interact(node, call, report):
@@ -337,6 +360,37 @@ def download_model():
 def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the server ask about every tool, including read-only ones."""
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
+def no_step_startup_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer step requests at once instead of waiting 5 s for a first token.
+
+    For tests whose step never sends one, usually because they replace the step
+    thread with a mock. Don't use it where the test expects an early error in
+    the response. One look at the events remains, so an error that was already
+    sent is still returned.
+    """
+    pytest.importorskip("flask")
+    monkeypatch.setattr("gptme.server.api_v2_sessions._STEP_STARTUP_TIMEOUT", 0.05)
+
+
+@pytest.fixture
+def git_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every git commit and tag in the test unsigned.
+
+    Code under test may commit with only its own ``-c`` flags, and then inherits
+    the developer's ``commit.gpgsign``. Git reads ``GIT_CONFIG_COUNT`` entries
+    like ``-c``, above the global and repository config, so this wins over both
+    without changing what the code itself asks for (gptme/gptme#8188). Entries
+    already in the environment (a container's ``safe.directory``) are kept.
+    """
+    base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pairs = [("commit.gpgsign", "false"), ("tag.gpgsign", "false")]
+    for i, (key, value) in enumerate(pairs, start=base):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(base + len(pairs)))
 
 
 @pytest.fixture
@@ -919,6 +973,23 @@ def no_leaked_current_log():
     from gptme.logmanager.manager import _current_log_var
 
     _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
+def no_leaked_cost_warning_state():
+    """Start without a pending cost warning or a recorded start of a turn.
+
+    A test that runs a chat turn in-process leaves the turn start behind. Later
+    tests on the same xdist worker then count all costs of their session as one
+    turn, and get a warning they don't expect.
+    """
+    from gptme.hooks.cost_awareness import (
+        _pending_warning_var,
+        _turn_start_entry_count_var,
+    )
+
+    _pending_warning_var.set(None)
+    _turn_start_entry_count_var.set(None)
 
 
 @pytest.fixture(autouse=True)

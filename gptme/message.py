@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -239,6 +240,18 @@ class SubagentCompletionMetadata(TypedDict):
     status: str
 
 
+class WatchEventMetadata(TypedDict):
+    """Identity and outcome of one delivered watch event, for UIs.
+
+    ``burst`` is shared by adjacent events of one watch that were delivered
+    together, so a UI can show them as one row; absent on a single event.
+    """
+
+    watch_id: str
+    status: str
+    burst: NotRequired[str]
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -276,6 +289,9 @@ class MessageMetadata(TypedDict, total=False):
     # Set on a startup prompt message when the conversation was started without
     # workspace context (``--no-workspace``, subagent ``context_window=0``).
     no_workspace: bool
+    # This startup prompt belongs to a conversation using the web UI HTML hint,
+    # even when the current base prompt temporarily suppresses the hint.
+    webui_html_hint: bool
     # Marks a persisted --persist pushback so later turns still see the instruction.
     persist_pushback: bool
     # Marks the instruction to a silent ``complete`` to tell the user the result.
@@ -285,10 +301,11 @@ class MessageMetadata(TypedDict, total=False):
     # infer executable syntax from examples in another tool format.
     tool_format: Literal["markdown", "xml", "tool"]
     # The reply was cut where the model wrote a tool result itself, and the
-    # correction that a step appended for that or for an unbacked claim
+    # correction that a step appended for that, for a call written as a tag, for a
+    # reply that was only thinking or for an unbacked claim
     # (gptme.util.unrun_results).
     invented_result_removed: bool
-    unrun_correction: Literal["invented", "claim", "picture"]
+    unrun_correction: Literal["invented", "tag", "thinking", "claim", "picture"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider
@@ -377,6 +394,8 @@ class MessageMetadata(TypedDict, total=False):
     # Set on the system message announcing a subagent's result, so clients can
     # list subagents and their status without parsing the notice text.
     subagent_completion: SubagentCompletionMetadata
+    # Set on the system message of a watch event. Provenance for display only.
+    watch_event: WatchEventMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text
@@ -408,6 +427,10 @@ class MessageMetadata(TypedDict, total=False):
     panel_hints: list[PanelHint]
     sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
+    # Server decision that let this call run without prompting, kept for clients.
+    approval_source: str
+    risk_class: str
+    approval_reason: str
     # "denied": the call did not run (policy block, user skip, aborted edit);
     # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
@@ -418,10 +441,21 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
-    # Model (full name) and tool format a startup prompt was generated for;
+    # How many messages that generation has. A resume cut off mid-write saved
+    # fewer, and the next resume must finish it.
+    prompt_generation_len: int
+    # Model (full name), tool format, tools and agent profile of a startup prompt;
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str
     prompt_tool_format: str
+    # Resolved workspace and agent directory (None: none) the prompt was made with.
+    prompt_workspace: str | None
+    prompt_agent: str | None
+    prompt_tools: list[str]
+    prompt_tools_transient: bool
+    prompt_profile: str | None
+    # The profile section inside that prompt, when the profile has instructions.
+    prompt_profile_text: str
     # Explicit --system/--no-workspace/--context-include choices behind a startup
     # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
     prompt_args: dict[str, Any]
@@ -446,6 +480,11 @@ class MessageMetadata(TypedDict, total=False):
     # profile) so repeated resumes replace the same message instead of
     # stacking duplicates or matching by content substring.
     resume_key: str
+    # A resume_key message without content of its own: it ends an earlier one.
+    resume_only_replaces: bool
+    # The section of the startup prompt that a resume_key message replaces. It is
+    # left out of provider context for as long as the message applies.
+    resume_replaces: str
     # Marks a resume-only message as belonging to one process's run (see
     # ``RUN_SCOPE``). It is saved with the log but provider-visible only while
     # that process runs, so a one-run setting leaves nothing behind.
@@ -650,6 +689,10 @@ class Message:
         content = textwrap.shorten(self.content, 20, placeholder="...")
         return f"<Message role={self.role} content={content}>"
 
+    def __str__(self):
+        """The full content, so ``print(job_output(1))`` shows the output."""
+        return self.content
+
     def __eq__(self, other):
         if not isinstance(other, Message):
             return False
@@ -792,6 +835,21 @@ class Message:
     def print(self, oneline: bool = False, highlight: bool = True) -> None:
         print_msg(self, oneline=oneline, highlight=highlight)
 
+    def _unknown_fields_toml(self) -> str:
+        """The unknown fields for :meth:`to_toml`, if they still apply.
+
+        They are JSON in a string, because TOML has no null, and carry a digest of
+        the content, so that :func:`_unknown_fields_from_toml` can tell whether it
+        was edited.
+        """
+        if not self.unknown_fields or self._unknown_fields_content != self.content:
+            return ""
+        fields = escape_string(json.dumps(self.unknown_fields))
+        return (
+            f'unknown_fields = "{fields}"\n'
+            f'unknown_fields_for = "{_content_digest(self.content)}"'
+        )
+
     def to_toml(self) -> str:
         """Converts a message to a TOML string, for easy editing by hand in editor to then be parsed back."""
         flags = []
@@ -840,6 +898,8 @@ class Message:
             + "\n"
             + call_id_toml
             + ("\ntimestamp_fold = 1" if self.timestamp.fold else "")
+            + "\n"
+            + self._unknown_fields_toml()
         ).strip()
 
         # Escape each real line separately: replacing escaped \\n globally also
@@ -888,6 +948,7 @@ timestamp = "{self.timestamp.isoformat()}"
             ),
             call_id=msg.get("call_id"),
             metadata=metadata,
+            **_unknown_fields_from_toml(msg),
         )
 
     def get_codeblocks(self) -> list[Codeblock]:
@@ -1344,6 +1405,28 @@ def _fix_toml_content(content: str) -> str:
     return content
 
 
+def _content_digest(content: str) -> str:
+    # surrogatepass: a truncated emoji can leave half of one in a message.
+    return hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _unknown_fields_from_toml(msg: dict) -> dict[str, Any]:
+    """Message arguments for the unknown fields, none if the content was edited.
+
+    Their line can be edited too: without a JSON object in it there are none.
+    """
+    content = _fix_toml_content(msg["content"])
+    if msg.get("unknown_fields_for") != _content_digest(content):
+        return {}
+    try:
+        fields = json.loads(msg["unknown_fields"])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if not isinstance(fields, dict):
+        return {}
+    return {"unknown_fields": fields, "_unknown_fields_content": content}
+
+
 def toml_to_msgs(toml: str) -> list[Message]:
     """
     Converts a TOML string to a list of messages.
@@ -1374,6 +1457,7 @@ def toml_to_msgs(toml: str) -> list[Message]:
             metadata=_migrate_metadata(dict(msg["metadata"]))
             if msg.get("metadata")
             else None,
+            **_unknown_fields_from_toml(msg),
         )
         for msg in msgs
     ]
@@ -1392,7 +1476,9 @@ def _transparent_system_notice(msg: Message) -> bool:
     return (
         "compaction_reminder_view" in meta
         or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
+        # The model never sees these, so there is nothing in them to answer.
+        # Output of a command is kept: it ends the turn of the command's line.
+        or (msg.ui_only and not meta.get("command_output"))
     )
 
 

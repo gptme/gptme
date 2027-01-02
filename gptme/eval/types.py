@@ -19,6 +19,29 @@ TOOL_FORMATS = ("markdown", "xml", "tool")
 Files = dict[str, str | bytes]
 Status = Literal["success", "error", "timeout"]
 
+
+def never_answered(status: str | None, num_steps: int, tokens_output: int) -> bool:
+    """Whether an eval failed before the model gave any reply.
+
+    That is a missing API key, an unknown model or a provider outage. It is a
+    fault of the setup, so it must not count as a failed test of the model.
+    """
+    return status == "error" and num_steps == 0 and tokens_output == 0
+
+
+def csv_row_never_answered(row: dict[str, str]) -> bool:
+    """`never_answered` for a row of ``eval_results.csv``.
+
+    Rows from before these columns existed can't be told apart, so they count.
+    """
+    try:
+        return never_answered(
+            row.get("Status"), int(row["Num Steps"]), int(row["Tokens Output"])
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 # Models where markdown format produces systematic continuation failures.
 # These are routed to "tool" format when no explicit format is requested.
 #
@@ -160,6 +183,11 @@ class EvalResult:
     def tokens_total(self) -> int:
         """Total tokens consumed (input + output) for this eval task."""
         return self.tokens_input + self.tokens_output
+
+    @property
+    def never_answered(self) -> bool:
+        """Whether this eval failed before the model gave any reply."""
+        return never_answered(self.status, self.num_steps, self.tokens_output)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible dict."""

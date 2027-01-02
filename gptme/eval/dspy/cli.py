@@ -41,7 +41,7 @@ def cli(ctx: click.Context, verbose: bool) -> None:
 
     \b
       # Quick test of prompt variations
-      gptme-dspy quick-test --prompt-files prompt1.txt prompt2.txt --num-examples 5
+      gptme-dspy quick-test --prompt-files prompt1.txt --prompt-files prompt2.txt --num-examples 5
 
     \b
       # Show current system prompt
@@ -207,7 +207,12 @@ def optimize(
 
 
 @cli.command("quick-test")
-@click.option("--prompt-files", multiple=True, help="Prompt files to compare")
+@click.option(
+    "--prompt-files",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Prompt file to compare. Repeat for several files.",
+)
 @click.option("--num-examples", type=int, default=5, help="Number of examples to test")
 @click.option("--model", default=DEFAULT_MODEL, help="Model to use")
 def quick_test(prompt_files: tuple[str, ...], num_examples: int, model: str) -> None:
@@ -225,10 +230,7 @@ def quick_test(prompt_files: tuple[str, ...], num_examples: int, model: str) -> 
     if prompt_files:
         for file_path in prompt_files:
             path = Path(file_path)
-            if path.exists():
-                prompts[path.stem] = path.read_text(encoding="utf-8")
-            else:
-                print(f"⚠️  Prompt file not found: {file_path}")
+            prompts[path.stem] = path.read_text(encoding="utf-8")
 
     if len(prompts) == 1:
         print(

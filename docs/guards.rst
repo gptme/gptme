@@ -24,7 +24,8 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce`` (see `Inside gptme`_).
    * - ``shell-denylist``
      - Bulk git staging (``git add .``/``-A``, ``git commit -a``), destructive git
        (``reset --hard``, ``clean -f``, force-push without ``--force-with-lease``,
-       ``filter-branch``), ``rm -rf`` of ``/`` or ``*``, ``chmod 777``,
+       ``filter-branch``), recursive ``rm`` of ``/``, a home folder or
+       ``*``, ``chmod 777``,
        ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
        ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
        program).
@@ -71,6 +72,27 @@ These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
+
+.. _reading-tool-calls:
+
+Reading tool calls in your own code
+-----------------------------------
+
+For a guard, a transcript reader or a counter that looks for commands:
+
+- Look in the arguments as well as in the call's text. A native call has its text
+  in ``ToolUse.kwargs`` and ``ToolUse.content`` is empty; other harnesses send it
+  as ``tool_input``. A fenced call has it in ``ToolUse.content``.
+- The key depends on the tool: ``command`` for ``shell``, ``code`` for
+  ``ipython``, ``content`` for ``watch`` (``kwargs.content``,
+  ``tool_input.content``).
+- Decide by the tool, not by the text. ``watch`` with ``run gh pr checks 42``
+  runs a command. ``watch`` with ``list`` doesn't, and neither does a ``save`` or a
+  note whose text is ``run gh pr checks 42``.
+- Don't use the line shown in the chat. It is shortened, and looks the same for
+  both kinds.
+- Test both kinds. ``tests/fixtures/tool_content_previews.json`` has examples,
+  with the command each one runs in ``runs``.
 
 Other harnesses
 ---------------

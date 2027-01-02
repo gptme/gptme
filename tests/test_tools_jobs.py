@@ -868,6 +868,13 @@ def test_text_shared_by_both_readings_is_not_scanned_again():
     assert scans("echo kill >&-" + rest) == scans("echo kill" + rest) > 0
 
 
+def test_selfkill_parser_recursion_is_reported_as_a_refusal():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.guards._bash_parse.without_closes", side_effect=RecursionError):
+        assert "too many to check" in (find_self_kill("echo [x]") or "")
+
+
 def test_deeply_nested_substitution_is_refused_not_a_traceback():
     from gptme.tools.shell_selfkill import find_self_kill
 
@@ -1363,10 +1370,23 @@ def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
 
     from gptme.tools import shell_selfkill
 
-    parents = {os.getppid(): 4242, 4242: 4141, 4141: 1}
+    # Above Linux's highest PID: the walk stops early at our own PID, so a fake
+    # ancestor that equals it (4242 did, once in CI) cuts the chain short.
+    grandparent, great_grandparent = 2**22 + 1, 2**22 + 2
+    parents = {
+        os.getppid(): grandparent,
+        grandparent: great_grandparent,
+        great_grandparent: 1,
+    }
     monkeypatch.setattr(shell_selfkill.sys, "platform", "darwin")
     monkeypatch.setattr(shell_selfkill, "_ps_ppid", parents.get)
-    assert {os.getppid(), 4242, 4141, 1, os.getpid()} <= shell_selfkill.protected_pids()
+    assert shell_selfkill.protected_pids() == {
+        1,
+        os.getpid(),
+        os.getppid(),
+        grandparent,
+        great_grandparent,
+    }
 
 
 def test_ps_ppid_reads_the_parent_from_ps():
@@ -1450,3 +1470,28 @@ def test_bare_glob_command_word_self_kill(script, refused):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert (find_self_kill(script) is not None) is refused
+
+
+def test_printing_a_job_result_in_ipython_shows_all_of_it(monkeypatch):
+    """`print(jobs_list())` used to show `<Message role=system content=...>`."""
+    from gptme.tools.python import execute_python
+
+    # The job lives in this process. This checkout is a uv project, so auto mode
+    # picks the separate kernel, whose own import of `jobs` knows no jobs, unless
+    # an earlier test on the same worker froze the choice.
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+    job = start_background_job("echo a-marker-well-past-the-first-twenty-characters")
+    assert job.process.wait(timeout=10) == 0
+
+    shown = "\n".join(
+        m.content
+        for m in execute_python(
+            f"from gptme.tools.jobs import job_wait\nprint(job_wait({job.id}))",
+            [],
+            None,
+        )
+        if hasattr(m, "content")
+    )
+    assert "<Message role" not in shown
+    assert "a-marker-well-past-the-first-twenty-characters" in shown

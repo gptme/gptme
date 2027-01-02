@@ -3,7 +3,7 @@
 Profiles combine:
 
 - System prompt customization (behavioral guidance)
-- Tool access restrictions (hard-enforced when used via subagent tool)
+- Tool access restrictions (hard-enforced)
 - Behavior rules (read-only, no-network, etc.)
 
 Tool restrictions are hard-enforced in subagent thread mode: only allowed
@@ -25,8 +25,9 @@ User profiles can be defined in ~/.config/gptme/profiles/ as either:
 """
 
 import logging
+import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -84,9 +85,27 @@ class Profile:
 
         Note: This method does not mutate the input dictionary.
         """
-        behavior_data = data.get("behavior", {})
+        label = f"Profile '{data.get('name', '?')}'"
+        behavior_data = data.get("behavior") or {}
+        if not isinstance(behavior_data, dict):
+            raise TypeError(
+                f"{label}: 'behavior' must be a table (e.g. read_only: true), "
+                f"got {type(behavior_data).__name__}"
+            )
+        if missing := [key for key in ("name", "description") if key not in data]:
+            raise ValueError(f"{label}: missing {' and '.join(missing)}")
+        known = {f.name for f in fields(cls)}
+        known_behavior = {f.name for f in fields(ProfileBehavior)}
+        unknown = sorted(str(key) for key in data if key not in known)
+        unknown += sorted(
+            f"behavior.{key}" for key in behavior_data if key not in known_behavior
+        )
+        if unknown:
+            raise ValueError(f"{label}: unknown setting: {', '.join(unknown)}")
         behavior = ProfileBehavior(**behavior_data)
         profile_data = {k: v for k, v in data.items() if k != "behavior"}
+        # "description:" without a value in YAML
+        profile_data["description"] = profile_data["description"] or ""
 
         # Validate tools field type: must be a list or None
         tools = profile_data.get("tools")
@@ -317,12 +336,15 @@ def _parse_markdown_profile(path: Path) -> Profile:
     if not content.startswith("---"):
         raise ValueError(f"Markdown profile must start with YAML frontmatter: {path}")
 
-    parts = content.split("---", 2)
-    if len(parts) < 3:
+    # Only a fence line (optionally commented) ends the front matter, not a
+    # "---" inside a value. read_text() normalizes Windows newlines above.
+    _, _, rest = content.partition("\n")
+    parts = re.split(r"^---[ \t]*(?:#.*)?$", rest, maxsplit=1, flags=re.MULTILINE)
+    if len(parts) < 2:
         raise ValueError(f"Invalid YAML frontmatter in: {path}")
 
-    frontmatter_str = parts[1]
-    body = parts[2].strip()
+    frontmatter_str = parts[0]
+    body = parts[1].strip()
 
     frontmatter = yaml.safe_load(frontmatter_str)
     if not frontmatter or not isinstance(frontmatter, dict):
@@ -407,6 +429,27 @@ def get_profile(name: str) -> Profile | None:
         return user_profiles[name]
 
     return BUILTIN_PROFILES.get(name)
+
+
+def is_read_only_profile(name: str | None) -> bool:
+    """Whether the profile saved with a conversation is read-only.
+
+    False without a profile, or when it no longer exists: the conversation then
+    goes on without one, as it does when the CLI resumes it. True when a profile
+    file of that name exists but cannot be loaded: it may have been read-only.
+    That includes a file overriding a built-in of the same name. ``get_profile``
+    would otherwise return the built-in, which can be writable.
+    """
+    if not name:
+        return False
+    user_profiles = load_user_profiles()
+    if name in user_profiles:
+        return user_profiles[name].behavior.read_only
+    profiles_dir = get_user_profiles_dir()
+    if any((profiles_dir / f"{name}{ext}").is_file() for ext in (".toml", ".md")):
+        return True
+    profile = BUILTIN_PROFILES.get(name)
+    return bool(profile and profile.behavior.read_only)
 
 
 def list_profiles() -> dict[str, Profile]:

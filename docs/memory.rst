@@ -482,9 +482,9 @@ action (a release checklist, a private-review rule, a recurring failure mode).
 **When to save a trigger phrase.** Attach ``--keyword`` as you write the memory,
 using the phrase you will actually see in a prompt or tool call. Prefer
 distinctive multi-word phrases and lesson-style wildcards (``deploy*``).
-Keywords match as substrings, so short single words fire inside unrelated
-words: ``ci`` matches "decide", ``pr`` matches "prompt", ``gate`` matches
-"navigate". Names,
+Keywords match at the start of a word but may end inside one, so short single
+words still fire on unrelated words: ``pr`` matches "prompt", ``ci`` matches
+"city". Start a keyword with ``*`` to match inside words too. Names,
 descriptions, and bodies never trigger, so a memory named ``release-rule`` will
 stay silent until you give it keywords. Skip keywords on ambient facts that
 already belong in the index.
@@ -546,8 +546,9 @@ the ones you want matched.
 Matching uses the same layered-root precedence as the rest of the store:
 superseded and historical entries stay excluded, a nearer entry of any status
 occupies the name, and index selection does not restrict who can trigger.
-Keywords are case-insensitive substrings; ``*`` matches word characters, never
-spaces or punctuation. Empty keywords and a lone ``*`` are disabled. Each
+Keywords are case-insensitive and match at the start of a word; ``*`` matches
+word characters, never spaces or punctuation, and a leading ``*`` also allows a
+match inside a word. Empty keywords and a lone ``*`` are disabled. Each
 matching keyword scores one point. Equal scores keep name order.
 
 Claude Code hook

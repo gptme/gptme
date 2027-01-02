@@ -10,10 +10,10 @@ Candidates (loopback only):
 - Ollama:    ``http://127.0.0.1:11434/v1/models``
 - LM Studio: ``http://127.0.0.1:1234/v1/models``
 
-A probe is a GET of that URL with a short timeout. Success requires HTTP 200
-and an OpenAI models-list JSON body (``{"data": [{"id": ...}, ...]}``). Every
-other outcome is returned with a reason so callers never silently drop a
-candidate.
+A probe is a GET of that URL with a short timeout for the whole exchange.
+Success requires HTTP 200 and an OpenAI models-list JSON body
+(``{"data": [{"id": ...}, ...]}``). Every other outcome is returned with a
+reason so callers never silently drop a candidate.
 
 This module never writes config. Listing is opt-in display; persisting a
 provider is ``gptme providers add``.
@@ -23,10 +23,14 @@ Disable probes with ``GPTME_NO_LOCAL_DISCOVERY=1`` (CI / hermetic tests).
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import logging
 import os
+import reprlib
+import socket
+import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -276,7 +280,11 @@ def _probe_one(
 
 
 def _http_get(url: str, timeout: float) -> tuple[int, bytes]:
-    """GET ``url`` without following redirects. Loopback-only by construction."""
+    """GET ``url`` without following redirects. Loopback-only by construction.
+
+    ``timeout`` covers the whole exchange. The socket timeout alone covers one
+    read, so a server that keeps sending single bytes would never hit it.
+    """
     parsed = urlparse(url)
     host = parsed.hostname
     if not host:
@@ -293,8 +301,25 @@ def _http_get(url: str, timeout: float) -> tuple[int, bytes]:
     if parsed.query:
         path = f"{path}?{parsed.query}"
 
+    deadline = time.monotonic() + timeout
     conn = HTTPConnection(host, port, timeout=timeout)
+    expired = threading.Event()
+    watchdog: threading.Timer | None = None
+    sock: socket.socket | None = None
     try:
+        conn.connect()
+        # http.client may close its socket inside getresponse(). Give the
+        # watchdog its own descriptor so that close cannot race with shutdown.
+        sock = conn.sock.dup()
+
+        def cut_off() -> None:
+            expired.set()
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+        watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), cut_off)
+        watchdog.daemon = True
+        watchdog.start()
         conn.request(
             "GET",
             path,
@@ -305,10 +330,22 @@ def _http_get(url: str, timeout: float) -> tuple[int, bytes]:
         )
         resp = conn.getresponse()
         body = resp.read(MAX_BODY_BYTES + 1)
+        # A cut connection can look like the normal end of the body.
+        if expired.is_set():
+            raise TimeoutError
         if len(body) > MAX_BODY_BYTES:
             raise OSError(f"response body exceeds {MAX_BODY_BYTES} bytes")
         return resp.status, body
+    except (OSError, HTTPException) as e:
+        if expired.is_set():
+            raise TimeoutError from e
+        raise
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if sock is not None:
+            sock.close()
         conn.close()
 
 
@@ -324,6 +361,9 @@ def _parse_openai_models(body: bytes) -> tuple[tuple[str, ...], str | None]:
         payload = json.loads(text)
     except json.JSONDecodeError as e:
         return (), f"not JSON ({e.msg})"
+    except (ValueError, RecursionError) as e:
+        # Too many digits in a number, or nested too deeply.
+        return (), f"unreadable JSON ({e})"
     if not isinstance(payload, dict):
         return (), f"JSON {type(payload).__name__} is not an object"
     data = payload.get("data")
@@ -341,7 +381,7 @@ def _parse_openai_models(body: bytes) -> tuple[tuple[str, ...], str | None]:
             if isinstance(model_id, str) and model_id:
                 ids.append(model_id)
             else:
-                return (), f"data item missing valid 'id' field: {item!r}"
+                return (), f"data item missing valid 'id' field: {reprlib.repr(item)}"
         else:
             return (), f"data item is not a model object: {type(item).__name__}"
     return tuple(ids), None

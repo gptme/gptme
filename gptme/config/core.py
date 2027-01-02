@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from typing_extensions import Self
 
 from .chat import ChatConfig
+from .env_table import env_table_get
 from .models import (
     MCPConfig,
     MCPServerConfig,
@@ -91,11 +92,24 @@ class Config:
     _cli_resume_model_changed: bool | None = field(default=None, repr=False)
     # Runtime-only, set with it: the tool format saved before this resume.
     _cli_resume_saved_format: str | None = field(default=None, repr=False)
+    # Runtime-only, set with it: the profile saved before this resume.
+    # None is a real value (the conversation had none), so a missing field and
+    # a conversation without a profile look the same. Callers only read it on
+    # a resume, after setup_config_from_cli() has set it.
+    _cli_resume_saved_profile: str | None = field(default=None, repr=False)
+    # Runtime-only, set with it: this resume saved a different tool list than
+    # the conversation had. Repeating a profile can do that without --tools.
+    _cli_resume_tools_changed: bool = field(default=False, repr=False)
+    # Runtime-only, set by setup_config_from_cli() on a resume: True if the
+    # workspace or agent differs from the saved one (-w, --agent-path).
+    _cli_resume_place_changed: bool | None = field(default=None, repr=False)
     # Runtime-only, set by the CLI/TUI on a resume: the prompt choices of this run.
     _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
     # Runtime-only, set while a -m switch of an existing conversation is saved but
     # not in effect yet: the saved chat config from before it.
-    _cli_resume_undo: ChatConfig | None = field(default=None, repr=False)
+    # (saved config before this run, the [chat] table this run saved): a failed
+    # start restores only what is still as this run left it.
+    _cli_resume_undo: tuple[ChatConfig, dict] | None = field(default=None, repr=False)
 
     @classmethod
     def from_workspace(cls, workspace: Path) -> Self:
@@ -256,9 +270,10 @@ class Config:
         """Gets an environment variable, checks the config file if it's not set in the environment.
 
         Checks both ``GPTME_<KEY>`` and ``<KEY>`` forms for environment variables,
-        with the prefixed form taking precedence. Config file lookups always use
-        the bare (unprefixed) key. An explicit chat.reasoning_effort beats the
-        process default for THINKING_EFFORT, below runtime env_overrides only.
+        with the prefixed form taking precedence. An ``[env]`` table in a config
+        file can use either name too; there the bare one wins. An explicit
+        chat.reasoning_effort beats the process default for THINKING_EFFORT, below
+        runtime env_overrides only.
         """
         prefixed = f"GPTME_{key}" if not key.startswith("GPTME_") else key
         bare = key.removeprefix("GPTME_") if key.startswith("GPTME_") else key
@@ -271,9 +286,9 @@ class Config:
             )
             or os.environ.get(prefixed)
             or os.environ.get(bare)
-            or (self.chat and self.chat.env.get(bare))
-            or (self.project and self.project.env.get(bare))
-            or self.user.env.get(bare)
+            or (self.chat and env_table_get(self.chat.env, bare))
+            or (self.project and env_table_get(self.project.env, bare))
+            or env_table_get(self.user.env, bare)
             or default
         )
 
@@ -289,8 +304,10 @@ class Config:
         """
         if val := self.get_env(key):
             return val
-        raise KeyError(  # pragma: no cover
-            f"Environment variable {key} not set in env or config, see README."
+        from ..credentials import missing_key_error
+
+        raise missing_key_error(
+            key, f"Environment variable {key} not set in env or config"
         )
 
 
@@ -337,7 +354,10 @@ def reload_config() -> Config:
         config._cli_resume_model_changed if config is not None else None
     )
     saved_format = config._cli_resume_saved_format if config is not None else None
+    saved_profile = config._cli_resume_saved_profile if config is not None else None
+    tools_changed = config._cli_resume_tools_changed if config is not None else False
     resume_prompt = config._cli_resume_prompt if config is not None else None
+    place_changed = config._cli_resume_place_changed if config is not None else None
     resume_undo = config._cli_resume_undo if config is not None else None
     if config is None:
         config = Config()
@@ -353,7 +373,10 @@ def reload_config() -> Config:
     config.env_overrides = env_overrides
     config._cli_resume_model_changed = resume_model_changed
     config._cli_resume_saved_format = saved_format
+    config._cli_resume_saved_profile = saved_profile
+    config._cli_resume_tools_changed = tools_changed
     config._cli_resume_prompt = resume_prompt
+    config._cli_resume_place_changed = place_changed
     config._cli_resume_undo = resume_undo
 
     # Clear tools cache so MCP tools are recreated with new config
@@ -408,15 +431,15 @@ def resolve_model_source(
     # default and is handled further down.
     env_model = config.get_env("MODEL")
     if env_model:
-        user_env_model = config.user.env.get("MODEL")
+        user_env_model = env_table_get(config.user.env, "MODEL")
         if env_model in (
             os.environ.get("GPTME_MODEL"),
             os.environ.get("MODEL"),
         ):
             return env_model, "environment"
-        if config.chat and config.chat.env.get("MODEL") == env_model:
+        if config.chat and env_table_get(config.chat.env, "MODEL") == env_model:
             return env_model, "chat_config"
-        if config.project and config.project.env.get("MODEL") == env_model:
+        if config.project and env_table_get(config.project.env, "MODEL") == env_model:
             return env_model, "project"
         if env_model != user_env_model:
             # Defensive fallback for a future Config.get_env layer that has not

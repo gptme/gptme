@@ -83,24 +83,35 @@ def autocommit() -> Message:
         )
 
         # Get git diff to show what changed
-        diff_result = subprocess.run(
-            [
-                *inspect,
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=dirty",
-                "HEAD",
-            ],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-            timeout=30,
-            env=git_inspect_env(),
+        def git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [*inspect, *args],
+                check=False,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+                env=git_inspect_env(),
+            )
+
+        diff = (
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
         )
+        diff_result = git(*diff, "HEAD")
+        if (
+            diff_result.returncode != 0
+            and git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0
+        ):
+            # Before the first commit there is no HEAD: compare with an empty tree
+            empty_tree = git("hash-object", "-t", "tree", "--stdin").stdout.strip()
+            diff_result = git(*diff, empty_tree)
+        diff_result.check_returncode()
 
         # Create a message for the LLM to handle the commit
         commit_prompt = f"""Pre-commit checks have passed and the following changes have been made:

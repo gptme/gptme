@@ -55,7 +55,8 @@ def test_lazy_lessons_package_exports():
     [
         ("trajectory", "Delete TRAJECTORY files", True),
         ("no-session-persistence", "add --no-session-persistence here", True),
-        ("err", "berry", True),  # substring semantics, as before
+        ("err", "berry", False),  # only at the start of a word
+        ("*err", "berry", True),
         ("a.b", "axb", False),  # literal, not regex
         ("timeout*", "timeouts happened", True),
         ("*", "anything", False),

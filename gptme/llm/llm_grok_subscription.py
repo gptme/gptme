@@ -12,7 +12,7 @@ scope ``api:access`` explicitly authorizes this endpoint.
 Prerequisite: Install and authenticate the grok CLI first:
     1. Install: download from https://grok.com/download or ``pip install grok-cli``
     2. Login: ``grok login``
-    3. Use:   ``gptme --model grok-subscription/grok-4.6``
+    3. Use:   ``gptme --model grok-subscription/grok-4.7``
 
 Or authenticate directly via gptme (opens grok.com in browser):
     ``gptme auth grok-subscription``
@@ -24,6 +24,7 @@ provider) with an API key from console.x.ai.
 Endpoint: https://cli-chat-proxy.grok.com/v1 (subscription proxy, OpenAI-compatible)
 """
 
+import http.server
 import json
 import logging
 import os
@@ -45,6 +46,7 @@ from .oauth_signin import (
     CANCEL_READ_TIMEOUT_S,
     DeferSave,
     raise_if_cancelled,
+    refresh_file_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,9 +56,9 @@ OAUTH_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 OAUTH_ISSUER = "https://auth.x.ai"
 OAUTH_TOKEN_URL = f"{OAUTH_ISSUER}/oauth2/token"
 OAUTH_AUTH_URL = f"{OAUTH_ISSUER}/oauth2/authorize"
-OAUTH_CALLBACK_PORT = (
-    1456  # local port for OAuth callback (1455 is openai-subscription's)
-)
+# xAI checks the exact loopback URI registered for this client.
+OAUTH_CALLBACK_PORT = 56121
+OAUTH_CALLBACK_PATH = "/callback"
 OAUTH_SCOPES = "openid profile email offline_access grok-cli:access api:access"
 
 # Subscription proxy endpoint (used by SuperGrok harnesses; requires api:access scope)
@@ -91,6 +93,7 @@ class SubscriptionAuth:
 
 # Global auth state (in-memory cache)
 _auth: SubscriptionAuth | None = None
+_auth_lock = threading.Lock()
 
 
 def _parse_expires_at(expires_at_str: str) -> float:
@@ -344,6 +347,59 @@ def _refresh_access_token(
     return auth
 
 
+def oauth_callback_url() -> str:
+    """Use the same redirect for CLI and server sign-in, including token exchange."""
+    return f"http://127.0.0.1:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}"
+
+
+def callback_handler(
+    state: str, result: dict
+) -> type[http.server.BaseHTTPRequestHandler]:
+    """Handler that stores the ``code`` or ``error`` of this sign-in in ``result``.
+
+    Any other request (an old browser tab, another local program) is answered but
+    does not end the sign-in: the real callback may still arrive.
+    """
+    from html import escape
+    from urllib.parse import parse_qs, urlparse
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            if parsed.path != OAUTH_CALLBACK_PATH:
+                self._respond(404, "Not found")
+                return
+            params = parse_qs(parsed.query)
+            if params.get("state", [None])[0] != state:
+                self._respond(
+                    400,
+                    "This sign-in link belongs to a different attempt. "
+                    "Use the most recent one.",
+                )
+            elif "code" in params:
+                result["code"] = params["code"][0]
+                self._respond(
+                    200, "Authentication successful. You can close this window."
+                )
+            elif "error" in params:
+                result["error"] = params.get("error_description", params["error"])[0]
+                self._respond(400, f"Error: {escape(result['error'])}")
+            else:
+                self._respond(400, "No authorization code received.")
+
+        def _respond(self, status: int, msg: str) -> None:
+            body = f"<html><body><p>{msg}</p></body></html>".encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+    return _Handler
+
+
 def oauth_authenticate(
     timeout: float = 300.0,
     on_url_ready: Callable[[str], object] | None = None,
@@ -355,7 +411,7 @@ def oauth_authenticate(
     If valid grok CLI tokens already exist (~/.grok/auth.json), they are
     returned immediately without opening a browser.  Otherwise, the xAI
     PKCE flow opens the user's browser and waits for the OAuth callback on
-    localhost:{OAUTH_CALLBACK_PORT}.
+    the registered loopback address.
 
     Args:
         timeout: Maximum seconds to wait for the browser callback.
@@ -368,11 +424,10 @@ def oauth_authenticate(
     """
     import base64
     import hashlib
-    import http.server
     import secrets
     import time
     import webbrowser
-    from urllib.parse import parse_qs, urlencode, urlparse
+    from urllib.parse import urlencode
 
     cli_auth = _load_grok_cli_tokens()
     if cli_auth is not None and time.time() < cli_auth.expires_at - 300:
@@ -382,7 +437,7 @@ def oauth_authenticate(
     digest = hashlib.sha256(code_verifier.encode()).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
-    callback_url = f"http://localhost:{OAUTH_CALLBACK_PORT}/auth/callback"
+    callback_url = oauth_callback_url()
 
     auth_params = {
         "client_id": OAUTH_CLIENT_ID,
@@ -405,33 +460,7 @@ def oauth_authenticate(
 
     result: dict = {}
 
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            params = parse_qs(parsed.query)
-            received_state = params.get("state", [None])[0]
-            if received_state != state:
-                result["error"] = "Invalid state (possible CSRF)"
-                self._respond(400, "Security error: invalid state.")
-                return
-            if "code" in params:
-                result["code"] = params["code"][0]
-                self._respond(
-                    200, "Authentication successful. You can close this window."
-                )
-            elif "error" in params:
-                result["error"] = params.get("error_description", params["error"])[0]
-                self._respond(400, f"Error: {result['error']}")
-
-        def _respond(self, status: int, msg: str) -> None:
-            body = f"<html><body><p>{msg}</p></body></html>".encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
+    _Handler = callback_handler(state, result)
 
     try:
         server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
@@ -540,11 +569,18 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     2. grok CLI tokens (~/.grok/auth.json) — if valid or refreshable
     3. gptme-stored tokens (~/.config/gptme/oauth/grok_subscription.json)
     """
-    global _auth
+    with _auth_lock:
+        # In-memory cache still valid
+        if _auth is not None and time.time() < _auth.expires_at - 300:
+            return _auth
+        # gptme's own lock file: the write-back to the grok CLI takes auth.json.lock.
+        with refresh_file_lock(_get_token_storage_path()):
+            return _load_or_refresh_auth(timeout)
 
-    # In-memory cache still valid
-    if _auth is not None and time.time() < _auth.expires_at - 300:
-        return _auth
+
+def _load_or_refresh_auth(timeout: float | tuple[float, float]) -> SubscriptionAuth:
+    """Read the stored tokens and refresh if needed. Call with both locks held."""
+    global _auth
 
     # Gather candidates: grok CLI tokens take priority (managed by the CLI)
     sources = []
@@ -601,7 +637,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "  or: gptme auth grok-subscription"
         ) from last_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "Grok subscription not authenticated.\n"
         "Install and authenticate the grok CLI:\n"
         "  grok login\n"
@@ -617,6 +655,12 @@ def init(config: Any) -> bool:
     xAI's API using the subscription access token as the bearer credential.
     Returns True whether or not tokens are available (provider is always usable).
     """
+    with _auth_lock, refresh_file_lock(_get_token_storage_path()):
+        return _init_from_stored_tokens()
+
+
+def _init_from_stored_tokens() -> bool:
+    """The body of ``init``. Call with both locks held."""
     global _auth
 
     # Collect all token sources

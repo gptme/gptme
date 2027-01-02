@@ -31,7 +31,13 @@ from typing import Any
 from ..codeblock import Codeblock
 from ..logmanager.durability import sync_directory
 from ..message import Message
-from .base import Parameter, ToolFormat, ToolSpec, ToolUse, _codeblock_char_ranges
+from .base import (
+    Parameter,
+    ToolFormat,
+    ToolSpec,
+    ToolUse,
+    find_json_end,
+)
 from .complete import SessionCompleteException
 
 logger = logging.getLogger(__name__)
@@ -42,6 +48,41 @@ _COMMITTED_PREFIX = "Checkpoint committed:"
 _NOT_COMMITTED_PREFIX = "Checkpoint NOT committed:"
 
 
+def _markdown_blocks_with_ranges(
+    content: str,
+) -> Generator[tuple[Codeblock, int, int], None, None]:
+    """Use the payload parser's own boundaries in original source coordinates."""
+    for block in Codeblock.iter_from_markdown(content, preserve_positions=True):
+        if block.source_start is not None and block.source_end is not None:
+            yield block, block.source_start, block.source_end
+
+
+def _reasoning_ranges(content: str) -> list[tuple[int, int]]:
+    """Locate closed reasoning blocks in source coordinates."""
+    from ..context.compress import _reasoning_segments
+
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    for kind, text in _reasoning_segments(content):
+        if kind == "reasoning":
+            ranges.append((pos, pos + len(text)))
+        pos += len(text)
+    return ranges
+
+
+def native_call_in_reasoning(content: str, call: ToolUse) -> bool:
+    """True if a native call lies entirely inside a reasoning block.
+
+    Only a whole call is an example: a real call's payload may hold the
+    ``</think>`` that closes a tag mentioned before it.
+    """
+    start = call.start or 0
+    end = find_json_end(content, content.index("{", start))
+    return end is not None and any(
+        left <= start and end <= right for left, right in _reasoning_ranges(content)
+    )
+
+
 def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     """Parse unfenced XML call groups without modifying their payloads.
 
@@ -49,12 +90,28 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
     offsets confusing an actual call with an identical preceding example.
     Fences inside a real call are answer content, not quoted call groups.
     """
-    fences = _codeblock_char_ranges(content)
+    fences = [(start, end) for _, start, end in _markdown_blocks_with_ranges(content)]
+    # Reasoning is not a call, with or without a fence around the example. The
+    # Markdown parser drops it from ``fences``, so exclude its spans here.
+    reasoning = _reasoning_ranges(content)
+    tags = [
+        tag
+        for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content)
+        if not any(start <= tag.start() < end for start, end in fences)
+    ]
     group_start: int | None = None
     wrapper: str | None = None
-    for tag in re.finditer(r"<(/?)(tool-use|function_calls)>", content):
-        if any(start <= tag.start() < end for start, end in fences):
-            continue
+    for i, tag in enumerate(tags):
+        reasoning_end = next(
+            (end for start, end in reasoning if start <= tag.start() < end), None
+        )
+        if group_start is None and reasoning_end is not None:
+            # As for native calls, only a whole group is an example. One that
+            # closes after the reasoning has a literal ``</think>`` in its
+            # payload, unless another opener shows that this was a mention.
+            following = next((t for t in tags[i + 1 :] if t[2] == tag[2]), None)
+            if not following or not following[1] or following.start() < reasoning_end:
+                continue
         if group_start is None:
             if not tag.group(1):
                 group_start, wrapper = tag.start(), tag.group(2)
@@ -86,17 +143,34 @@ def iter_xml_signal_calls(content: str) -> Generator[ToolUse, None, None]:
 
 
 def find_yield_block(content: str) -> str | None:
-    """Return the last yield payload across child formats, even with yield unloaded.
+    """Return the last yield payload.
 
-    Use the shared parsers so fenced examples are not mistaken for calls. Parse
-    markdown blocks directly because ToolUse filters those by loaded tools.
     Multiple yields overwrite the checkpoint in execution order: compare against
     the last call, not the first one.
     """
+    payloads = find_signal_payloads(content, "yield", "checkpoint")
+    return payloads[-1] if payloads else None
+
+
+def find_signal_payloads(
+    content: str, tool: str, parameter: str, *, skip_reasoning: bool = False
+) -> list[str]:
+    """Return the payloads of all ``tool`` calls across child formats, in order.
+
+    ``parameter`` names the argument that carries it in a native call. Works
+    with the tool unloaded. Use the shared parsers so fenced examples are not
+    mistaken for calls. Parse markdown blocks directly because ToolUse filters
+    those by loaded tools.
+
+    A child using native calls also stops on one written in its reasoning, so
+    those count by default. With ``skip_reasoning`` they don't, as in the other
+    formats.
+    """
+    blocks = list(_markdown_blocks_with_ranges(content))
     calls: list[tuple[int, str]] = [
-        (block.start or 0, block.content)
-        for block in Codeblock.iter_from_markdown(content)
-        if block.lang.split() == ["yield"]
+        (start, block.content)
+        for block, start, _ in blocks
+        if block.lang.split() == [tool]
     ]
     formats: tuple[ToolFormat, ...] = ("xml", "tool")
     for fmt in formats:
@@ -106,15 +180,83 @@ def find_yield_block(content: str) -> str | None:
             else ToolUse.iter_from_content(content, tool_format_override=fmt)
         )
         for call in parsed:
-            if call.tool != "yield" or (fmt == "tool" and call.kwargs is None):
+            if call.tool != tool or (fmt == "tool" and call.kwargs is None):
+                continue
+            if fmt == "tool" and any(
+                start <= (call.start or 0) < end for _, start, end in blocks
+            ):
+                continue
+            if (
+                fmt == "tool"
+                and skip_reasoning
+                and native_call_in_reasoning(content, call)
+            ):
                 continue
             payload = (
-                call.kwargs.get("checkpoint", "")
+                call.kwargs.get(parameter, "")
                 if call.kwargs is not None
                 else call.content
             )
-            calls.append((call.start or 0, payload or ""))
-    return sorted(calls, key=lambda item: item[0])[-1][1] if calls else None
+            if payload is None:
+                payload = ""
+            elif not isinstance(payload, str):
+                payload = json.dumps(payload)
+            calls.append((call.start or 0, payload))
+    return [payload for _, payload in sorted(calls, key=lambda item: item[0])]
+
+
+def _signal_call_ranges(content: str, tool: str) -> list[tuple[int, int]]:
+    """Locate signal calls in each format, including cross-format quoted calls."""
+    blocks = list(_markdown_blocks_with_ranges(content))
+    fences = [(start, end) for _, start, end in blocks]
+    ranges = [
+        (start, end) for block, start, end in blocks if block.lang.split() == [tool]
+    ]
+    for call in ToolUse.iter_from_content(content, tool_format_override="tool"):
+        if call.tool == tool and call.kwargs is not None:
+            start = call.start or 0
+            json_start = content.index("{", start)
+            end = find_json_end(content, json_start)
+            if end is not None:
+                ranges.append((start, end))
+    for call in iter_xml_signal_calls(content):
+        if call.tool == tool:
+            start = call.start or 0
+            tag = re.match(r"<([\w-]+)\b", content[start:])
+            if tag:
+                closing = f"</{tag.group(1)}>"
+                end = content.find(closing, start)
+                # iter_xml_signal_calls treats fenced examples as opaque; the
+                # source span must use the same closing tag as the payload parser.
+                while end >= 0 and any(left <= end < right for left, right in fences):
+                    end = content.find(closing, end + len(closing))
+                if end >= 0:
+                    ranges.append((start, end + len(closing)))
+    return ranges
+
+
+def without_signal_calls(content: str, tool: str) -> str:
+    """Mask signal source spans, preserving identical text and enclosing reports.
+
+    Quoted calls inside a question are opaque, but a separate real completion
+    must survive. Conversely, a question quoted in a completion is report text.
+    """
+    calls = [
+        (start, -end, signal)
+        for signal in (tool, "complete")
+        for start, end in _signal_call_ranges(content, signal)
+    ]
+    covered_until = 0
+    for start, negative_end, signal in sorted(calls):
+        end = -negative_end
+        if start < covered_until:
+            continue
+        covered_until = end
+        if signal == tool:
+            # Keep source offsets, but end the mask at a line boundary: a
+            # recovered opener can immediately follow its predecessor's closer.
+            content = content[:start] + " " * (end - start - 1) + "\n" + content[end:]
+    return content
 
 
 def is_commit_receipt(message: Message) -> bool:

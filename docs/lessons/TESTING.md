@@ -108,35 +108,24 @@ Verify lessons are included when keywords are present:
 
 ```python
 # Test script: tests/test_lesson_inclusion.py
-from gptme.lessons import get_lessons
+from gptme.lessons import LessonIndex, LessonMatcher, MatchContext
+
+def matching(message, tools_used=None):
+    """Names of the lessons that match, best first."""
+    context = MatchContext(message=message, tools_used=tools_used)
+    results = LessonMatcher().match(LessonIndex().lessons, context)
+    return [r.lesson.path.stem for r in results]
 
 def test_keyword_matching():
     """Lessons should be included when keywords match."""
-    # Get all lessons
-    lessons = get_lessons()
-
-    # Test specific lesson
-    shell_lesson = next(l for l in lessons if "shell-variable-syntax" in l.path)
-
-    # Should match when keyword present
     message = "I'm using bash and need to echo $VARIABLE"
-    matches = [l for l in lessons if l.matches(message)]
 
-    assert shell_lesson in matches, \
+    assert "shell-variable-syntax" in matching(message), \
         "shell-variable-syntax should match message with 'bash' keyword"
 
 def test_tool_matching():
     """Lessons should be included when tools are used."""
-    lessons = get_lessons()
-
-    # Find tmux lesson
-    tmux_lesson = next(l for l in lessons if "tmux-long-running" in l.path)
-
-    # Should match when tool present
-    tools_used = ["shell", "tmux"]
-    matches = [l for l in lessons if l.matches_tools(tools_used)]
-
-    assert tmux_lesson in matches, \
+    assert "tmux-long-running-processes" in matching("", tools_used=["shell", "tmux"]), \
         "tmux lesson should match when tmux tool is used"
 
 def test_lesson_priority():
@@ -152,7 +141,8 @@ def test_lesson_priority():
 pytest tests/test_lesson_inclusion.py -v
 
 # Test with real gptme session (integration)
-gptme --show-hidden "test message with bash keyword" | grep "Including lesson"
+# Lessons are hidden messages, so list those after the reply
+gptme -n "test message with bash keyword" - '/log --hidden' | grep -A 2 "# Relevant Lessons"
 ```
 
 ## Integration Testing
@@ -167,8 +157,8 @@ Test lessons in real gptme sessions:
 
 # Test 1: Lesson included when keyword present
 echo "Test 1: Keyword matching"
-output=$(gptme -n "I need to use bash variables" --show-hidden 2>&1)
-if echo "$output" | grep -q "shell-variable-syntax"; then
+output=$(gptme -n "I need to use bash variables" - '/log --hidden' 2>&1)
+if echo "$output" | grep -q "# Shell Variable Syntax"; then  # the lesson's title
     echo "✓ Pass: Lesson included"
 else
     echo "✗ Fail: Lesson not included"
@@ -177,8 +167,8 @@ fi
 
 # Test 2: Lesson not included when keywords absent
 echo "Test 2: No false positives"
-output=$(gptme -n "Hello world" --show-hidden 2>&1)
-if echo "$output" | grep -q "shell-variable-syntax"; then
+output=$(gptme -n "Hello world" - '/log --hidden' 2>&1)
+if echo "$output" | grep -q "# Shell Variable Syntax"; then
     echo "✗ Fail: Lesson incorrectly included"
     exit 1
 else
@@ -187,8 +177,8 @@ fi
 
 # Test 3: Multiple lessons can be included
 echo "Test 3: Multiple lessons"
-output=$(gptme -n "I'm using bash and tmux for long processes" --show-hidden 2>&1)
-lesson_count=$(echo "$output" | grep -c "Including lesson")
+output=$(gptme -n "I'm using bash and tmux for long processes" - '/log --hidden' 2>&1)
+lesson_count=$(echo "$output" | grep -c "^\*Path:")
 if [ "$lesson_count" -ge 2 ]; then
     echo "✓ Pass: Multiple lessons included ($lesson_count)"
 else
@@ -289,7 +279,7 @@ python3 /path/to/gptme-contrib/cursorrules/cursorrules_parser.py \
   to-lesson .cursorrules .gptme/lessons/project-rules.md
 
 # Verify lesson works
-gptme -n "test project-specific rule" --show-hidden | grep "project-rules"
+gptme -n "test project-specific rule" - '/log --hidden' | grep "# Title of your rules"
 ```
 
 #### VS Code
@@ -311,9 +301,9 @@ Ensure lessons don't consume excessive context:
 # Test script: tests/test_lesson_performance.py
 def test_lesson_context_size():
     """Lessons should not exceed context budget."""
-    from gptme.lessons import get_lessons
+    from gptme.lessons import LessonIndex
 
-    lessons = get_lessons()
+    lessons = LessonIndex().lessons
     max_size = 150  # lines
 
     oversized = []
@@ -331,16 +321,16 @@ def test_lesson_context_size():
 
 def test_total_context_usage():
     """Total lesson context should stay within budget."""
-    from gptme.lessons import get_lessons
-    from gptme.util import count_tokens
+    from gptme.lessons import LessonIndex
+    from gptme.util.tokens import len_tokens
 
-    lessons = get_lessons()
+    lessons = LessonIndex().lessons
 
     # Simulate including 5 lessons (typical max)
     sample_lessons = lessons[:5]
-    total_content = "\n\n".join(l.content for l in sample_lessons)
+    total_content = "\n\n".join(l.body for l in sample_lessons)
 
-    tokens = count_tokens(total_content)
+    tokens = len_tokens(total_content, "gpt-4")
     max_tokens = 10000  # 5% of typical 200k budget
 
     assert tokens < max_tokens, \
@@ -353,13 +343,13 @@ def test_total_context_usage():
 def test_lesson_matching_speed():
     """Lesson matching should be fast (<100ms)."""
     import time
-    from gptme.lessons import get_lessons
+    from gptme.lessons import LessonIndex, LessonMatcher, MatchContext
 
-    lessons = get_lessons()
+    lessons = LessonIndex().lessons
     message = "test message with bash and python keywords"
 
     start = time.time()
-    matches = [l for l in lessons if l.matches(message)]
+    LessonMatcher().match(lessons, MatchContext(message=message))
     elapsed = time.time() - start
 
     assert elapsed < 0.1, \
@@ -497,18 +487,18 @@ Before releasing new lessons:
 
 ```bash
 # 1. Check lesson is indexed
-gptme --show-hidden "test" 2>&1 | grep "Indexed.*lessons"
+gptme -v -n "test" 2>&1 | grep "Indexed.*lessons"
 
 # 2. Check keywords
 cat lessons/path/to/lesson.md | head -10
 
 # 3. Test keyword matching manually
 python3 -c "
-from gptme.lessons import get_lessons
-lessons = get_lessons()
-lesson = next(l for l in lessons if 'lesson-name' in l.path)
-print(f'Keywords: {lesson.keywords}')
-print(f'Matches test: {lesson.matches(\"your test message\")}')
+from gptme.lessons import LessonIndex, LessonMatcher, MatchContext
+lesson = next(l for l in LessonIndex().lessons if 'lesson-name' in str(l.path))
+print('Keywords:', lesson.metadata.keywords)
+results = LessonMatcher().match([lesson], MatchContext(message='your test message'))
+print('Matched by:', [r.matched_by for r in results])
 "
 
 # 4. Check for parsing errors
@@ -537,9 +527,8 @@ cat /tmp/context.txt | gptme-util tokens count
 
 # Profile lesson inclusion
 python3 -m cProfile -s cumtime -c "
-from gptme.lessons import get_lessons
-lessons = get_lessons()
-[l.matches('test message') for l in lessons]
+from gptme.lessons import LessonIndex, LessonMatcher, MatchContext
+LessonMatcher().match(LessonIndex().lessons, MatchContext(message='test message'))
 "
 ```
 
@@ -552,14 +541,14 @@ lessons = get_lessons()
 ```bash
 # Find lessons with overlapping keywords
 python3 -c "
-from gptme.lessons import get_lessons
+from gptme.lessons import LessonIndex
 from collections import defaultdict
 
-lessons = get_lessons()
+lessons = LessonIndex().lessons
 keyword_map = defaultdict(list)
 
 for lesson in lessons:
-    for keyword in lesson.keywords:
+    for keyword in lesson.metadata.keywords:
         keyword_map[keyword].append(lesson.path)
 
 # Find overlaps

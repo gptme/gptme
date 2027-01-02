@@ -18,6 +18,7 @@ from ..message import Message
 from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
+from ..util.text_encoding import keep_bom
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -335,7 +336,7 @@ class _SaveBaseline:
         except UnicodeDecodeError:
             return content
         current = current.replace("\r\n", "\n").replace("\r", "\n")
-        diff = Patch(current, content).diff_minimal()
+        diff = Patch(current, keep_bom(current, content)).diff_minimal()
         return diff if diff.strip() else None
 
 
@@ -347,7 +348,7 @@ def preview_save(content: str, path: Path | None) -> str | None:
         current = _read_text_safe(path)
         if current is None:
             return content  # can't diff binary files, show full content
-        p = Patch(current, content)
+        p = Patch(current, keep_bom(current, content))
         diff_str = p.diff_minimal()
         return diff_str if diff_str.strip() else None
     return content
@@ -477,7 +478,7 @@ def execute_save_impl(
     # Preserve an existing text file's line endings before truncating it.
     newline = file_newline(path) if original_content else ""
     if original_content:
-        content = content.replace("\r\n", "\n")
+        content = keep_bom(original_content, content.replace("\r\n", "\n"))
     # Validate UTF-8 before staging the replacement.
     try:
         content.encode("utf-8")

@@ -201,7 +201,10 @@ Best Practices
 **Keywords**:
 
   - Use specific, relevant terms
-  - Include variations (e.g., "commit", "commits", "committing")
+  - A keyword matches at the start of a word: "commit" also matches "commits" and
+    "committing", but "kill" does not match "skill"
+  - Use a leading ``*`` to match inside words too: ``*error`` matches "TypeError",
+    which ``error`` does not
   - 3-7 keywords per lesson is typical
 
 **Tools**:
@@ -236,6 +239,16 @@ Control lesson behavior with these variables:
     # Maximum new lessons per turn (default: unset, no per-turn limit)
     # Keeps a long first prompt from spending the whole session budget
     export GPTME_LESSONS_MAX_PER_TURN=8
+
+    # Maximum size of the lessons added in one step and in one session, in bytes
+    # (default: unset, no limit). Lessons that do not fit are skipped, never cut
+    export GPTME_LESSONS_MAX_STEP_BYTES=8000
+    export GPTME_LESSONS_MAX_SESSION_BYTES=24000
+
+    # Match only what you write, once per message, not the agent's own messages and
+    # tool calls (default: false). Lessons with only a ``tools`` trigger are then
+    # never added
+    export GPTME_LESSONS_MATCH_USER_ONLY=true
 
     # Also match on lesson titles and descriptions, scored with BM25 (default: false)
     export GPTME_LESSONS_USE_HYBRID=true

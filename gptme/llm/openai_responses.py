@@ -28,6 +28,44 @@ _RESPONSES_INSTRUCTIONS_MAX_CHARS = 1_048_576
 _RESPONSES_INSTRUCTIONS_TRUNCATION_MARKER = "\n\n[... middle of instructions truncated to fit the Responses API character cap ...]\n\n"
 
 
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# OpenAI's models are trained to treat that list as the whole truth about their
+# tools: with it empty they say "no tool is available", make up the output, or
+# announce a step and stop, though the prompt describes the tools. Measured with
+# gptme's five basic evals on gpt-6-luna; the wording matters, so measure a change.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned. Start your reply with the call itself: a reply "
+    "that only says what you will do ends your turn and nothing happens. The result "
+    "comes back in the next message, never within the same reply."
+)
+
+
+def text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded. A request
+    that must not call tools, but sends the conversation, passes ``tools=[]``.
+    """
+    if tools is not None:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
+
+
 def clamp_responses_instructions(
     text: str | list[str],
     limit: int = _RESPONSES_INSTRUCTIONS_MAX_CHARS,
@@ -1077,7 +1115,6 @@ def _extract_usage_token_counts(
     prompt_tokens = _obj_get(usage, "prompt_tokens", None)
     output_tokens = _obj_get(usage, "completion_tokens", None)
     details = _obj_get(usage, "prompt_tokens_details", None)
-    _is_chat_completions = prompt_tokens is not None
     if prompt_tokens is None:
         prompt_tokens = _obj_get(usage, "input_tokens", None)
         details = _obj_get(usage, "input_tokens_details", None)
@@ -1087,14 +1124,9 @@ def _extract_usage_token_counts(
         _obj_get(details, "cached_tokens", None) if details is not None else None
     )
     cache_creation_tokens = _obj_get(usage, "cache_creation_input_tokens", None)
-    # OpenRouter nested shape: prompt_tokens_details.cache_write_tokens
-    # Only for Chat Completions (not Responses API input_tokens_details.cache_write_tokens)
-    if cache_creation_tokens is None and _is_chat_completions:
-        cache_creation_tokens = (
-            _obj_get(details, "cache_write_tokens", None)
-            if details is not None
-            else None
-        )
+    # OpenAI and OpenRouter name it in the details, in both API shapes
+    if cache_creation_tokens is None and details is not None:
+        cache_creation_tokens = _obj_get(details, "cache_write_tokens", None)
     total_tokens = _obj_get(usage, "total_tokens", None)
     # Reasoning tokens: Chat Completions nests them under
     # completion_tokens_details, the Responses API under output_tokens_details.

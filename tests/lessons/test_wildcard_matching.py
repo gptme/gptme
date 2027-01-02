@@ -80,7 +80,7 @@ class TestMatchKeyword:
         assert _match_keyword("timeout after *s", "timeout after 5s")
 
     def test_partial_match(self):
-        """Keywords should match as substrings."""
+        """Keywords may end inside a word."""
         assert _match_keyword("err", "error message")
 
 

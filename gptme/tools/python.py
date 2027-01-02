@@ -35,6 +35,7 @@ import site
 import sys
 import tempfile
 import threading
+import traceback
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -561,6 +562,35 @@ def _single_registered_function_owner(code: str) -> str | None:
     return registered_function_tools.get(call.func.id)
 
 
+def _starts_workspace_environment() -> bool:
+    """True when the next cell has to start Python with the workspace's own files.
+
+    A kernel starts in the workspace, usually with its ``.venv/bin/python``. The
+    in-process shell adds the workspace's ``.venv``, whose ``.pth`` files can hold
+    code. A harmless helper call says nothing about those, so it needs the same
+    approval as any other cell. Once Python runs, there is nothing left to load.
+    """
+    from ..hooks import current_conversation_id  # avoid an import cycle
+
+    if _should_use_kernel():
+        from .python_kernel import get_backend
+
+        return not get_backend().is_alive()
+
+    conversation_id = current_conversation_id.get()
+    if conversation_id is None:
+        shell = _ipython
+    else:
+        with _conv_ipython_lock:
+            shell = _conversation_ipython.get(conversation_id)
+    if shell is not None or _detect_venv(env_only=True) is not None:
+        # An activated environment (VIRTUAL_ENV) is the user's own choice.
+        return False
+    venv = _detect_venv()
+    # gptme's own environment is loaded already.
+    return venv is not None and venv.resolve() != Path(sys.prefix).resolve()
+
+
 def register_function(func: T, *, tool_name: str | None = None) -> T:
     """Register a function for IPython and optionally record its owning tool."""
     registered_functions[func.__name__] = func
@@ -742,6 +772,15 @@ def _new_ipython():
             # shadows gptme's own dependencies (gptme/gptme#6702).
             # _setup_venv_paths appends it after them instead.
             pass
+
+        def init_user_ns(self) -> None:  # also runs on %reset
+            super().init_user_ns()
+            # %reset removes module metadata too. multiprocessing's spawn and
+            # forkserver require __main__.__spec__, even for an interactive shell.
+            self.user_global_ns.setdefault("__spec__", None)
+            # IPython's own exit/quit need a terminal app and fail here with an
+            # AttributeError. The cell ends, the session stays.
+            self.user_ns.update(exit=sys.exit, quit=sys.exit)
 
     _setup_venv_paths()
 
@@ -1268,6 +1307,30 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
     )
 
 
+def _cell_line(error: BaseException) -> int | None:
+    """The line of the cell that raised ``error``, directly or in what it called.
+
+    The innermost frame is often in a library, and its line number means nothing
+    to someone who reads the cell.
+    """
+    cell = line = None
+    for frame, lineno in traceback.walk_tb(error.__traceback__):
+        filename = frame.f_code.co_filename
+        if cell is None and filename.startswith("<ipython-input-"):
+            cell = filename
+        if cell is not None and filename == cell:
+            line = lineno
+    return line
+
+
+def _str_or_error(value: object) -> str:
+    """``str(value)``, or why there is none: it must not cost the cell's output."""
+    try:
+        return str(value)
+    except Exception as e:
+        return f"<{type(value).__name__} object, str() raised {type(e).__name__}>"
+
+
 def execute_python(
     code: str | None,
     args: list[str] | None,
@@ -1285,8 +1348,10 @@ def execute_python(
 
     # Registered helper calls inherit their owning tool's confirmation policy when
     # the cell is exactly one function call. Arbitrary Python remains ``ipython``.
+    # So does one whose first run would load an environment from the workspace.
     confirmation_tool_use = None
-    if owner := _single_registered_function_owner(code):
+    owner = _single_registered_function_owner(code)
+    if owner and not _starts_workspace_environment():
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
@@ -1449,7 +1514,7 @@ def execute_python(
             # Cap large stdout
             captured_stdout = _cap_output(captured_stdout)
             output += md_codeblock("stdout", captured_stdout.rstrip()) + "\n\n"
-        result_str = str(result.result)
+        result_str = _str_or_error(result.result)
         # Cap large result representations
         result_str = _cap_output(result_str)
         result_output = f"Result:\n{md_codeblock('', result_str)}\n\n"
@@ -1465,20 +1530,17 @@ def execute_python(
         captured_stderr = _cap_output(captured_stderr)
         output += md_codeblock("stderr", captured_stderr.rstrip()) + "\n\n"
     if result.error_in_exec:
-        tb = result.error_in_exec.__traceback__
-        while tb and tb.tb_next:
-            tb = tb.tb_next
-        if tb:
-            exception_output = (
-                f"Exception during execution on line {tb.tb_lineno}:\n"
-                f"  {result.error_in_exec.__class__.__name__}: "
-                f"{_cap_output(str(result.error_in_exec))}"
-            )
-            output += exception_output
-            # Do NOT add to terminal_output: the live IPython stream already
-            # shows the full traceback (including the exception message) in the
-            # foreground. Adding a synthesized summary here would produce an
-            # extra duplicate occurrence in non-live replay contexts.
+        line = _cell_line(result.error_in_exec)
+        where = f" on line {line}" if line else ""
+        output += (
+            f"Exception during execution{where}:\n"
+            f"  {result.error_in_exec.__class__.__name__}: "
+            f"{_cap_output(_str_or_error(result.error_in_exec))}"
+        )
+        # Do NOT add to terminal_output: the live IPython stream already
+        # shows the full traceback (including the exception message) in the
+        # foreground. Adding a synthesized summary here would produce an
+        # extra duplicate occurrence in non-live replay contexts.
 
     # strip terminal control sequences: colors are disabled at the source via
     # NO_COLOR=1 and IPython's NoColor setting, but libraries may still emit them,

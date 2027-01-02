@@ -17,7 +17,7 @@ from typing import (
 )
 
 from flask import Blueprint, Response, current_app, jsonify
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from gptme.__version__ import __version__
 
@@ -186,7 +186,7 @@ class ConversationResponse(BaseModel):
     workspace: str = Field(..., description="Workspace path")
     session: dict | None = Field(
         None,
-        description="Most-recently-active session state (id, generating, last_error); omitted when no session exists",
+        description="Most-recently-active session state (id, generating, last_error, running_job_since); omitted when no session exists",
     )
 
 
@@ -198,12 +198,30 @@ class ConversationListResponse(BaseModel):
     )
 
 
+def _omit_schema_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
 class ConversationCreateRequest(BaseModel):
     """Request to create a new conversation."""
 
     config: dict = Field(default_factory=dict, description="Chat configuration")
-    prompt: str = Field("full", description="System prompt type")
+    prompt: str = Field(
+        default="full",
+        description="Base system prompt selection; omit to inherit the workspace default",
+        json_schema_extra=_omit_schema_default,
+    )
     messages: list[dict] = Field(default_factory=list, description="Initial messages")
+
+    @model_serializer(mode="wrap")
+    def serialize_request(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data = handler(self)
+        # Preserve omission on the wire without accepting explicit null prompts.
+        if "prompt" not in self.model_fields_set:
+            data.pop("prompt", None)
+        return data
 
 
 class GenerateResponse(BaseModel):
@@ -893,6 +911,15 @@ class ChatConfig(BaseModel):
     interactive: bool | None = Field(None, description="Interactive mode")
     agent: str | None = Field(None, description="Agent path")
     system_prompt: str | None = Field(None, description="System prompt override")
+    prompt: str | None = Field(
+        None,
+        description=(
+            "Base prompt selection (full, short, none, or custom text). "
+            "Changing a saved selection to null restores the workspace's [prompt] "
+            "system default. Unchanged values, including null, preserve startup "
+            "prompt choices."
+        ),
+    )
     approval_policy: str | None = Field(
         None,
         description=(
@@ -1343,7 +1370,8 @@ def _generate_schemas(model_classes: set[type[BaseModel]]) -> dict[str, Any]:
     """Generate schemas for all collected models."""
     all_schemas: dict[str, Any] = {}
 
-    for cls in model_classes:
+    # Sorted, so that the specification is the same on every run.
+    for cls in sorted(model_classes, key=lambda cls: cls.__name__):
         try:
             # BaseModel has model_json_schema() method directly
             schema = cls.model_json_schema()
@@ -1625,7 +1653,7 @@ def _add_flask_routes_to_spec(spec: dict[str, Any]) -> None:
         if path not in paths_dict:
             paths_dict[path] = {}
 
-        for method in methods:
+        for method in sorted(methods):
             method_spec = _create_method_spec(doc, method, final_parameters)
             paths_dict[path][method.lower()] = method_spec
 

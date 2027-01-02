@@ -150,7 +150,7 @@ def _make_manager(messages: list[dict]) -> Any:
         msg.metadata = m.get("metadata")
         log_entries.append(msg)
     manager = mock.MagicMock()
-    manager.log = log_entries
+    manager.history_log = log_entries
     return manager
 
 
@@ -691,7 +691,7 @@ class TestListPanelsEndpoint:
 
         def _fake_load(conv_id, lock=True):
             manager = mock.MagicMock()
-            manager.log = []
+            manager.history_log = []
             manager.logdir = log_dir
             return manager
 

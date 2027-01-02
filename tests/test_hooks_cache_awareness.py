@@ -677,3 +677,34 @@ class TestCacheColdHeuristic:
         assert summary["cache_likely_cold"] is False
         assert summary["elapsed_since_last_call"] is None
         assert summary["last_call_completed_at"] is None
+
+
+def test_callback_unsubscribing_during_invalidation_does_not_skip_next():
+    """Unsubscribing a callback during notification must not skip the next one."""
+    from unittest.mock import MagicMock
+
+    reset_state()
+    called: list[str] = []
+    unsub_first = None
+
+    def first(state):
+        called.append("first")
+        assert unsub_first is not None
+        unsub_first()
+
+    def second(state):
+        called.append("second")
+
+    def third(state):
+        called.append("third")
+
+    unsub_first = on_cache_change(first)
+    on_cache_change(second)
+    on_cache_change(third)
+
+    list(_handle_cache_invalidated(MagicMock(), "compact"))
+    assert called == ["first", "second", "third"]
+
+    called.clear()
+    list(_handle_cache_invalidated(MagicMock(), "compact"))
+    assert called == ["second", "third"]

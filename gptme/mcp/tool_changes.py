@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+from mcp import types
+from mcp.shared.session import RequestResponder
 
 from .description_lint import _display, warn_suspicious_tool_metadata
 
@@ -13,7 +16,19 @@ if TYPE_CHECKING:
     import threading
     from collections.abc import Callable, Iterable
 
-    from mcp import types
+# What the SDK hands to a client's message handler
+ServerMessage: TypeAlias = (
+    RequestResponder[types.ServerRequest, types.ClientResult]
+    | types.ServerNotification
+    | Exception
+)
+
+
+def is_tool_list_change(message: object) -> bool:
+    """Whether this is the server's ``notifications/tools/list_changed``."""
+    if isinstance(message, types.ServerNotification):
+        message = message.root
+    return isinstance(message, types.ToolListChangedNotification)
 
 
 def collect_known_tools(

@@ -32,8 +32,35 @@ Subagents take a profile too:
 
 Tool restrictions are hard-enforced in the CLI (``--agent-profile``) and for
 subagents in thread mode: only the allowed tools are loaded, so the model can't
-call the others. Behavior rules such as ``read_only`` and ``no_network`` are soft —
-they're expressed in the system prompt, not enforced at the tool level.
+call the others. ``read_only`` is enforced too: it drops the tools that can write
+(``save``, ``patch``, ``append``, ``shell``, ``ipython``, ``computer`` and others), even
+if the profile lists them. It stays in force when you continue the conversation in the web
+UI, the TUI or an editor. ``no_network`` is soft: it is expressed in the system
+prompt, not enforced at the tool level.
+
+``--tools`` changes the profile's tools for a session. ``--tools +chats`` adds to the
+profile's list, ``--tools=-chats`` removes a tool it names, and an exact list replaces it.
+A subtraction is rejected if a surviving glob can still select that tool, or a
+hint or tool-file selector makes its removal uncertain. Use exact tool names in
+that case; the CLI does not silently retain a requested exclusion.
+A profile that omits ``tools`` uses the default tools, so ``+tool`` and ``-tool``
+still add to and remove from the defaults. An explicit ``tools = []`` starts
+with no tools instead. A profile's list can itself be relative to the defaults,
+such as ``["-shell"]``; ``--tools +watch`` then gives the defaults without
+``shell`` and with ``watch``. A bare ``--tools +`` keeps either starting selection
+unchanged; a bare ``--tools -`` is invalid. If the profile's list is a preset
+such as ``["read-only"]``, a relative option expands it first: ``--tools=-read``
+removes ``read`` and saves the resulting empty list. The saved profile name
+remains unchanged, so its behavior rules still apply when the conversation is
+resumed without ``--agent-profile``. A ``read_only`` profile still drops the
+tools that can write:
+
+.. code-block:: bash
+
+    gptme --agent-profile isolated --tools +chats "find where we discussed this file"
+
+``gptme-server serve --default-profile`` applies only the profile's system prompt to
+new conversations. Limit the server's tools with its own ``--tools`` option.
 
 Built-in profiles
 -----------------
@@ -71,11 +98,11 @@ Built-in profiles
      - Read-only, no network
      - Processing potentially untrusted content
    * - ``computer-use``
-     - ``computer``, ``browser``, ``vision``, ``ipython``, ``shell``
+     - ``computer``, ``browser``, ``vision``, ``ipython``, ``shell``, ``jobs``
      -
      - UI automation: structured browser interaction for web, screenshots for native apps
    * - ``browser-use``
-     - ``browser``, ``screenshot``, ``vision``, ``ipython``, ``shell``
+     - ``browser``, ``screenshot``, ``vision``, ``ipython``, ``shell``, ``jobs``
      -
      - Web browsing and testing
 
@@ -126,7 +153,7 @@ the system prompt:
     description: Careful code reviewer
     tools:
       - read
-      - shell
+      - chats
     behavior:
       read_only: true
     ---
@@ -140,10 +167,10 @@ A TOML profile uses the same fields, with ``system_prompt`` as a key:
     name = "reviewer"
     description = "Careful code reviewer"
     system_prompt = "You are a careful code reviewer. Focus on correctness and test coverage."
-    tools = ["read", "shell"]
+    tools = ["read", "chats"]
 
     [behavior]
     read_only = true
 
-``name`` and ``description`` are required. Omit ``tools`` to allow all tools; an
-empty list allows none.
+``name`` and ``description`` are required. Omit ``tools`` to use the default
+tools; an empty list allows none.
