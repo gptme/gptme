@@ -39,3 +39,11 @@ def test_takes_the_first_sentences_of_the_summary():
 
 def test_no_summary_gives_no_notes():
     assert notes("## Changes\n\n - feat: x\n") == ""
+
+
+def test_a_first_sentence_longer_than_the_limit_is_cut_not_dropped():
+    long_first = "word " * 90 + "end."
+    result = notes(f"## Summary\n\n - {long_first} Second.\n\n## Changes\n")
+    assert result.startswith("word word")
+    assert result.endswith("…")
+    assert 0 < len(result) <= 400

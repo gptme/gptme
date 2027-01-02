@@ -12,6 +12,11 @@ MAX_SENTENCES = 3
 MAX_CHARS = 400
 
 
+def _cut(sentence: str) -> str:
+    """The start of a sentence that alone is longer than MAX_CHARS."""
+    return sentence[: MAX_CHARS - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
 def summarize(body: str) -> str:
     """The first sentences of the "## Summary" section, as plain text."""
     match = re.search(
@@ -36,7 +41,8 @@ def summarize(body: str) -> str:
             if re.search(r"\b(uv tool|pipx|pip) (upgrade|install)\b", sentence):
                 continue
             if len(" ".join([*sentences, sentence])) > MAX_CHARS:
-                return " ".join(sentences)
+                # A first sentence that is too long alone still says something.
+                return " ".join(sentences) or _cut(sentence)
             sentences.append(sentence)
             if len(sentences) == MAX_SENTENCES:
                 return " ".join(sentences)
