@@ -400,6 +400,7 @@ def test_server_patch_config_name(seed, client, logs, ws, saves):
 
 
 @P
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_server_step_model_change(seed, client, logs, ws, saves):
     """POST /step with a new model: api_v2_sessions.py chat_config.save()."""
     r = client.put("/api/v2/conversations/s", json={"prompt": "test"})

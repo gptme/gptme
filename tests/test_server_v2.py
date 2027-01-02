@@ -30,6 +30,8 @@ from flask.testing import FlaskClient  # fmt: skip
 # Mark tests that require the server and add timeouts
 pytestmark = [pytest.mark.timeout(10)]  # 10 second timeout for all tests
 
+_TEST_SYSTEM_PROMPT = "You are an AI assistant for testing."
+
 
 @pytest.fixture(autouse=True)
 def _isolated_logs_home(tmp_path, monkeypatch):
@@ -63,7 +65,7 @@ def create_conversation(client: FlaskClient, config: ChatConfig | None = None):
 
     # Create conversation with a custom system prompt
     json: dict[str, Any] = {
-        "prompt": "You are an AI assistant for testing.",
+        "prompt": _TEST_SYSTEM_PROMPT,
     }
 
     if config:
@@ -552,6 +554,57 @@ def test_server_tool_worker_binds_shell_job_branch(v2_conv, monkeypatch) -> None
         thread.join(timeout=5)
         assert not thread.is_alive()
         assert observed == [(cid, "feature")]
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
+def test_session_list_names_the_start_of_a_running_command(
+    v2_conv, client: FlaskClient, monkeypatch
+):
+    """A host may put the machine to sleep; it has to see that a command runs."""
+    from gptme.tools import shell_background as sb
+
+    cid = v2_conv["conversation_id"]
+
+    def running_job_since():
+        rows = client.get("/api/v2/sessions").get_json()
+        return next(r for r in rows if r["conversation_id"] == cid)["running_job_since"]
+
+    assert running_job_since() is None
+    monkeypatch.setattr(sb, "_current_conversation_id", lambda: cid)
+    try:
+        job = sb.start_background_job("sleep 60")
+        since = datetime.fromisoformat(running_job_since())
+        assert since.timestamp() == pytest.approx(job.start_time, abs=0.001)
+        job.kill()
+        assert running_job_since() is None
+    finally:
+        sb.reset_background_jobs(cid, all_conversations=False)
+
+
+def test_conversation_says_that_a_background_command_runs(
+    v2_conv, client: FlaskClient, monkeypatch
+):
+    """Idle after "waiting for the job" must not read the same as done."""
+    from gptme.tools import shell_background as sb
+
+    cid = v2_conv["conversation_id"]
+    url = f"/api/v2/conversations/{cid}?limit=1"
+
+    first = client.get(url)
+    assert first.get_json()["session"]["running_job_since"] is None
+    monkeypatch.setattr(sb, "_current_conversation_id", lambda: cid)
+    try:
+        job = sb.start_background_job("sleep 60")
+        # The log didn't change, so a cached answer must not hide the job.
+        second = client.get(url, headers={"If-None-Match": first.headers["ETag"]})
+        assert second.status_code == 200
+        since = datetime.fromisoformat(
+            second.get_json()["session"]["running_job_since"]
+        )
+        assert since.timestamp() == pytest.approx(job.start_time, abs=0.001)
+        job.kill()
+        assert client.get(url).get_json()["session"]["running_job_since"] is None
     finally:
         sb.reset_background_jobs(cid, all_conversations=False)
 
@@ -3993,6 +4046,8 @@ def test_v2_chat_config_saved_on_conversation_create(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    # The helper's explicit top-level prompt is persisted alongside chat config.
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}")
     data = response.get_json()
@@ -4023,11 +4078,13 @@ def test_v2_chat_config_saved_separately_for_each_conversation(client: FlaskClie
     input_config_1.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config_1.mcp = MCPConfig()
     conversation_id_1 = create_conversation(client, input_config_1)["conversation_id"]
+    input_config_1.prompt = _TEST_SYSTEM_PROMPT
 
     input_config_2 = ChatConfig(model="openai/gpt-4o-mini")
     input_config_2.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config_2.mcp = MCPConfig()
     conversation_id_2 = create_conversation(client, input_config_2)["conversation_id"]
+    input_config_2.prompt = _TEST_SYSTEM_PROMPT
 
     response_1 = client.get(f"/api/v2/conversations/{conversation_id_1}")
     data_1 = response_1.get_json()
@@ -4050,6 +4107,7 @@ def test_v2_chat_config_get_works(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}/config")
     config = ChatConfig.from_dict(response.get_json())
@@ -4066,6 +4124,7 @@ def test_v2_chat_config_update_works(client: FlaskClient):
     input_config.tools = [t.name for t in get_toolchain(None) if not t.is_mcp]
     input_config.mcp = MCPConfig()
     conversation_id = create_conversation(client, input_config)["conversation_id"]
+    input_config.prompt = _TEST_SYSTEM_PROMPT
 
     response = client.get(f"/api/v2/conversations/{conversation_id}/config")
     config = ChatConfig.from_dict(response.get_json())
@@ -4206,7 +4265,7 @@ def test_v2_chat_config_patch_renews_webui_hint_with_earlier_wording(
     assert created.status_code == 200
 
     config = client.get(f"{url}/config").get_json()
-    config["chat"]["name"] = "renamed"
+    config["chat"]["interactive"] = False
     assert client.patch(f"{url}/config", json=config).status_code == 200
 
     log = client.get(url).get_json()["log"]
@@ -8375,7 +8434,7 @@ def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
         payload = client.get(
             f"/api/v2/conversations/{conversation_id}/config"
         ).get_json()
-        payload["chat"]["name"] = "renamed"
+        payload["chat"]["interactive"] = False
         seen.clear()
         token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
         try:

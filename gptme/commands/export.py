@@ -4,6 +4,7 @@ Export and replay commands: export, summarize, replay.
 
 import logging
 import shlex
+from html.parser import HTMLParser
 from pathlib import Path
 
 from .base import CommandContext, command
@@ -180,13 +181,74 @@ def _replay_tool(log, tool_name: str) -> None:
         print(f"✅ Replayed {count} '{tool_name}' operations")
 
 
+_EXPORT_USAGE = "Usage: /export [file.html | file.md | file.jsonl]"
+
+
+class _ExportMarkers(HTMLParser):
+    """Finds what our HTML export writes, in the page's markup and not its comments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._in: str | None = None
+        self.title: str | None = None  # the page's first <title>, not an SVG's
+        self.has_data = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        self._in = tag if tag in ("title", "script") else None
+        if tag == "title" and self.title is None:
+            self.title = ""
+        elif tag == "title":
+            self._in = None
+
+    def handle_endtag(self, tag: str) -> None:
+        self._in = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in == "title" and self.title is not None:
+            self.title += data
+        elif self._in == "script" and "window.CHAT_DATA = " in data:
+            self.has_data = True
+
+
+def _is_html_export(path: Path) -> bool:
+    """Whether ``path`` is a page written by ``export_chat_to_html``."""
+    markers = _ExportMarkers()
+    markers.feed(path.read_text(encoding="utf-8", errors="replace"))
+    return (markers.title or "").endswith(" - gptme") and markers.has_data
+
+
+def _may_write_export(path: Path, html_export: bool) -> bool:
+    """Whether ``path`` is free, an earlier HTML export, or may be overwritten.
+
+    Only an HTML export replaces an earlier one without asking, and only a file that
+    is a page of ours: a Markdown or JSONL target, or an HTML file that merely
+    quotes the title, is asked about.
+    """
+    if not path.is_file():
+        return True
+    if html_export and _is_html_export(path):
+        return True
+    try:
+        answer = input(f"{path} already exists. Overwrite it? [y/N] ")
+    except (EOFError, KeyboardInterrupt):  # also when there is nobody to ask
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
 @command("export")
 def cmd_export(ctx: CommandContext) -> None:
-    """Export conversation text/display assets as offline HTML; attachments are omitted."""
-    from ..util.export import export_chat_to_html  # fmt: skip
+    """Export conversation text/display assets as offline HTML, or as Markdown or JSONL by file name; attachments are omitted."""
+    from ..util.export import (  # fmt: skip
+        export_chat_to_html,
+        export_chat_to_jsonl,
+        export_chat_to_markdown,
+    )
 
     # The whole argument is the path, so that it may contain spaces
     path_arg = ctx.full_args.strip()
+    if path_arg.startswith("-"):
+        print(f"❌ /export takes a file name, not options. {_EXPORT_USAGE}")
+        return
     # Export the chat. An unknown ~user, an unwritable path or an unreachable CDN
     # must not end the session.
     try:
@@ -195,7 +257,23 @@ def cmd_export(ctx: CommandContext) -> None:
             if path_arg
             else Path(f"{ctx.manager.logfile.parent.name}.html")
         )
-        export_chat_to_html(ctx.manager.name, ctx.manager.log, output_path)
+        suffix = output_path.suffix.lower() if path_arg else ".html"
+        if suffix not in ("", ".html", ".htm", ".md", ".markdown", ".jsonl"):
+            print(f"❌ Can't export to a {suffix!r} file. {_EXPORT_USAGE}")
+            return
+        if not _may_write_export(
+            output_path, suffix not in (".md", ".markdown", ".jsonl")
+        ):
+            print(f"Nothing exported: {output_path} was left as it is.")
+            return
+        # Not .log: after a compaction, that is a summary and what came after it.
+        log = ctx.manager.full_log
+        if suffix in (".md", ".markdown"):
+            export_chat_to_markdown(ctx.manager.name, log, output_path)
+        elif suffix == ".jsonl":
+            export_chat_to_jsonl(log, output_path)
+        else:
+            export_chat_to_html(ctx.manager.name, log, output_path)
     except (OSError, RuntimeError) as exc:
         print(f"❌ Export failed: {exc}")
         return

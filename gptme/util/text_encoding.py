@@ -22,6 +22,47 @@ _GARBLED = re.compile(
     rb"|\xf0\x9f[\x80-\xbf]{2}"
 )
 
+# The other way round, Windows-1252 that happens to be valid UTF-8: the last letter of a
+# word and closing quotes, dashes, dots or hard spaces. After "ß", as in "„Gruß“", that
+# is only a letter or digit of N'Ko.
+_SHARP_S_AND_QUOTE = re.compile(
+    rb"(?<=[A-Za-z\xc0-\xde\xe0-\xfe])\xdf[\x85\x91-\x97\x9b\xa0\xab\xbb]"
+)
+# After other letters, as in "« été »", it can be a common Chinese character. So these
+# count only where they end a quotation: the quote that opened it stands before them in
+# the same line, at the start of a word or of a CSV field, and was not closed in between.
+# A quote pasted from Word into a UTF-8 file is either closed already or stands somewhere
+# else.
+# "â" is left out: in UTF-8, the lines of a table start with it. Of the capitals only
+# "É" counts, and only after two others: in UTF-8 it starts the "ɔ" of "Kɔ", and the
+# rest start accents, Greek, Russian, Hebrew and more.
+# Quotations can stand in each other, as in "« il dit “été” »", so an opening quote may
+# also follow another one, and the inner closing quote may follow the letter directly
+# (not "á": with "»" it starts "ố" and other letters of Vietnamese).
+_OPEN = rb"[\x82\x84\x8b\x91\x93\xab]"
+_QUOTATION = re.compile(
+    b"|".join(
+        rb"(?:^|(?<=[\s(;,\"])|(?<=^" + _OPEN + rb")|(?<=^" + _OPEN + rb"[ \xa0])"
+        rb"|(?<=[\s(;,\"]" + _OPEN + rb")|(?<=[\s(;,\"]" + _OPEN + rb"[ \xa0]))"
+        rb"%(open)b[ \xa0]?"
+        rb"(?=[0-9A-Za-z\xc0-\xfe\x82\x84\x8b\x91\x93\xab])"
+        rb"[^%(open)b%(close)b\r\n]*"
+        rb"(?:(?<=[A-Z\xc0-\xde]{2})\xc9[\x85\x91-\x97\x9b\xa0]?"
+        rb"|(?<=[a-z\xe0-\xfe])(?:[\xe0\xe1\xe3-\xef][\x85\x91-\x97\x9b\xa0]"
+        rb"|[\xe0\xe3-\xef](?=%(close)b[\x85\x91-\x97\x9b\xa0\xbb])))"
+        rb"%(close)b(?![0-9A-Za-z])" % {b"open": pair[:1], b"close": pair[1:]}
+        # „“ “” ‚‘ ‘’ «» ‹›
+        for pair in (
+            b"\x84\x93",
+            b"\x93\x94",
+            b"\x82\x91",
+            b"\x91\x92",
+            b"\xab\xbb",
+            b"\x8b\x9b",
+        )
+    )
+)
+
 _PLAIN = re.compile(r"[0-9A-Za-z]")
 
 ENCODING_NAMES = {"utf-8": "UTF-8", "utf-16": "UTF-16", "cp1252": "Windows-1252"}
@@ -53,6 +94,18 @@ def _only_cut_short(data: bytes, *, complete: bool) -> bool:
     return True
 
 
+def keep_bom(original: str, content: str) -> str:
+    """Return ``content`` with the byte order mark that ``original`` starts with.
+
+    A model sees the mark as an invisible character at best, so it leaves it out
+    when it writes the first line again. Windows PowerShell 5.1 and Excel need it
+    to read a file as UTF-8.
+    """
+    if content and original.startswith("\ufeff") and not content.startswith("\ufeff"):
+        return "\ufeff" + content
+    return content
+
+
 def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     """Decode bytes that are not valid UTF-8, or return None if they aren't text.
 
@@ -82,7 +135,17 @@ def guess_text(data: bytes, *, complete: bool = True) -> tuple[str, str] | None:
     # UTF-8 with a broken byte, or cut in the middle of a character, is still UTF-8:
     # read as Windows-1252, its good characters would be garbled too. One of them is
     # enough to tell, because in Windows-1252 they are pairs such as "Ã¤".
-    if _special(data.decode("utf-8", "ignore")) or _only_cut_short(
+    rest = _SHARP_S_AND_QUOTE.sub(b" ", data)
+    # Without its last two bytes, a quotation no longer ends in a UTF-8 character. Without
+    # the first, it is none any more, and the one around it is found the next time.
+    # Nobody nests them deeper than this, and a file made to would take minutes.
+    for _ in range(5):
+        rest, found = _QUOTATION.subn(
+            lambda quotation: b" " + quotation[0][1:-2].lstrip(b"\xa0") + b" ", rest
+        )
+        if not found:
+            break
+    if _special(rest.decode("utf-8", "ignore")) or _only_cut_short(
         data, complete=complete
     ):
         return None

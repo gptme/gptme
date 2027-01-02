@@ -86,6 +86,8 @@ jobs:
       tauri: ${{ steps.filter.outputs.tauri == 'true' || steps.filter.outputs.workflow == 'true' || steps.filter.outputs.apt == 'true' }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: dorny/paths-filter@v4
       id: filter
       with:
@@ -116,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Rust
@@ -178,6 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -233,6 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -346,6 +351,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -438,6 +444,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -598,6 +605,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
@@ -949,6 +957,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up JDK 21
@@ -1070,6 +1079,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up JDK 21

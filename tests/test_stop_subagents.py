@@ -4,6 +4,7 @@ import importlib
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -17,7 +18,13 @@ from gptme.message import Message
 from gptme.tools import execute_msg, init_tools
 from gptme.tools import python as python_tool
 from gptme.tools.subagent import api
-from gptme.tools.subagent.types import Subagent, _subagents, _subagents_lock
+from gptme.tools.subagent.types import (
+    Subagent,
+    _subagents,
+    _subagents_lock,
+    ended_now,
+    set_subagent_result_if_absent,
+)
 from gptme.util.interrupt import handle_keyboard_interrupt
 
 pytestmark = pytest.mark.skipif(
@@ -48,8 +55,9 @@ def _inprocess_python(monkeypatch):
 def _delegate_and_wait(tmp_path: Path) -> tuple[str, Path, Path]:
     """A cell that waits for a sub-agent whose command runs for five seconds."""
     started, finished = tmp_path / "started", tmp_path / "finished"
+    pid = shlex.quote(f"{started}.tmp")
     command = (
-        f"touch {shlex.quote(str(started))}; sleep 5; "
+        f"echo $BASHPID > {pid}; mv {pid} {shlex.quote(str(started))}; sleep 5; "
         f"touch {shlex.quote(str(finished))}"
     )
     # mock/echo repeats the prompt, so the child runs this command.
@@ -71,14 +79,57 @@ def _run(agent_id: str) -> Subagent:
         return next(s for s in reversed(_subagents) if s.agent_id == agent_id)
 
 
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def _assert_child_stopped(started_at: float, finished: Path) -> None:
     child = _run("w")
     assert _wait_for(lambda: child.status().status == "cancelled", 3)
     assert child.status().result == "Stopped by the user"
     assert child.thread is not None
     assert _wait_for(lambda: not child.thread.is_alive(), 4), "child kept running"
-    time.sleep(max(0, 6 - (time.monotonic() - started_at)))
+    # The marker is renamed into place only after its complete PID is written.
+    # That shell runs sleep/touch sequentially, so it cannot create `finished`
+    # after it exits. Require exit even when the wait budget is already spent.
+    shell = int(finished.with_name("started").read_text())
+    _wait_for(lambda: not _is_running(shell), 6 - (time.monotonic() - started_at))
+    assert not _is_running(shell), "the child shell survived Stop"
     assert not finished.exists(), "the child's command ran to its end"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("timeout", [0, -1])
+@pytest.mark.parametrize("running", [False, True])
+def test_stop_assertion_checks_the_shell_even_after_its_wait_budget(
+    tmp_path: Path, timeout: float, running: bool
+) -> None:
+    release = threading.Event()
+    release.set()
+    child = _add_child(tmp_path, "w", release, tmp_path / "parent")
+    assert child.thread is not None
+    child.thread.join(1)
+    set_subagent_result_if_absent(
+        "w",
+        ended_now("cancelled", "Stopped by the user", child.started_at),
+        attempt=child,
+    )
+    # Match the caller's PID marker, but model a stopped shell with a reaped
+    # process and a survivor with this process (which cannot finish mid-check).
+    with subprocess.Popen(["true"]) as process:
+        process.wait()
+        pid = os.getpid() if running else process.pid
+    (tmp_path / "started").write_text(str(pid))
+    started_at = time.monotonic() - 6 + timeout
+    if running:
+        with pytest.raises(AssertionError, match="shell survived Stop"):
+            _assert_child_stopped(started_at, tmp_path / "finished")
+    else:
+        _assert_child_stopped(started_at, tmp_path / "finished")
 
 
 def test_ctrl_c_stops_the_subagent_and_ends_the_turn(tmp_path, monkeypatch, request):
@@ -693,6 +744,100 @@ def test_cancel_waits_for_a_launching_process_to_be_ended(tmp_path):
         finally:
             process.kill()
             release.set()
+
+
+def test_max_time_ends_a_process_that_was_still_launching(tmp_path, monkeypatch):
+    """The watchdog fires before there is a process; the late one must not run on."""
+    import subprocess
+
+    from gptme.tools.subagent import execution
+
+    processes: list[subprocess.Popen] = []
+    notices: list[str] = []
+
+    def slow_launch(**kwargs):
+        assert _wait_for(lambda: child_status() == "timeout", 10)
+        processes.append(subprocess.Popen(["sleep", "30"], start_new_session=True))
+        return processes[0]
+
+    def child_status() -> str | None:
+        with _subagents_lock:
+            child = next((s for s in _subagents if s.agent_id == "late"), None)
+        return child.status().status if child else None
+
+    monkeypatch.setattr(
+        importlib.import_module("gptme.cli.main"),
+        "get_logdir",
+        lambda name: tmp_path / name,
+    )
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", slow_launch)
+
+    def notice(_id, status, *args, **kwargs):
+        notices.append(status)
+
+    # The watchdog uses the name in api, the process monitor the one in execution.
+    monkeypatch.setattr(api, "notify_completion", notice)
+    monkeypatch.setattr(execution, "notify_completion", notice)
+    child = api._spawn_subagent(
+        "late", "p", model="mock/echo", use_subprocess=True, max_time=0.2
+    )
+    assert child is not None
+    assert child.thread is not None
+    try:
+        child.thread.join(10)
+        assert not child.thread.is_alive()
+        assert processes[0].poll() is not None, "the late process kept running"
+        assert child.status().status == "timeout"
+        # The watchdog reports after it set the event, maybe after the launcher ended.
+        assert _wait_for(lambda: "timeout" in notices, 5)
+        assert notices == ["timeout"]
+    finally:
+        for process in processes:
+            process.kill()
+            process.wait(5)
+
+
+def test_max_time_keeps_a_queued_continuation_from_starting(tmp_path, monkeypatch):
+    from gptme.tools.subagent import execution
+
+    release = threading.Event()
+    release.set()
+    finished = _add_child(
+        tmp_path,
+        "queued",
+        release,
+        tmp_path,
+        execution_mode="subprocess",
+        max_time=0.2,
+    )
+    assert finished.thread is not None
+    finished.thread.join(5)
+    (finished.logdir / "conversation.jsonl").write_text(
+        '{"role":"assistant","content":"done"}\n'
+    )
+    slot = threading.BoundedSemaphore(1)
+    slot.acquire()
+    launches: list[object] = []
+
+    def launch(**kwargs):
+        launches.append(kwargs)
+        raise RuntimeError("must not start")
+
+    monkeypatch.setattr(api, "get_slot_sem", lambda: slot)
+    monkeypatch.setattr(execution, "_run_subagent_subprocess", launch)
+    api.subagent_continue("queued", "more")
+    with _subagents_lock:
+        continued = next(s for s in reversed(_subagents) if s.agent_id == "queued")
+    assert continued is not finished
+    assert continued.thread is not None
+    try:
+        assert _wait_for(continued.cancel_event.is_set, 5)
+    finally:
+        slot.release()
+    continued.thread.join(5)
+    assert not continued.thread.is_alive()
+    assert launches == []
+    assert continued.status().status == "timeout"
 
 
 @pytest.mark.parametrize("pipeline_first", [False, True])

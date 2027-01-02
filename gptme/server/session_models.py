@@ -106,6 +106,7 @@ class ToolExecution:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
     workspace: Path | None = None
     # Generation epoch this tool belongs to. The continuation election only
     # waits for outstanding tools from its own epoch: a tool queued before a
@@ -186,6 +187,7 @@ class PendingToolContinuation:
     max_tokens: int | None = None
     temperature: float | None = None
     top_p: float | None = None
+    stream: bool | None = None
 
 
 @dataclass
@@ -747,6 +749,24 @@ class SessionManager:
             return list(cls._conversation_sessions.keys())
 
     @classmethod
+    def latest_step_session(cls, conversation_id: str) -> ConversationSession | None:
+        """The running or most recently started step, rather than its viewers.
+
+        Events touch every observer's last_activity. Turn admission's woken_at
+        survives completion and identifies the session whose last_error applies.
+        Before any turn, retain the most recently active session as a fallback.
+        """
+        return max(
+            cls.get_sessions_for_conversation(conversation_id),
+            key=lambda session: (
+                session.generating,
+                session.woken_at,
+                session.last_activity,
+            ),
+            default=None,
+        )
+
+    @classmethod
     def conversation_generating(cls, conversation_id: str) -> bool:
         """Return whether any session for the conversation is generating.
 
@@ -922,7 +942,6 @@ class SessionManager:
                 model,
                 config.workspace,
                 branch=branch,
-                stream=config.stream,
                 reserved=True,
                 step_seq=step_seq,
                 inherit_context=False,
@@ -1146,7 +1165,7 @@ class SessionManager:
         from ..tools.watch import (
             format_watch_event,
             requeue_watch_event,
-            take_queued_watch_events_with_branches,
+            take_queued_watch_records,
         )
 
         logdir = (get_logs_dir() / conversation_id).resolve()
@@ -1158,9 +1177,9 @@ class SessionManager:
         # `generating=True` before returning, so a second call in the same
         # drain would see the conversation busy and requeue — delivering one
         # event per idle turn and stranding the rest until the next command.
-        pending_watch = take_queued_watch_events_with_branches(logdir)
+        pending_watch = take_queued_watch_records(logdir)
         by_branch: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
-        for watch_id, text, branch, status in pending_watch:
+        for watch_id, text, branch, status, _ in pending_watch:
             by_branch[branch].append((watch_id, text, status))
         failed_branches = set()
         for branch, events in by_branch.items():
@@ -1173,10 +1192,15 @@ class SessionManager:
             ):
                 failed_branches.add(branch)
         # Restore failed events in original order, including their branch.
-        for watch_id, text, branch, status in reversed(pending_watch):
+        for watch_id, text, branch, status, ongoing in reversed(pending_watch):
             if branch in failed_branches:
                 requeue_watch_event(
-                    logdir, watch_id, text, branch=branch, status=status
+                    logdir,
+                    watch_id,
+                    text,
+                    branch=branch,
+                    status=status,
+                    ongoing=ongoing,
                 )
         if len(failed_branches) < len(by_branch):
             return
@@ -1413,6 +1437,8 @@ class SessionManager:
         return True
 
     _STUCK_GENERATING_TIMEOUT_MINUTES = 10
+    # How long a running background shell job keeps its idle conversation alive.
+    _BACKGROUND_JOB_KEEPALIVE = timedelta(hours=24)
 
     @classmethod
     def clean_inactive_sessions(cls, max_age_minutes: int = 60) -> None:
@@ -1424,11 +1450,18 @@ class SessionManager:
         disconnected (``clients`` empty) are evicted once idle past the cutoff,
         including any tool still awaiting confirmation: its owned skill
         invocation is marked abandoned rather than pinning the session forever.
+        While another client has the conversation open, a session with waiting
+        tools stays, since that client shows their approval cards.
         Registered A2A peer workers awaiting approval are retained so the owner
         can approve them without orphaning their durable reservation.
 
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
+        A running background shell job keeps its conversation's idle sessions
+        for ``_BACKGROUND_JOB_KEEPALIVE``: ending the last one kills the job,
+        and the agent waiting for it would never be woken. The limit is there
+        because a dev server left running never ends. A job that ended counts
+        as activity until its result was delivered.
 
         Also detects sessions stuck in generating=True state: if a session has
         been generating for longer than _STUCK_GENERATING_TIMEOUT_MINUTES, its
@@ -1443,10 +1476,17 @@ class SessionManager:
         Side-effects (hook triggers, ACP cleanup) run after the lock is
         released.
         """
+        from ..tools.shell_background import conversations_awaiting_jobs
         from .a2a_peers import awaiting_approval
 
         now = datetime.now(tz=timezone.utc)
         cutoff = now - timedelta(minutes=max_age_minutes)
+        # Before taking _lock, so that the job lock is never nested inside it.
+        # A job started after this belongs to a session that is active anyway.
+        waiting_for_job = conversations_awaiting_jobs(
+            started_after=(now - cls._BACKGROUND_JOB_KEEPALIVE).timestamp(),
+            ended_after=cutoff.timestamp(),
+        )
         stuck_cutoff = now - timedelta(minutes=cls._STUCK_GENERATING_TIMEOUT_MINUTES)
 
         # Collect post-lock cleanup work, including each session's skill ownership.
@@ -1474,6 +1514,17 @@ class SessionManager:
                     session.last_activity < cutoff
                     and not session.generating
                     and not session.clients
+                    and session.conversation_id not in waiting_for_job
+                    # A reloaded page shows this session's approval cards from
+                    # its own session. Keep them answerable while it is open.
+                    and not (
+                        session.pending_tools
+                        and any(
+                            sibling.clients
+                            for sibling in cls._sessions.values()
+                            if sibling.conversation_id == session.conversation_id
+                        )
+                    )
                 ):
                     to_remove.append(session_id)
                 elif (
@@ -1541,6 +1592,7 @@ class SessionManager:
                             HookType.SESSION_END,
                             manager=manager,
                             server_managed=True,
+                            idle_cleanup=True,
                         ):
                             for msg in session_end_msgs:
                                 manager.append(msg)

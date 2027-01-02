@@ -5,7 +5,7 @@ import { toISODate } from '@/utils/time';
 interface ActivityCalendarProps {
   /** Map of ISO date string (YYYY-MM-DD) to conversation count */
   activityData: Map<string, number>;
-  /** Start date for the calendar (aligned to its Sunday). If omitted, computed from weeks. */
+  /** First day to show, inclusive. If omitted, computed from weeks. */
   startDate?: Date;
   /** End date for the calendar (defaults to today) */
   endDate?: Date;
@@ -66,15 +66,9 @@ export const ActivityCalendar: FC<ActivityCalendarProps> = ({
     end.setHours(12, 0, 0, 0);
     const endStr = toISODate(end);
 
-    // Align start to Sunday
-    let startDay: Date;
-    if (startDate) {
-      startDay = new Date(startDate);
-      startDay.setHours(12, 0, 0, 0);
-      // Align back to Sunday
-      startDay.setDate(startDay.getDate() - startDay.getDay());
-    } else {
-      startDay = new Date(end);
+    const startDay = new Date(startDate ?? end);
+    startDay.setHours(12, 0, 0, 0);
+    if (!startDate) {
       startDay.setDate(end.getDate() - end.getDay() - (weeks - 1) * 7);
     }
 
@@ -84,7 +78,8 @@ export const ActivityCalendar: FC<ActivityCalendarProps> = ({
     let maxCount = 0;
     let lastMonth = -1;
     const current = new Date(startDay);
-    let dayIndex = 0;
+    // Leave leading weekdays blank instead of showing activity before startDate.
+    let dayIndex = startDay.getDay();
 
     while (toISODate(current) <= endStr) {
       const col = Math.floor(dayIndex / 7);
@@ -96,7 +91,7 @@ export const ActivityCalendar: FC<ActivityCalendarProps> = ({
 
       cells.push({ date: dateStr, count, col, row });
 
-      if (current.getMonth() !== lastMonth && row === 0) {
+      if (lastMonth === -1 || (row === 0 && current.getMonth() !== lastMonth)) {
         lastMonth = current.getMonth();
         monthLabels.push({ label: MONTH_NAMES[current.getMonth()], col });
       }
@@ -105,16 +100,13 @@ export const ActivityCalendar: FC<ActivityCalendarProps> = ({
       dayIndex++;
     }
 
-    if (monthLabels.length === 0 || monthLabels[0].col > 1) {
-      const firstDate = new Date(startDay);
-      monthLabels.unshift({ label: MONTH_NAMES[firstDate.getMonth()], col: 0 });
-    }
-
     return { cells, monthLabels, maxCount, todayStr };
   }, [activityData, startDate, endDate, weeks]);
 
   const totalCols = cells.length > 0 ? Math.max(...cells.map((c) => c.col)) + 1 : 0;
-  const svgWidth = DAY_LABEL_WIDTH + totalCols * CELL_STEP;
+  // Even a partial first week needs room for the three-letter month name.
+  const minCols = startDate && monthLabels.length ? 2 : 0;
+  const svgWidth = DAY_LABEL_WIDTH + Math.max(totalCols, minCols) * CELL_STEP;
   const svgHeight = MONTH_LABEL_HEIGHT + DAYS_IN_WEEK * CELL_STEP;
 
   return (

@@ -122,6 +122,30 @@ class TestDraft:
         assert fields["summary"].startswith("The patch tool failed")
         assert fields["repro"] == "1. Create a CRLF file\n2. Patch one line"
 
+    @pytest.mark.parametrize(
+        ("typed", "title", "summary"),
+        [
+            ("the patch tool broke", "the patch tool broke", "the patch tool broke"),
+            ("it broke\nwith CRLF", "it broke", "it broke\nwith CRLF"),
+            ("category: bug\nit broke", "it broke", "it broke"),
+            ("title: T\nsummary: it broke", "T", "it broke"),
+            ("summary:\nit broke", "it broke", "it broke"),
+        ],
+    )
+    def test_plain_text_is_a_report(self, typed, title, summary):
+        report = fb.build_report(fb.parse_block(typed))
+        assert isinstance(report, fb.FeedbackReport)
+        assert (report.title, report.summary) == (title, summary)
+
+    @pytest.mark.parametrize(
+        ("code", "kwargs"), [("", None), ("  \n", None), (None, {}), (None, None)]
+    )
+    def test_an_empty_report_says_what_is_missing(self, code, kwargs, tmp_path):
+        assert run(code, kwargs) == (
+            "feedback: needs a title and a summary (or /feedback <text>); nothing sent."
+        )
+        assert not local_copies(tmp_path)
+
     def test_defaults_and_validation(self):
         report = fb.build_report({"title": "t", "summary": "s"})
         assert isinstance(report, fb.FeedbackReport)

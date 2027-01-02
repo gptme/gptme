@@ -98,15 +98,19 @@ def load_existing_predictions(output_path: Path) -> set[str]:
                 continue
             try:
                 pred = json.loads(line)
-                instance_id = pred.get(KEY_INSTANCE_ID)
-                if instance_id:
-                    existing.add(instance_id)
-                else:
-                    logger.warning(
-                        f"Line {lineno} in {output_path} missing '{KEY_INSTANCE_ID}'"
-                    )
             except json.JSONDecodeError:
                 logger.warning(f"Skipping malformed line {lineno} in {output_path}")
+                continue
+            if not isinstance(pred, dict):
+                logger.warning(f"Skipping non-object line {lineno} in {output_path}")
+                continue
+            instance_id = pred.get(KEY_INSTANCE_ID)
+            if instance_id:
+                existing.add(instance_id)
+            else:
+                logger.warning(
+                    f"Line {lineno} in {output_path} missing '{KEY_INSTANCE_ID}'"
+                )
     if existing:
         logger.info(f"Found {len(existing)} existing predictions in {output_path}")
     return existing

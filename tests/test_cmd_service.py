@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,9 +73,9 @@ def test_health_check_generates_executable_local_probe(tmp_path: Path) -> None:
 
     script = health_check.read_text()
     docs = health_docs.read_text()
-    assert '"testagent.service"' in script
+    assert 'check_service_status("testagent")' in script
     assert '"--property=ActiveState"' in script
-    assert 'properties.get("ActiveState"' in script
+    assert '"--property=Result"' in script
     assert "datetime.now(timezone.utc)" in script
     assert "does **not** start an HTTP server" in docs
     assert "curl" not in docs
@@ -109,6 +111,48 @@ def test_health_check_reports_state_and_preserves_failure_exit_code(
     } == json.loads(proc.stdout)
 
 
+@pytest.mark.parametrize(
+    ("service", "timer", "status"),
+    [
+        # Between two runs a working agent is inactive.
+        ("loaded inactive success", "loaded active success", "healthy"),
+        ("loaded active success", "loaded active success", "healthy"),
+        ("loaded inactive success", "not-found inactive success", "unhealthy"),
+        ("loaded failed exit-code", "loaded active success", "unhealthy"),
+        # Restart= is waiting to try a failed run again.
+        ("loaded activating exit-code", "loaded active success", "unhealthy"),
+        # Installed but never started: no run will come.
+        ("loaded inactive success", "loaded inactive success", "unhealthy"),
+        ("not-found inactive success", "not-found inactive success", "unhealthy"),
+    ],
+)
+def test_health_check_verdict(
+    tmp_path: Path, service: str, timer: str, status: str
+) -> None:
+    _run_init(tmp_path, "--platform", "linux", "--enable-health-check")
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.parent.mkdir()
+    systemctl.write_text(
+        f'#!/bin/sh\ncase "$3" in *.timer) set -- {timer};; *) set -- {service};; esac\n'
+        "printf 'LoadState=%s\\nActiveState=%s\\nResult=%s\\n' \"$@\"\n"
+    )
+    systemctl.chmod(0o755)
+
+    proc = subprocess.run(
+        [str(tmp_path / "health-check.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{systemctl.parent}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+
+    assert json.loads(proc.stdout)["status"] == status
+    assert proc.returncode == (0 if status == "healthy" else 1)
+
+
 def test_health_check_error_uses_stable_json_schema(tmp_path: Path) -> None:
     _run_init(tmp_path, "--platform", "linux", "--enable-health-check")
     health_check = tmp_path / "health-check.py"
@@ -130,6 +174,43 @@ def test_health_check_error_uses_stable_json_schema(tmp_path: Path) -> None:
     assert payload["active_state"] == "unknown"
     assert payload["status"] == "error"
     assert "error" in payload
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failed_unit", ["testagent.service", "testagent.timer"])
+@pytest.mark.parametrize("stderr", ["Failed to connect to bus: No medium found", ""])
+def test_health_check_reports_systemctl_query_errors(
+    tmp_path: Path, failed_unit: str, stderr: str
+) -> None:
+    _run_init(tmp_path, "--platform", "linux", "--enable-health-check")
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.parent.mkdir()
+    systemctl.write_text(
+        f'#!/bin/sh\nif [ "$3" = {shlex.quote(failed_unit)} ]; then\n'
+        f"  printf '%s\\n' {shlex.quote(stderr)} >&2\n  exit 1\nfi\n"
+        "printf 'LoadState=loaded\\nActiveState=active\\nResult=success\\n'\n"
+    )
+    systemctl.chmod(0o755)
+
+    proc = subprocess.run(
+        [str(tmp_path / "health-check.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PATH": f"{systemctl.parent}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "error"
+    assert failed_unit in payload["error"]
+    assert (stderr or "exit status 1") in payload["error"]
+    assert payload["service"] == "testagent.service"
+    assert payload["load_state"] == "unknown"
+    assert payload["active_state"] == "unknown"
 
 
 def test_health_check_does_not_chmod_skipped_file(tmp_path: Path) -> None:
@@ -391,15 +472,85 @@ def test_on_demand_force_handles_systemctl_os_error(
     )
 
 
-def test_force_overwrites_existing(tmp_path: Path) -> None:
+def test_force_regenerates_scripts_but_keeps_the_users_files(tmp_path: Path) -> None:
+    """--force changes a schedule or model; the agent's instructions must survive it."""
     _run_init(tmp_path)
-    (tmp_path / "gptme.toml").write_text("changed")
-    # Without --force, existing file is preserved.
-    _run_init(tmp_path)
-    assert (tmp_path / "gptme.toml").read_text() == "changed"
-    # With --force, it is overwritten.
-    _run_init(tmp_path, "--force")
-    assert (tmp_path / "gptme.toml").read_text() != "changed"
+    mine = ("prompt.md", "AGENTS.md", "gptme.toml")
+    for file in mine:
+        (tmp_path / file).write_text("mine")
+    (tmp_path / "gptme-agent-run.sh").write_text("old script")
+
+    output = _run_init(tmp_path, "--force", "--timer-schedule", "hourly")
+
+    for file in mine:
+        assert (tmp_path / file).read_text() == "mine"
+        assert f"Kept existing {tmp_path / file}" in output
+    assert "AGENT_NAME=" in (tmp_path / "gptme-agent-run.sh").read_text()
+
+
+def _init(name: str, *args: str) -> Result:
+    return CliRunner().invoke(
+        cli, ["init", "--name", name, "--platform", "linux", *args]
+    )
+
+
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_second_agent_may_not_take_over_a_work_dir(
+    tmp_path: Path, force: list[str]
+) -> None:
+    """The second service would run the first agent's script and prompt."""
+    work, units = tmp_path / "agent", tmp_path / "units"
+    dirs = ["--work-dir", str(work), "--output-dir", str(units)]
+    assert _init("alpha", *dirs).exit_code == 0
+
+    result = _init("beta", *dirs, *force)
+
+    assert result.exit_code == 2
+    assert "already belongs to agent 'alpha'" in result.output
+    assert f"{work}-beta" in result.output
+    assert not (units / "beta.service").exists()
+    assert 'AGENT_NAME="alpha"' in (work / "gptme-agent-run.sh").read_text()
+
+
+def test_repeated_init_uses_the_work_dir_of_the_existing_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise it sends the user to edit a prompt.md the service never reads."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    work, units = tmp_path / "agent", tmp_path / "units"
+    out = ["--output-dir", str(units)]
+    assert _init("alpha", "--work-dir", str(work), *out).exit_code == 0
+
+    result = _init("alpha", *out)
+    assert result.exit_code == 0, result.output
+    assert f"$EDITOR {work / 'prompt.md'}" in result.output
+    assert not (tmp_path / "home" / "gptme-agent").exists()
+
+    other = tmp_path / "other"
+    result = _init("alpha", "--work-dir", str(other), *out)
+    assert result.exit_code == 2
+    assert "Pass --force to make it use this --work-dir" in result.output
+    assert not other.exists()
+
+
+def test_repeated_init_with_a_work_dir_only_systemd_can_expand(tmp_path: Path) -> None:
+    """It asks for the directory, then takes the answer and leaves the unit alone."""
+    work, units = tmp_path / "agent", tmp_path / "units"
+    out = ["--output-dir", str(units)]
+    assert _init("alpha", "--work-dir", str(work), *out).exit_code == 0
+    unit = units / "alpha.service"
+    by_hand = "[Service]\nWorkingDirectory=/srv/%i\n"
+    unit.write_text(by_hand)
+
+    result = _init("alpha", *out)
+    assert result.exit_code == 2
+    assert "Pass --work-dir" in result.output
+
+    result = _init("alpha", "--work-dir", str(work), "--enable-health-check", *out)
+    assert result.exit_code == 0, result.output
+    assert "Warning: gptme can't tell whether" in result.output
+    assert (work / "health-check.py").exists()
+    assert unit.read_text() == by_hand
 
 
 def test_existing_startup_script_is_made_executable(tmp_path: Path) -> None:
@@ -1249,6 +1400,59 @@ def test_startup_script_prompt_guard_fails_loud_without_python3(
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks and bash")
+@pytest.mark.parametrize("beside_gptme", [True, False])
+def test_startup_script_without_python3_on_path(
+    tmp_path: Path, beside_gptme: bool
+) -> None:
+    """uv brings a Python for gptme alone, so PATH has gptme but no python3."""
+    work = tmp_path / "work"
+    _run_init(work)
+    (work / "prompt.md").write_text("# Task\n\nSay hello.\n")
+
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("awk", "bash", "cat", "date", "grep", "mkdir", "readlink"):
+        tool = shutil.which(name)
+        assert tool, name
+        (tools / name).symlink_to(tool)
+    venv = tmp_path / "tool venv" / "bin"
+    venv.mkdir(parents=True)
+    gptme = venv / "gptme"
+    gptme.write_text('#!/bin/bash\necho "gptme ran, PATH=$PATH"\n')
+    gptme.chmod(0o755)
+    (tools / "gptme").symlink_to(gptme)
+    if beside_gptme:
+        # Not a symlink: a venv's python looks for its home next to itself.
+        python3 = venv / "python3"
+        python3.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python3.chmod(0o755)
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(tools / "bash"), str(work / "gptme-agent-run.sh")],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"PATH": str(tools), "HOME": str(tmp_path)},
+        )
+
+    proc = run()
+    (log,) = work.glob("journal/*/session-*.md")
+    if not beside_gptme:
+        assert proc.returncode == 127
+        assert "'python3' not found on PATH" in proc.stderr
+        assert "python3 not found on PATH" in log.read_text()
+        return
+    assert proc.returncode == 0, proc.stderr
+    # The agent's own commands must not see gptme's environment.
+    assert f"gptme ran, PATH={tools}\n" in log.read_text()
+
+    # The check that needs Python still works.
+    (work / "prompt.md").write_text("\u00a0/shell echo hi\n", encoding="utf-8")
+    assert run().returncode == 66
+
+
 def test_startup_script_mkdir_journal_dir_fails_loudly(tmp_path: Path) -> None:
     """A journal directory that cannot be created must fail with an explicit error.
 
@@ -1540,8 +1744,11 @@ def test_force_explicit_schedule_and_work_dir_override(tmp_path: Path) -> None:
     assert "OnCalendar=*-*-* 00:00:00" in timer_text
 
 
-def test_force_preserves_on_demand_when_no_timer_exists(tmp_path: Path) -> None:
-    """--force without --timer-schedule on an on-demand service must not create a timer."""
+@pytest.mark.parametrize("force", [False, True])
+def test_repeated_init_preserves_on_demand_when_no_timer_exists(
+    tmp_path: Path, force: bool
+) -> None:
+    """Adding a probe without --timer-schedule must not create a timer."""
     out_dir = tmp_path / "systemd"
     work = tmp_path / "mine"
     runner = CliRunner()
@@ -1573,13 +1780,16 @@ def test_force_preserves_on_demand_when_no_timer_exists(tmp_path: Path) -> None:
             "testagent",
             "--output-dir",
             str(out_dir),
-            "--force",
+            *(["--force"] if force else []),
+            "--enable-health-check",
             "--platform",
             "linux",
         ],
     )
     assert result.exit_code == 0, result.output
     assert not (out_dir / "testagent.timer").exists()
+    assert (work / "health-check.py").exists()
+    assert "enable --now testagent.timer" not in result.output
 
 
 def test_force_preserves_custom_on_calendar(tmp_path: Path) -> None:
@@ -1697,6 +1907,41 @@ def test_force_reads_systemd_forms_of_work_dir(
     assert f"WorkingDirectory={(home / 'agent').resolve()}\n" in unit.read_text()
     assert not (tmp_path / "%h").exists()
     assert not (tmp_path / "-").exists()
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("explicit_work_dir", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_repeated_init_rejects_invalid_quoted_work_dir(
+    tmp_path: Path, quote: str, explicit_work_dir: bool, force: bool
+) -> None:
+    work = tmp_path / "my agent"
+    units = tmp_path / "units"
+    args = ["init", "--name", "testagent", "--platform", "linux"]
+    args += ["--output-dir", str(units)]
+    runner = CliRunner()
+    first = runner.invoke(cli, [*args, "--work-dir", str(work)])
+    assert first.exit_code == 0, first.output
+    unit = units / "testagent.service"
+    quoted = unit.read_text().replace(
+        f"WorkingDirectory={work}", f"WorkingDirectory={quote}{work}{quote}"
+    )
+    unit.write_text(quoted)
+
+    repeat_args = [*args, "--enable-health-check"]
+    if explicit_work_dir:
+        repeat_args += ["--work-dir", str(work)]
+    if force:
+        repeat_args += ["--force"]
+    result = runner.invoke(cli, repeat_args)
+    if force and explicit_work_dir:
+        assert result.exit_code == 0, result.output
+        assert (work / "health-check.py").exists()
+        assert f"WorkingDirectory={work}\n" in unit.read_text()
+    else:
+        assert result.exit_code == 2, result.output
+        assert not (work / "health-check.py").exists()
+        assert unit.read_text() == quoted
 
 
 def test_force_refuses_a_work_dir_only_systemd_can_expand(

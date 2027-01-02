@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib
 import urllib.parse
+from bisect import bisect_right
 from collections import Counter
 from copy import copy
 from dataclasses import replace
@@ -38,6 +39,7 @@ from .gh import (
     transform_github_url,
 )
 from .git_cmd import git_inspect_cmd, git_inspect_env
+from .rest_hint import _stopped_at, _with_rest_hint
 from .text_encoding import encoding_note, guess_text
 from .uri import URI
 
@@ -427,7 +429,8 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
     The first line says what was extracted ("3 pages"), or why nothing could be.
     """
     label = display_path if display_path is not None else path
-    return md_codeblock(label, _document_text(path, path.name))
+    block = md_codeblock(label, _document_text(path, path.name))
+    return _with_rest_hint(block, path)
 
 
 def _scan_images(path: Path) -> list[Path]:
@@ -452,7 +455,13 @@ def _document_text(path: Path, name: str) -> str:
     header = f"Text extracted from {name} ({doc.summary}"
     header += ", truncated)" if doc.truncated else ")"
     text = doc.text.replace(path.name, name) if doc.scanned else doc.text
-    return header + "\n\n" + _check_content_size(text, name)
+    sized = _check_content_size(text, name)
+    # The cap keeps the start and drops this line. Put it back, or the hint
+    # cannot tell a finished document from one that stopped early.
+    stopped = _stopped_at(text)
+    if stopped and stopped not in sized:
+        sized = f"{sized}\n{stopped}"
+    return header + "\n\n" + sized
 
 
 def textfile_as_codeblock(
@@ -512,6 +521,8 @@ def embed_attached_file_content(
 
     read_paths: dict[Path, Path] = {}
     scan_images: list[Path] = []
+    from .documents import DOCUMENT_SUFFIXES  # fmt: skip
+
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -547,8 +558,16 @@ def embed_attached_file_content(
                 stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
-            # Use stored content (preserves original version)
-            files_text[orig_f] = md_codeblock(f, stored_content)
+            # Use stored content (preserves original version). A document
+            # gets the same convert hint as a live read; the snapshot is
+            # what fresh context shows the model. The hint names the snapshot:
+            # the file under the label may have changed since.
+            block = md_codeblock(f, stored_content)
+            if f.suffix.lower() in DOCUMENT_SUFFIXES:
+                block = _with_rest_hint(
+                    block, stored_path or f, name_path=stored_path is not None
+                )
+            files_text[orig_f] = block
             if stored_path:
                 images = _scan_images(stored_path)
         else:
@@ -954,21 +973,31 @@ def _include_paths(
         # Non-interactive mode: read all URLs
         confirmed_urls = urls_found
 
-    append_msg = ""
+    attached: list[str] = []
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
-    skipped_documents: list[str] = []
-
-    def skip(word: str) -> None:
-        from .documents import is_document  # fmt: skip
-
-        skipped_paths.append(word)
+    included_paths: set[Path] = set()
+    for attachment in msg.files:
+        if isinstance(attachment, URI):
+            continue
         try:
-            if (f := _prompt_file_path(word)).is_file() and is_document(f):
-                skipped_documents.append(word)
-        except OSError:
-            pass
+            included_paths.add(
+                ((workspace or current_workspace()) / attachment.expanduser()).resolve()
+            )
+        except (OSError, ValueError, RuntimeError):
+            # An unresolvable attachment must not block unrelated references.
+            continue
+
+    def skip_local(word: str) -> None:
+        # Discovery also returns missing names and legacy command phrases.
+        # Name the actual resources, never command arguments or nonexistent paths.
+        if _exists(word):
+            skipped_paths.append(word)
+        elif (
+            auto_include and word not in explicit_paths and _legacy_command_phrase(word)
+        ):
+            skipped_paths.extend(token for token in word.split() if _exists(token))
 
     # Process file paths
     for word in file_paths:
@@ -977,7 +1006,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skip(word)
+                skip_local(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -990,20 +1019,32 @@ def _include_paths(
                         and word not in explicit_paths
                         and _legacy_command_phrase(word)
                     ):
-                        if contents := _resource_to_codeblock(
-                            word, confirmed_urls=[], literal_path=False
-                        ):
-                            stripped = contents.strip("\n")
+                        blocks = [
+                            (token, contents)
+                            for token in word.split()
+                            if _exists(token)
+                            if (
+                                contents := _resource_to_codeblock(
+                                    token, literal_path=True
+                                )
+                            )
+                        ]
+                        if blocks:
+                            stripped = "".join(text for _, text in blocks).strip("\n")
                             if stripped:
                                 content_size = len(stripped)
                                 if (
                                     total_content_size + content_size
                                     > INCLUDE_PATHS_MAX_CONTENT
                                 ):
-                                    skipped_paths.append(word)
+                                    skip_local(word)
                                     continue
                                 total_content_size += content_size
-                                append_msg += "\n\n" + stripped
+                                attached.append(stripped)
+                                included_paths.update(
+                                    _prompt_file_path(token).resolve()
+                                    for token, _ in blocks
+                                )
                     continue
                 from .documents import is_document  # fmt: skip
 
@@ -1044,7 +1085,7 @@ def _include_paths(
                         logger.warning("Skipping unreadable file: %s", word)
                         continue
                 if is_text:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -1053,10 +1094,11 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skip(word)
+                    skipped_paths.append(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
-                append_msg += "\n\n" + contents
+                attached.append(contents)
+                included_paths.add(f.resolve())
                 continue  # processed as text: skip binary handling
         # Binary/image attachment: runs when use_fresh_context() or
         # _resource_to_codeblock returned None (binary file unrepresentable as text)
@@ -1066,6 +1108,7 @@ def _include_paths(
             # Keep that absolute path for readers outside the originating session.
             logger.debug(f"auto-attaching file: {file}")
             files.append(file)
+            included_paths.add(file.resolve())
 
     # Process URLs (only confirmed ones in interactive mode)
     # Report working before the fetch, but only inside a chat session scope
@@ -1096,11 +1139,20 @@ def _include_paths(
                 skipped_paths.append(url)
                 continue
             total_content_size += content_size
-            append_msg += "\n\n" + contents
+            attached.append(contents)
 
     if missing:
         _warn_about_missing_files(list(dict.fromkeys(missing)))
 
+    # Compare local resources by identity, not by their spelling in the prompt.
+    # Keep URL strings intact and preserve the first spelling of omitted paths.
+    omitted: dict[Path | str, str] = {}
+    for path in skipped_paths:
+        key = path if _looks_like_url(path) else _prompt_file_path(path).resolve()
+        if key not in included_paths:
+            omitted.setdefault(key, path)
+    skipped_paths = list(omitted.values())
+    left_out: list[str] = []
     if skipped_paths:
         logger.warning(
             f"include_paths: per-message content budget reached "
@@ -1108,13 +1160,13 @@ def _include_paths(
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
         )
 
-    if skipped_documents:
-        # A document the model never saw must not be answered from the others:
+        # What the model never saw must not be answered from the rest:
         # "how much do I pay in total?" over a partial set of invoices.
-        append_msg += (
-            "\n\nNot included, because this message is over its size limit: "
-            + ", ".join(skipped_documents)
-            + ". Say that these were left out instead of answering as if you had read them."
+        left_out.append(
+            "Not included, because this message is over its size limit: "
+            + ", ".join(skipped_paths)
+            + ". Read them with a tool if you can. Otherwise say that they were "
+            "left out instead of answering as if you had read them."
         )
 
     if files:
@@ -1126,8 +1178,19 @@ def _include_paths(
         msg = msg.replace(files=msg.files + files)
 
     # append the message with the file contents
-    if append_msg:
-        msg = msg.replace(content=msg.content + append_msg)
+    if attached or left_out:
+        from .screen_text import shorten_for_screen  # fmt: skip
+
+        # The terminal shows the start and end of each: the user has the file.
+        # The names of those left out are not in any file, so they stay whole.
+        typed = msg.terminal_display_content  # already short if it was piped in
+        typed = msg.content if typed is None else typed
+        shown = "\n\n".join([typed, *map(shorten_for_screen, attached), *left_out])
+        content = "\n\n".join([msg.content, *attached, *left_out])
+        msg = msg.replace(
+            content=content,
+            terminal_display_content=shown if shown != content else None,
+        )
 
     return msg
 
@@ -1253,6 +1316,69 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     return word[:end]
 
 
+def _strip_xml_elements(text: str) -> str:
+    """Remove each ``<name ...>`` up to the first ``</name>`` after it.
+
+    Not a regex with a backreference: that searches to the end of the text for
+    every tag that is never closed, which takes seconds on a pasted log full of
+    ``<module>`` or ``<Function test_x>``.
+    """
+    closes: dict[str, list[int]] = {}
+    for m in re.finditer(r"</([a-zA-Z_][a-zA-Z0-9_-]*)>", text):
+        closes.setdefault(m[1], []).append(m.start())
+    if not closes:
+        return text
+
+    kept: list[str] = []
+    done = 0  # everything before this is kept or removed
+    tag_end = -1
+    for m in re.finditer(r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s>])", text):
+        if m.start() < done or m[1] not in closes:
+            continue
+        if tag_end < m.end():
+            tag_end = text.find(">", m.end())
+            if tag_end < 0:
+                break
+        starts = closes[m[1]]
+        i = bisect_right(starts, tag_end)
+        if i < len(starts):
+            kept.append(text[done : m.start()])
+            done = starts[i] + len(m[1]) + 3
+    kept.append(text[done:])
+    return "".join(kept)
+
+
+# Written around a reference, not part of its name: `(@main.py)`, `**@main.py**`
+_REFERENCE_OPENERS = "([{\"'*“‘"
+_REFERENCE_CLOSERS = ")]}\"'*”’?.,!:;"
+
+
+def _unwrap_at_reference(word: str) -> str:
+    """``@main.py`` for ``(@main.py)``, ``"@main.py"`` or ``@main.py's``.
+
+    Only an existing file is unwrapped: pasted code is full of quoted names such
+    as ``"@scope/package"`` that name none. The longest name that exists wins, so
+    a file whose own name ends in one of these characters is still found.
+    """
+    inner = word.lstrip(_REFERENCE_OPENERS)
+    if not inner.startswith("@") or (inner != word and _exists(word)):
+        return word
+    name = inner[1:]
+    for _ in range(12):  # a few marks at most; each try asks the file system
+        try:
+            if name and _prompt_file_path(name).is_file():
+                return f"@{name}"
+        except (OSError, RuntimeError, ValueError):
+            return word
+        if name.endswith(("'s", "’s")):
+            name = name[:-2]
+        elif name and name[-1] in _REFERENCE_CLOSERS:
+            name = name[:-1]
+        else:
+            break
+    return word
+
+
 def _iter_discovered_paths(
     content: str, *, auto_include: bool = True, missing: list[str] | None = None
 ) -> list[_DiscoveredPath]:
@@ -1299,8 +1425,7 @@ def _iter_discovered_paths(
     content_no_codeblocks = re.sub(re_codeblock, "", content)
 
     # Also remove paths inside XML tags (e.g. user pastes XML/tool output into prompt)
-    re_xml_tags = r"<([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s[^>]*)?>[\s\S]*?</\1>"
-    content_no_xml = re.sub(re_xml_tags, "", content_no_codeblocks)
+    content_no_xml = _strip_xml_elements(content_no_codeblocks)
 
     # List current directory contents for relative path matching
     cwd_entries: set[str] = set()
@@ -1436,6 +1561,7 @@ def _iter_discovered_paths(
         word = trimmed
         if not word:
             continue
+        word = _unwrap_at_reference(word)
 
         _note_missing(word)
         if is_path_like(word):

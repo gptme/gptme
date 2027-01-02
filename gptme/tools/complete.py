@@ -1040,7 +1040,10 @@ def _auto_reply_nudge_interactive(
     logger.info("Auto-nudge: think-only in -y mode, injecting continuation hint")
     yield Message(
         "user",
-        "<system>No tool call detected. Please continue with a tool call, or use `complete` if done.</system>",
+        "<system>No tool call detected. This is an automatic check, not a reply from "
+        "the user. If the request is not done yet, please continue with a tool call. If "
+        "it is done, use `complete`, and leave anything you only offered or suggested "
+        "undone.</system>",
         quiet=True,
         metadata=_nudge_metadata(),
     )
@@ -1185,7 +1188,13 @@ def auto_reply_hook(
     )
     yield Message(
         "user",
-        f"<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.{fence_hint}</system>",
+        # The user has not answered. A model that ended on "Shall I apply that fix?"
+        # took the old wording for a yes and edited files nobody asked it to (#6543).
+        "<system>No tool call detected in last message. This is an automatic check, "
+        "not a reply from the user. Did you mean to finish? If the request is not done "
+        "yet, continue with it. If it is done, use the `complete` tool to end the "
+        "session, and leave anything you only offered or suggested undone."
+        f"{fence_hint}</system>",
         quiet=False,
         metadata=_nudge_metadata(),
     )

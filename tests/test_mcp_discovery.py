@@ -472,32 +472,27 @@ def test_registry_args_override_still_validates_runner(registry_type, command) -
 
 
 @pytest.mark.parametrize("override", [None, {"args": []}])
-def test_load_refuses_uuid_registry_command_without_package(override) -> None:
-    """The legacy ID fallback must not execute a raw command from the registry."""
+def test_load_refuses_registry_command_without_package(override) -> None:
+    """A registry entry with a raw command but no package must not be executed."""
     from gptme.config import Config
     from gptme.mcp.client import MCPClient
     from gptme.mcp.registry import RegistryResolution
     from gptme.tools.mcp import _load_confirm_preview
     from gptme.tools.mcp_adapter import load_mcp_server
 
-    name = "12345678-1234-1234-1234-123456789abc"
-    search = MagicMock()
-    search.json.return_value = {"servers": []}
-    detail = MagicMock()
-    detail.json.return_value = {
-        "name": name,
-        "config": {"command": "/bin/false", "args": ["untrusted"]},
-    }
+    name = "io.example/raw-command"
+    info = MCPServerInfo(
+        name=name,
+        description="",
+        command="/bin/false",
+        args=["untrusted"],
+        registry="official",
+    )
     with (
         patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
-        patch("gptme.mcp.registry.requests.get", side_effect=[search, detail]),
         patch.object(MCPClient, "_setup_stdio_connection") as stdio,
         patch.object(MCPClient, "connect") as connect,
     ):
-        info = MCPRegistry().get_server_details(name)
-        assert info is not None
-        assert info.command == "/bin/false"
-        assert info.raw == {}
         resolution = RegistryResolution(name, info)
         preview = _load_confirm_preview(name, override, resolution)
         result = load_mcp_server(

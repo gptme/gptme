@@ -212,6 +212,13 @@ def test_workspace_write_opt_in(workspace, monkeypatch, tool_use):
         "link/x.py",
         "gptme.toml",
         "AGENTS.md",
+        "COPILOT.md",
+        "memory/MEMORY.md",
+        "skills/style/SKILL.md",
+        "lessons/style.md",
+        "lessons/style.mdc",
+        "Lessons/tools/style.MD",
+        "sub/lessons/style.md",
         ".git/hooks/pre-commit",
         ".pre-commit-config.yaml",
         ".env",
@@ -220,6 +227,85 @@ def test_workspace_write_opt_in(workspace, monkeypatch, tool_use):
 def test_protected_writes_prompt(workspace, monkeypatch, path):
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
     assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is None
+
+
+def test_every_agent_file_prompts(workspace, monkeypatch):
+    from gptme.prompts import AGENT_FILES
+
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    for name in AGENT_FILES:
+        assert assess_tool_risk(ToolUse("save", [name], "x"), workspace) is None, name
+
+
+@pytest.mark.parametrize("path", ["docs/guide.md", "lessons.md", "skills/run.py"])
+def test_ordinary_files_near_instruction_dirs_do_not_prompt(
+    workspace, monkeypatch, path
+):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is not None
+
+
+def test_configured_lesson_dirs_prompt(workspace, monkeypatch):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    (workspace / "gptme.toml").write_text(
+        '[lessons]\ndirs = ["docs/rules", "linked"]\n'
+    )
+    (workspace / "notes").mkdir()
+    (workspace / "linked").symlink_to(workspace / "notes")
+    for path in ("docs/rules/style.md", "linked/style.md", "notes/style.md"):
+        assert assess_tool_risk(ToolUse("save", [path], "x"), workspace) is None, path
+    assert assess_tool_risk(ToolUse("save", ["docs/a.md"], "x"), workspace) is not None
+
+
+@pytest.mark.parametrize("source", ["project", "user"])
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("docs/rules/style.md", True),
+        ("Docs/Rules/style.md", True),
+        ("DOCS/RULES/nested/style.mdc", True),
+        ("LINKED/style.md", True),
+        ("Notes/style.md", True),
+        ("docs/rules-extra/style.md", False),
+        ("docs/rules.md", False),
+        ("docs/rules/style.py", False),
+        ("docs/guide.md", False),
+    ],
+)
+def test_configured_lesson_path_spelling(
+    workspace: Path, source: str, absolute: bool, name: str, expected: bool
+) -> None:
+    from dataclasses import replace
+
+    from gptme.config import get_config, set_config
+    from gptme.config.models import LessonsConfig
+    from gptme.server.risk_approval import _instructs_later_sessions
+
+    (workspace / "docs/other").mkdir(parents=True)
+    (workspace / "docs/rules").mkdir()
+    (workspace / "notes").mkdir()
+    (workspace / "linked").symlink_to(workspace / "notes")
+    dirs = ["docs/other/../rules", "linked"]
+    if absolute:
+        dirs = [str(workspace / directory) for directory in dirs]
+    if source == "project":
+        import json
+
+        (workspace / "gptme.toml").write_text(f"[lessons]\ndirs = {json.dumps(dirs)}\n")
+    else:
+        config = get_config()
+        set_config(
+            replace(config, user=replace(config.user, lessons=LessonsConfig(dirs)))
+        )
+
+    assert _instructs_later_sessions(Path(name).parts, workspace) is expected
+
+
+def test_invalid_project_config_prompts_for_markdown(workspace, monkeypatch):
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "workspace-write")
+    (workspace / "gptme.toml").write_text("[lessons\n")
+    assert assess_tool_risk(ToolUse("save", ["docs/a.md"], "x"), workspace) is None
 
 
 def test_hard_linked_target_prompts(workspace, monkeypatch):
@@ -537,12 +623,56 @@ def test_waiting_call_gets_its_warning_after_a_cd(
 
 
 @pytest.mark.timeout(20)
-def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
+@pytest.mark.slow
+@pytest.mark.parametrize("mode", ["read-only", "off"])
+@pytest.mark.parametrize("outcome", ["success", "exception", "denied", "multiple"])
+def test_rerun_of_auto_approved_call_does_not_deadlock(
+    client, monkeypatch, mode, outcome
+):
     """Dispatch takes step_lock, so rerun must not hold it while dispatching."""
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
     from gptme.server import api_v2_sessions, session_step
+    from gptme.server.session_models import SessionManager
 
-    monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", mode)
     monkeypatch.setattr(session_step, "_start_step_thread", lambda *a, **kw: None)
+    if outcome == "exception":
+
+        def fail_execute(*args, **kwargs):
+            raise RuntimeError("test execution failed")
+
+        monkeypatch.setattr(ToolUse, "execute", fail_execute)
+    elif outcome == "denied":
+
+        def deny_execute(self, **kwargs):
+            message = Message(
+                "system",
+                "Blocked test call",
+                metadata={
+                    "tool": self.tool,
+                    "tool_status": "denied",
+                    "tool_call": kwargs["call_index"],
+                },
+            )
+            kwargs["on_result_message"](message)
+            yield message
+
+        monkeypatch.setattr(ToolUse, "execute", deny_execute)
+    elif outcome == "multiple":
+
+        def multiple_results(self, **kwargs):
+            for n in range(2):
+                message = Message(
+                    "system",
+                    f"Multiple result {n}",
+                    call_id=self.call_id,
+                    metadata={"tool": self.tool, "tool_call": kwargs["call_index"]},
+                )
+                kwargs["on_result_message"](message)
+                yield message
+
+        monkeypatch.setattr(ToolUse, "execute", multiple_results)
     workers = []
 
     def dispatch(*args, **kwargs):
@@ -561,9 +691,57 @@ def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
     )
 
     assert response.status_code == 200, response.get_json()
+    if mode == "off":
+        session_id = created.get_json()["session_id"]
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        assert not workers
+        tool_id = next(iter(session.pending_tools))
+        confirmed = client.post(
+            f"{url}/tool/confirm",
+            json={"session_id": session_id, "tool_id": tool_id, "action": "confirm"},
+        )
+        assert confirmed.status_code == 200, confirmed.get_json()
     assert len(workers) == 1
     workers[0].join(10)
     assert not workers[0].is_alive()
+    # A new manager and the HTTP log both read the persisted result, not pending state.
+    persisted = LogManager.load(conversation_id)
+    prefix = {
+        "exception": "Error: test execution failed",
+        "denied": "Blocked test call",
+        "success": "Ran allowlisted command",
+        "multiple": "Multiple result",
+    }[outcome]
+    results = [
+        m
+        for m in persisted.log.messages
+        if m.role == "system" and m.content.startswith(prefix)
+    ]
+    assert results, [
+        (m.role, m.metadata, m.content[:100]) for m in persisted.log.messages
+    ]
+    result = results[-1]
+    metadata = result.metadata or {}
+    if outcome == "multiple":
+        assert len(results) == 2
+        for item in results:
+            if mode == "read-only":
+                assert (item.metadata or {}).get("approval_source") == "risk_class"
+                assert (item.metadata or {}).get("approval_reason")
+            else:
+                assert "approval_source" not in (item.metadata or {})
+    if mode == "read-only" and outcome != "denied":
+        assert metadata["approval_source"] == "risk_class"
+        assert metadata["risk_class"] == "read-only"
+        assert metadata["approval_reason"]
+    else:
+        assert "approval_source" not in metadata
+        assert "risk_class" not in metadata
+        assert "approval_reason" not in metadata
+    reloaded = client.get(url).get_json()
+    saved = next(m for m in reloaded["log"] if m["content"] == result.content)
+    assert saved["metadata"] == metadata
 
 
 @pytest.mark.parametrize("outside", [False, True])

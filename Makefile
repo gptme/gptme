@@ -57,17 +57,26 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # pytest-xdist workers. Every worker re-collects the whole suite (~90s of CPU on
 # a GitHub runner), so more workers than cores mostly buys duplicated collection:
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
-# first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
+# first test ran. `auto` = one worker per physical core if psutil is installed, so 2 on
+# that runner, else one per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
+# A worker that runs out of tests takes some from another one. With xdist's default
+# (`load`), one worker got all the slow TUI dialog tests as its last batch, and the
+# other sat idle for up to 3.5 minutes at the end of the longest CI shard.
+PYTEST_DIST ?= worksteal
 PYTEST_TARGETS ?= ${SRCDIRS}
+# List of test files for a CI shard, one per line. The plugin that reads it is found
+# through `python -m`: a PYTHONPATH would reach every process that a test starts.
+PYTEST_SHARD_FILE ?=
 JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+	uv run $(if $(PYTEST_SHARD_FILE),python -m )pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(PYTEST_SHARD_FILE),-p scripts.pytest_shard_filter --shard-file=$(PYTEST_SHARD_FILE)) \
 		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
-		-n $(PYTEST_WORKERS) \
+		-n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \
 		$(if $(PROFILE), --profile-svg)
@@ -80,7 +89,11 @@ test-perf: ## Run performance tests without xdist worker contention
 		-o junit_family=legacy
 
 test-api: ## Run only API-dependent tests (requires_api marker)
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
+	@# Collect only the files that name the marker; collecting everything costs minutes
+	@files=$$(grep -rl requires_api ${SRCDIRS} --include='test_*.py') || { \
+		echo 'No test files containing requires_api found, or file search failed' >&2; exit 1; }; \
+	set --; while IFS= read -r file; do set -- "$$@" "$$file"; done <<< "$$files"; \
+	uv run pytest "$$@" -v --log-level INFO --durations=5 \
 		--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html --junitxml=junit.xml \
 		-m "requires_api" \
 		--timeout 60 --retries 2 --retry-delay 5
@@ -164,7 +177,7 @@ docs-linkcheck: docs/conf.py docs/*.rst ## Check docs for dead links (see docs/c
 docs-auto:
 	make -C docs livehtml
 
-.PHONY: site site-assemble site-check
+.PHONY: site site-assemble site-check site-check-llms
 site: site-assemble  ## Build gptme.org (new landing + Sphinx docs)
 	$(MAKE) site-check
 
@@ -180,13 +193,15 @@ site-assemble: site-next docs
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
 	cp site/badge.svg site/dist/badge.svg
+	# Agents look for llms.txt at the site root; Sphinx writes it with absolute links.
+	cp docs/_build/html/llms.txt site/dist/llms.txt
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
 	echo "gptme.org" > site/dist/CNAME
 	touch site/dist/.nojekyll
 	printf 'User-agent: *\nAllow: /\n\nSitemap: https://gptme.org/docs/sitemap.xml\n' > site/dist/robots.txt
 
-site-check:  ## Verify the assembled gptme.org tree before deploy
+site-check: site-check-llms  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/index.html
 	grep -F -q "An AI agent that lives in your terminal" site/dist/index.html
 	test -f site/dist/readme/index.html
@@ -206,6 +221,14 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test $$(grep -o "<loc>" site/dist/docs/sitemap.xml | wc -l) -ge 50
 	! grep -q 'name="generator" content="pandoc"' site/dist/index.html
 	node site/next/scripts/check-assets.mjs site/dist
+
+# Kept separate so the generated-link checks can be tested without building the site.
+site-check-llms:
+	grep -F -q "](https://gptme.org/docs/" site/dist/llms.txt
+	# Every generated Markdown link must remain under the absolute docs URL.
+	@if grep -o "]([^)]*" site/dist/llms.txt | grep -v "^](https://gptme[.]org/docs/"; then \
+		echo "ERROR: llms.txt contains links outside https://gptme.org/docs/"; exit 1; \
+	fi
 
 .PHONY: site-next
 site-next:  ## Build the gptme.org landing page (site/next, needs Node 22.12+)

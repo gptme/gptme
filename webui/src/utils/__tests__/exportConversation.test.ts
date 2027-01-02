@@ -53,22 +53,49 @@ async function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('getExportableMessages', () => {
-  it('excludes system and hidden messages by default', () => {
-    const result = getExportableMessages(sampleMessages);
-    expect(result).toHaveLength(4);
-    expect(result.every((msg) => msg.role !== 'system')).toBe(true);
-    expect(result.every((msg) => !msg.hide)).toBe(true);
+  // As the server sends them: a tool result is a system message
+  const prompt: Message = { role: 'system', content: 'You are gptme.', hide: true };
+  const toolResult: Message = {
+    role: 'system',
+    content: 'README.md',
+    metadata: { tool: 'shell', tool_call: 0 },
+  };
+  const conversation: Message[] = [prompt, { role: 'user', content: 'List the files' }, toolResult];
+
+  it('keeps tool results but not the hidden system prompt by default', () => {
+    expect(getExportableMessages(conversation).map((msg) => msg.content)).toEqual([
+      'List the files',
+      'README.md',
+    ]);
+  });
+
+  it('leaves out an unhidden system prompt before the first message', () => {
+    const log = [{ ...prompt, hide: false }, ...conversation.slice(1)];
+    expect(getExportableMessages(log).map((msg) => msg.content)).toEqual([
+      'List the files',
+      'README.md',
+    ]);
+    expect(getExportableMessages(log, { includeSystem: true })).toHaveLength(3);
+  });
+
+  it('excludes tool results when includeTools is false', () => {
+    expect(
+      getExportableMessages(conversation, { includeTools: false }).map((msg) => msg.content)
+    ).toEqual(['List the files']);
   });
 
   it('includes system messages when requested', () => {
-    const result = getExportableMessages(sampleMessages, { includeSystem: true });
+    const result = getExportableMessages(sampleMessages, {
+      includeSystem: true,
+      includeTools: false,
+    });
     expect(result).toHaveLength(5);
     expect(result.some((msg) => msg.role === 'system')).toBe(true);
   });
 
-  it('returns an empty array when all messages are hidden or system-only', () => {
+  it('returns an empty array when all messages are hidden', () => {
     const result = getExportableMessages([
-      { role: 'system', content: 'system only' },
+      { role: 'system', content: 'system prompt', hide: true },
       { role: 'assistant', content: 'hidden assistant', hide: true },
     ]);
     expect(result).toEqual([]);
@@ -76,8 +103,10 @@ describe('getExportableMessages', () => {
 });
 
 describe('formatConversationAsMarkdown', () => {
-  it('formats messages as markdown excluding system by default', () => {
-    const result = formatConversationAsMarkdown('Test Chat', sampleMessages);
+  it('formats messages as markdown excluding system without tool output', () => {
+    const result = formatConversationAsMarkdown('Test Chat', sampleMessages, {
+      includeTools: false,
+    });
     expect(result).toContain('# Test Chat');
     expect(result).not.toContain('You are a helpful assistant.');
     expect(result).toContain('## User');
@@ -89,6 +118,7 @@ describe('formatConversationAsMarkdown', () => {
   it('includes system messages when requested', () => {
     const result = formatConversationAsMarkdown('Test Chat', sampleMessages, {
       includeSystem: true,
+      includeTools: false,
     });
     expect(result).toContain('## System');
     expect(result).toContain('You are a helpful assistant.');

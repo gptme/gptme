@@ -30,6 +30,7 @@ from .agents import Agent, GPTMe
 from .agents.claude_code import ClaudeCodeAgent, is_claude_code_model
 from .cost import CostSummary, get_eval_costs, token_fields_from_cost
 from .execenv import DockerExecutionEnv, OpenShellExecutionEnv, SimpleExecutionEnv
+from .filestore import FileStore
 from .pass_rate_gate import apply_gate, load_pass_rate_data
 from .types import (
     CaseResult,
@@ -326,23 +327,56 @@ def _write_result_unless_success(sync_dict, result: ProcessResult) -> None:
 
 
 def _graceful_killpg(pgrp: int, grace_period: float = 2.0) -> None:
-    """Terminate process group gracefully with SIGTERM, then SIGKILL after grace period."""
+    """Terminate a process group with SIGTERM, then SIGKILL after a grace period.
+
+    ``act_process`` leads the group it cleans up, so it first moves back to its
+    parent's group: otherwise it would wait for itself and then SIGKILL itself.
+    ``pgrp`` is its own PID, which stays reserved while it lives, so signals to
+    the group can't reach unrelated processes.
+
+    This is terminal teardown and it takes over the exit status of the group's
+    children: ``waitpid(-pgrp)`` reaps every exited member, including children
+    the agent holds as ``subprocess.Popen``. A later ``wait()``/``poll()`` on
+    one gets ECHILD, which Python reports as status 0, so a child that failed
+    reads as a success. Its only caller, ``act_process``, runs it after the
+    eval result is stored and reads no child status afterwards. The local shell
+    of ``execenv`` starts its own session and is outside the group. Its
+    ``docker exec`` clients are in the group, but their status is read before
+    ``act()`` returns. Read a status before calling this if a caller ever needs it.
+    """
     try:
-        # First, try graceful termination
+        if os.getpgrp() == pgrp:
+            try:
+                os.setpgid(0, os.getpgid(os.getppid()))
+            except OSError:
+                # Intentional fallback (e.g. after a session change or when
+                # the parent is gone): we stay in the group and signal it with
+                # ourselves. Callers have ignored SIGTERM and published their
+                # result, so the group never empties and the final SIGKILL
+                # below ends us after the grace period, with the children.
+                # Covered by tests/test_eval_killpg.py (gptme/gptme#7878).
+                pass
+
         os.killpg(pgrp, signal.SIGTERM)
-        # Wait for processes to terminate gracefully
         deadline = time.time() + grace_period
         while time.time() < deadline:
+            # Unreaped children would keep the group alive
             try:
-                # Check if process group still exists
-                os.killpg(pgrp, 0)  # Signal 0 = check existence
-                time.sleep(0.1)
-            except ProcessLookupError:
-                return  # Process group terminated
-        # Grace period expired, force kill
-        os.killpg(pgrp, signal.SIGKILL)
-    except ProcessLookupError:
-        pass  # Process group already terminated
+                while os.waitpid(-pgrp, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
+                pass
+            os.killpg(pgrp, 0)  # raises once the group is empty
+            time.sleep(0.05)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing left that we can signal
+    finally:
+        # Ctrl-C can interrupt cleanup after the worker rejoins the parent's
+        # group. End any stubborn children before allowing it to unwind.
+        try:
+            os.killpg(pgrp, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class SyncedDict(TypedDict):
@@ -715,7 +749,23 @@ def execute(
                 p.join(timeout=1)
                 # Force kill if still alive to prevent race condition on sync_dict
                 if p.is_alive():
+                    # The handler may be stuck in workspace cleanup before its
+                    # group teardown. Kill its dedicated group from the parent
+                    # too, but never signal an inherited group if setpgrp failed.
+                    try:
+                        if p.pid is not None and os.getpgid(p.pid) == p.pid:
+                            os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # The worker already exited.
                     p.kill()
+                    # Its children may ignore SIGTERM. If the worker has no group,
+                    # this raises: POSIX gives no process a PID that an existing
+                    # group uses, and join() hasn't freed this one yet.
+                    if p.pid is not None:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     p.join()  # Wait for forced termination
 
         parent_timeout = status == "timeout"
@@ -1040,6 +1090,21 @@ def act_process(
         cleanup_process_group()
 
     # handle SIGTERM (parent join-timeout calls Process.terminate)
+    #
+    # Forced-termination guarantees (see "Timeouts" in docs/evals.rst):
+    #
+    # - Kept: what ``stdout``/``stderr`` (``StreamTee``) captured before the
+    #   signal, the cost snapshot, and the duration. They are written to
+    #   ``sync_dict`` first, so a later kill cannot lose them.
+    # - Best-effort cleanup: ``FileStore`` temp directories this process created.
+    #   Their ``atexit`` hook never runs, because the process ends by SIGKILL.
+    #   Descendants can still write; filesystem errors or the parent's SIGKILL
+    #   deadline can leave directories behind.
+    # - Lost: ``finally`` blocks and ``atexit`` callbacks, and anything still
+    #   in a userspace buffer (an unflushed ``open()``, a subprocess's stdio).
+    #   Running arbitrary callbacks here could hang on the agent's own locks
+    #   or let the agent resume, and the parent kills this process anyway
+    #   after about a second.
     def sigterm_handler(*_):
         # Ignore further SIGTERM before writing: _graceful_killpg sends
         # SIGTERM to our own process group, which would re-enter this
@@ -1056,7 +1121,14 @@ def act_process(
             "cost": _cost_snapshot(),
         }
         _write_result_unless_success(sync_dict, result_timeout)
+        try:
+            FileStore._cleanup_all()
+        except Exception:
+            subprocess_logger.exception("Temp workspace cleanup failed")
         cleanup_process_group()
+        # The result is stored in the parent's manager by now. Returning would
+        # resume the agent, which could then report a success.
+        os._exit(128 + signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, sigterm_handler)
     # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.

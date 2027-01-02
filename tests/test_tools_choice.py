@@ -142,6 +142,19 @@ def test_parse_kwargs_empty_options():
     assert options == []
 
 
+def test_parse_kwargs_none_options():
+    """Explicit None options returns no options instead of raising TypeError."""
+    question, options = parse_options_from_kwargs({"options": None})  # type: ignore[dict-item]
+    assert question is None
+    assert options == []
+
+    question, options = parse_options_from_kwargs(
+        {"question": "Pick one?", "options": None}  # type: ignore[dict-item]
+    )
+    assert question == "Pick one?"
+    assert options == []
+
+
 def test_parse_kwargs_empty_dict():
     """Empty kwargs returns no question and no options."""
     question, options = parse_options_from_kwargs({})

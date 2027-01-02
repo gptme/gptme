@@ -2,7 +2,22 @@
 Pure helpers of the streaming markdown parser (smd.js).
 */
 
-import { EQUATION_BLOCK, EQUATION_INLINE, PARAGRAPH } from './smd';
+import {
+  BLOCKQUOTE,
+  EQUATION_BLOCK,
+  EQUATION_INLINE,
+  ITALIC_AST,
+  PARAGRAPH,
+  STRIKE,
+  STRONG_AST,
+} from './smd';
+
+// The most characters of a line in a code fence held back to see whether the line closes it. Each
+// one goes through the held ones again, so a long run of spaces can't be held whole.
+const FENCE_LINE_HELD = 200;
+
+// At the end of a raw URL, these belong to the sentence around it.
+export const URL_PUNCTUATION = '.,;:!?\'"';
 
 /**
  * @param {number} charcode
@@ -125,4 +140,89 @@ export function equation_continues(p, char) {
   const open =
     p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len);
   return open && char !== '\n';
+}
+
+/**
+ * @param   {import('./smd').Parser} p
+ * @param   {number} token
+ * @param   {number} start_idx
+ * @returns {number} */
+export function idx_of_token(p, token, start_idx) {
+  while (start_idx <= p.len) {
+    if (p.tokens[start_idx] === token) {
+      return start_idx;
+    }
+    start_idx += 1;
+  }
+  return -1;
+}
+
+/** `17*23` is a multiplication, whether or not emphasis is open around it. */
+export function is_multiplication(
+  /** @type {string} */ pending,
+  /** @type {string} */ before,
+  /** @type {string} */ char
+) {
+  return '*' === pending && /^\d$/.test(before) && /^\d$/.test(char);
+}
+
+/** @param {number} token */
+export function ast_or_strike(token) {
+  return token === ITALIC_AST || token === STRONG_AST || token === STRIKE;
+}
+
+/**
+ * The code in a line of a fenced block, without the `>` of the quotes around the
+ * block and without the indentation of its opening fence.
+ * @param   {import('./smd').Parser} p
+ * @param   {string} line The line, or its start
+ * @returns {string | number | undefined} number: last matching quote index, undefined: too short to tell */
+export function fence_line_code(p, line) {
+  let i = 0;
+  let matched = 0;
+  for (let idx = 1; idx <= p.blockquote_idx; idx += 1) {
+    if (p.tokens[idx] !== BLOCKQUOTE) continue;
+    while (' ' === line[i] || '\t' === line[i]) i += 1;
+    if (i === line.length) return i < FENCE_LINE_HELD ? undefined : matched;
+    if ('>' !== line[i]) return matched;
+    matched = idx;
+    i += 1;
+    // The marker takes one space after it
+    if (' ' === line[i] || '\t' === line[i]) i += 1;
+  }
+  for (let indent = p.fence_indent; indent > 0; i += 1) {
+    if (' ' === line[i]) indent -= 1;
+    else if ('\t' === line[i] && indent >= 4) indent -= 4;
+    else break;
+  }
+  return i === line.length && i < FENCE_LINE_HELD ? undefined : line.slice(i);
+}
+
+/**
+ * Whether a line of a code fence closes it: at least as many backticks as
+ * opened it, then only optional spaces or tabs before the end of the line. "```js" opens an example
+ * inside the block instead.
+ * @param   {string} code Line so far, without quote markers and the fence's indentation
+ * @param   {number} backticks_count Backticks of the opening fence
+ * @returns {boolean | undefined} undefined while more characters can decide it */
+export function closes_fence(code, backticks_count) {
+  const run = /^[ \t]*(`*)[ \t]*\r?(\n?)$/.exec(code);
+  if (!run) return false;
+  if (run[2]) return run[1].length >= backticks_count;
+  return code.length < FENCE_LINE_HELD ? undefined : false;
+}
+
+/**
+ * How much of a raw URL is the link: the punctuation after it belongs to the
+ * sentence, and so does a `)` that no `(` in the URL opens.
+ * @param   {string} url
+ * @returns {number} */
+export function url_length(url) {
+  let unopened = url.split(')').length - url.split('(').length;
+  let end = url.length;
+  while (URL_PUNCTUATION.includes(url[end - 1]) || (')' === url[end - 1] && unopened > 0)) {
+    if (')' === url[end - 1]) unopened -= 1;
+    end -= 1;
+  }
+  return end;
 }

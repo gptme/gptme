@@ -15,11 +15,16 @@ interface UseFileAutocompleteOptions {
   enabled?: boolean;
 }
 
+interface FileSelection {
+  value: string; // New input value
+  cursorPosition: number; // Right after the inserted path
+}
+
 interface UseFileAutocompleteReturn {
   state: AutocompleteState;
   handleInputChange: (value: string, cursorPos: number) => void;
   handleKeyDown: (e: React.KeyboardEvent) => boolean; // Returns true if handled
-  selectFile: (file: FileType) => string; // Returns new input value
+  selectFile: (file: FileType) => FileSelection;
   setSelectedIndex: (index: number) => void;
   close: () => void;
 }
@@ -193,22 +198,21 @@ export function useFileAutocomplete({
     [state.isOpen, state.files, state.selectedIndex, closePopup]
   );
 
-  // Select a file and return new input value
+  // Select a file and return the new input value and cursor position
   const selectFile = useCallback(
-    (file: FileType): string => {
+    (file: FileType): FileSelection => {
       const value = currentValue.current;
       const trigger = findTrigger(value, state.cursorPosition);
 
-      if (!trigger) return value;
+      if (!trigger) return { value, cursorPosition: state.cursorPosition };
 
       // Replace @query with @path
-      const before = value.slice(0, trigger.index);
+      const before = `${value.slice(0, trigger.index)}@${file.path}`;
       const after = value.slice(state.cursorPosition);
-      const newValue = `${before}@${file.path}${after}`;
 
       closePopup({ query: '', files: [] });
 
-      return newValue;
+      return { value: before + after, cursorPosition: before.length };
     },
     [findTrigger, state.cursorPosition, closePopup]
   );

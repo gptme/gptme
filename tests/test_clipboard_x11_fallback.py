@@ -53,3 +53,25 @@ def test_x11_fallback(
             assert not (tmp_path / "x11.txt").exists()
     finally:
         get_installed_programs.cache_clear()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Executable stand-ins use POSIX shebangs")
+@pytest.mark.parametrize("copied", ["word", "two\nlines\n"])
+def test_wayland_paste_adds_no_newline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copied: str
+) -> None:
+    """wl-paste ends its output with a newline unless it is told not to."""
+    executable = tmp_path / "wl-paste"
+    executable.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdout.write({copied!r})\n"
+        "if not {'-n', '--no-newline'} & set(sys.argv[1:]):\n    print()\n"
+    )
+    executable.chmod(0o755)
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr("gptme.util.clipboard.platform.system", lambda: "Linux")
+    get_installed_programs.cache_clear()
+    try:
+        assert paste_text() == copied
+    finally:
+        get_installed_programs.cache_clear()

@@ -14,6 +14,7 @@ from textual.widget import Widget
 from textual.widgets import OptionList
 
 from gptme.hooks.elicitation import ElicitationRequest
+from gptme.llm.models import set_default_model
 from gptme.logmanager import LogManager
 from gptme.tui.app import (
     ChatInput,
@@ -27,6 +28,9 @@ from gptme.tui.app import (
 
 
 def _app(tmp_path: Path) -> GptmeApp:
+    # the model of a provider whose key is set here can have a long name, which
+    # wraps the status line and leaves the dialogs a row less
+    set_default_model("local/test")
     manager = LogManager([], logdir=tmp_path / "conv", lock=False)
     return GptmeApp(manager, workspace=tmp_path)
 
@@ -353,6 +357,7 @@ async def test_lower_edge_of_a_list(tmp_path, rows, edge):
         )
         await app.push_screen(screen)
         await _until(pilot, lambda: _edge(screen).endswith(edge))
+        await pilot.press("pagedown", "pageup")  # crashed when no option shows
 
 
 def _shown(screen: DialogScreen) -> bool:

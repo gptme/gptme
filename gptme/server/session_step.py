@@ -67,8 +67,10 @@ from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
 from ..util.turn_state import has_pending_tooluse, mid_turn_hook_msg
 from ..util.unrun_results import (
+    REMOVED_MARKER,
     correction_after_step,
     cut_invented_result,
+    cut_marker,
     cut_while_streaming,
 )
 from ..util.workspace import current_workspace, start_workspace_context
@@ -101,7 +103,7 @@ from .session_models import (
     ToolStatus,
     run_stoppable,
 )
-from .streamed_reply import StreamedReply
+from .streamed_reply import StreamedReply, save_broken_off_reply
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase
@@ -1178,7 +1180,7 @@ def classify_generation_error(error_message: str) -> str:
             "Add credits or switch models, then retry."
         )
     # describe_rejected_credentials' text already says what to do: only label it
-    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(\d{3}:", lowered):
         return f"Authentication failed — {error_message}"
     if (
         status_code == "401"
@@ -2174,6 +2176,7 @@ def _start_acp_step_thread(
                 return False
             session.generating = True
             session.generating_since = datetime.now(tz=timezone.utc)
+            session.woken_at = session.generating_since.timestamp()
             if step_seq is None:
                 # A stale in-process worker must not release this ACP step's
                 # reservation after its own step() released and re-raised.
@@ -2263,7 +2266,7 @@ def step(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     step_seq: int | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
@@ -2286,7 +2289,7 @@ def step(
         workspace: Workspace to use
         branch: Branch to use (default: "main")
         auto_confirm: Whether to auto-confirm tools (default: False)
-        stream: Whether to stream the response (default: True)
+        stream: Whether to stream the response (default: the conversation's setting)
         step_seq: The epoch this step owns, captured under step_lock by the caller.
             Used in finally to detect whether the continuation has taken ownership.
             If None, falls back to sampling session.step_seq at entry (racy on delay).
@@ -2323,6 +2326,7 @@ def step(
         temperature if temperature is not None else chat_config.temperature
     )
     effective_top_p = top_p if top_p is not None else chat_config.top_p
+    effective_stream = stream if stream is not None else chat_config.stream
     prepare_execution_environment(
         workspace=workspace,
         tools=SessionManager.clamp_to_server_tools(chat_config.tools),
@@ -2724,7 +2728,7 @@ def step(
                 output, tooluses, invented = "", [], False
                 sse_token_batch.clear()
                 try:
-                    if stream:
+                    if effective_stream:
                         stream_wrapper = _stream(
                             generation_msgs,
                             model,
@@ -2841,7 +2845,7 @@ def step(
                 **(metadata or {}),
                 "tool_format": tool_format,
             }
-            if invented:
+            if invented and cut_marker(output) == REMOVED_MARKER:
                 replay_metadata["invented_result_removed"] = True
             msg = Message("assistant", output, metadata=replay_metadata)
             anchor_context_usage(msg, input_count, input_digest, model_meta.full)
@@ -2944,7 +2948,7 @@ def step(
             )
         ):
             for generation_post_msg in generation_post_msgs:
-                logger.debug(f"Generation post hook yielded: {generation_post_msg}")
+                logger.debug(f"Generation post hook yielded: {generation_post_msg!r}")
 
         stopped = not tooluses and _reply_step_stopped(
             conversation_id, session, my_step_seq, branch, manager
@@ -3079,6 +3083,7 @@ def step(
                     max_tokens=max_tokens,
                     temperature=temperature,
                     top_p=top_p,
+                    stream=stream,
                     step_seq=my_step_seq,
                 )
                 session.pending_tools[tool_id] = tool_exec
@@ -3156,6 +3161,7 @@ def step(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                         model_is_default=True,
                     )
         if first_auto_id is None and not session.pending_tools:
@@ -3240,14 +3246,22 @@ def step(
                 # First, since the web UI shows only the first line at the prompt.
                 error_message = f"{advice}\n\n{error_message}"
             session.last_error = error_message
+            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             try:
                 # Same stale manager as the reply commit: serialize with
                 # resume/A2A writers.
                 with SessionManager.conversation_lock(conversation_id):
+                    try:
+                        if broken_off := save_broken_off_reply(
+                            manager, session, my_step_seq, output, e
+                        ):
+                            failure_event["message"] = broken_off
+                    except Exception:
+                        # The error row below matters more than the text.
+                        logger.exception("Failed to keep the broken-off reply")
                     _persist_generation_error(manager, session, error_message)
             except Exception:
                 logger.exception("Failed to persist generation error message")
-            failure_event: ErrorEvent = {"type": "error", "error": error_message}
             if is_out_of_credits(e):
                 failure_event["code"] = _OPERATOR_QUOTA_CODE
             SessionManager.add_event(conversation_id, failure_event)
@@ -3486,6 +3500,7 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
             max_tokens=selected.max_tokens,
             temperature=selected.temperature,
             top_p=selected.top_p,
+            stream=selected.stream,
         )
     except Exception:
         with selected.session.step_lock:
@@ -3580,6 +3595,7 @@ def start_tool_execution(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    stream: bool | None = None,
     model_is_default: bool = False,
 ) -> threading.Thread:
     """Execute a tool and handle its output.
@@ -3817,6 +3833,15 @@ def start_tool_execution(
                     raise
 
                 claimed_tool_id = current_tool_id
+                approval_metadata: MessageMetadata = (
+                    {
+                        "approval_source": SOURCE_RISK_CLASS,
+                        "risk_class": tool_exec.risk_class or "",
+                        "approval_reason": tool_exec.approval_reason or "",
+                    }
+                    if tool_exec.approval_source == SOURCE_RISK_CLASS
+                    else {}
+                )
                 try:
                     # Execute the tool
                     try:
@@ -3877,6 +3902,7 @@ def start_tool_execution(
                         if stopped:
                             tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
+                        timing_stamped = False
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
                             if (
@@ -3886,10 +3912,24 @@ def start_tool_execution(
                                 and (output.metadata or {}).get("tool_call")
                                 == call_index
                             ):
-                                tool_outputs[i] = stamp_tool_result_timing(
-                                    output, duration_ms
-                                )
-                                break
+                                if not timing_stamped:
+                                    tool_outputs[i] = stamp_tool_result_timing(
+                                        output, duration_ms
+                                    )
+                                    timing_stamped = True
+                                if (
+                                    approval_metadata
+                                    and (output.metadata or {}).get("tool_status")
+                                    != "denied"
+                                ):
+                                    tool_outputs[i] = replace(
+                                        tool_outputs[i],
+                                        metadata={
+                                            **(tool_outputs[i].metadata or {}),
+                                            "tool": tooluse.tool,
+                                            **approval_metadata,
+                                        },
+                                    )
                         if tool_exec.status not in (
                             ToolStatus.DENIED,
                             ToolStatus.FAILED,
@@ -3947,6 +3987,7 @@ def start_tool_execution(
                                         metadata={
                                             "tool": tooluse.tool,
                                             "tool_status": "failed",
+                                            **approval_metadata,
                                             **(
                                                 {"tool_call": call_index}
                                                 if call_index is not None
@@ -4243,6 +4284,7 @@ def start_tool_execution(
                                 max_tokens=max_tokens,
                                 temperature=temperature,
                                 top_p=top_p,
+                                stream=stream,
                             ),
                         )
                         queued_continuation = True
@@ -4268,6 +4310,7 @@ def start_tool_execution(
                         max_tokens=max_tokens,
                         temperature=temperature,
                         top_p=top_p,
+                        stream=stream,
                     )
                 except Exception:
                     # Dispatch failed after ownership transfer. Release that new
@@ -4297,12 +4340,44 @@ def start_tool_execution(
                     and tool_id not in session._executing_tools
                 ):
                     session.handled_tools.pop(tool_id, None)
+                # This worker would have run the rest of its batch. Left queued,
+                # those calls refuse every later /step, so ask for them instead.
+                released = [
+                    tool
+                    for queued_id, tool in session.pending_tools.items()
+                    if tool.auto_confirm
+                    and queued_id not in session._executing_tools
+                    and (tool.step_seq is None or tool.step_seq <= my_seq)
+                ]
+                for tool in released:
+                    tool.auto_confirm = False
+                    tool.approval_source = None
+                    tool.risk_class = None
+                    tool.approval_reason = None
+                if released:
+                    from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+                    try:
+                        _publish_tool_state(conversation_id)
+                    except Exception:
+                        logger.exception(
+                            "Failed to publish the waiting calls of %s", conversation_id
+                        )
             with session.step_lock:
                 if session.step_seq == my_seq:
                     session.finish_skill_turn("failed", error_type=type(e).__name__)
             logger.exception(
                 f"Unhandled error in tool execution thread for {conversation_id}"
             )
+            if released:
+                # Queued calls carry no diff, and their warnings predate the calls
+                # before them. The cards are out already; this only completes them.
+                try:
+                    refresh_guardrail_warnings(conversation_id, session, branch)
+                except Exception:
+                    logger.exception(
+                        "Failed to refresh the waiting calls of %s", conversation_id
+                    )
             if reserved:
                 with session.step_lock:
                     # If the election block advanced step_seq (setting
@@ -4441,7 +4516,7 @@ def _start_step_thread(
     workspace: Path,
     branch: str = "main",
     auto_confirm: bool = False,
-    stream: bool = True,
+    stream: bool | None = None,
     *,
     reserved: bool = False,
     step_seq: int | None = None,
@@ -4517,6 +4592,8 @@ def _start_step_thread(
                 from .api_v2_sessions import _publish_tool_state
 
                 _publish_tool_state(conversation_id)
+    if new_user_turn or not session.woken_at:
+        session.woken_at = time.time()
     session.last_error = None
 
     def step_thread() -> None:

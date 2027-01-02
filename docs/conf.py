@@ -351,7 +351,12 @@ linkcheck_ignore = [
 ]
 # GitHub renders README heading anchors as "user-content-*" ids (resolved by JS),
 # so the anchor check always fails; still check that the page itself exists.
-linkcheck_anchors_ignore_for_url = [r"https://github\.com/.*"]
+# The gptme-contrib dashboard is generated, and its deploy leaves out the community
+# section when the plugin index can't be fetched; still check that the page exists.
+linkcheck_anchors_ignore_for_url = [
+    r"https://github\.com/.*",
+    r"https://gptme\.github\.io/gptme-contrib/$",
+]
 linkcheck_timeout = 10
 linkcheck_retries = 2
 # Cap the exponential backoff on 429s without a Retry-After header: a throttled
@@ -367,6 +372,9 @@ nitpick_ignore = [
     # TYPE_CHECKING-only types of private runtime fields on ToolUse
     ("py:class", "LoadDefinition"),
     ("py:class", "RegistryResolution"),
+    # TYPE_CHECKING-only types of CommandContext.ask, named without their module
+    ("py:class", "ElicitationRequest"),
+    ("py:class", "ElicitationResponse"),
     ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),
     ("py:class", "gptme.tools.python.T"),

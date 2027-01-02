@@ -49,6 +49,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Use Node.js ${{ matrix.node-version }}
       uses: actions/setup-node@v7
@@ -127,6 +129,8 @@ jobs:
       url: https://chat.gptme.org
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Download dist artifact
       uses: actions/download-artifact@v8
@@ -158,6 +162,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 0
         filter: blob:none
 
@@ -385,6 +390,8 @@ jobs:
       run: echo "No WebUI visual inputs changed; skipping demo-mode screenshots."
 
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: steps.webui.outputs.webui != 'false'
 
     - name: Use Node.js 20

@@ -30,6 +30,9 @@ export interface MessageMetadata {
   tool?: string;
   /** Output's call index within the assistant message, including markdown/XML calls. */
   tool_call?: number;
+  approval_source?: 'risk_class' | 'turn' | 'session_policy' | null;
+  risk_class?: string | null;
+  approval_reason?: string | null;
   tool_status?: 'failed' | 'denied';
   /** Set on the system notice announcing a subagent's result. */
   subagent_completion?: { agent_id: string; status: string };
@@ -46,6 +49,11 @@ export interface MessageMetadata {
   /** The `_sendId` the message was sent with, by any window. */
   client_id?: string;
 }
+
+export type ToolApproval = Pick<
+  MessageMetadata,
+  'approval_source' | 'risk_class' | 'approval_reason'
+>;
 
 export interface Message {
   role: MessageRole;
@@ -150,7 +158,7 @@ export interface GenerateCallbacks {
   onToken?: (token: string) => void;
   onComplete?: (message: Message) => void;
   onToolOutput?: (message: Message) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, message?: Message) => void;
 }
 
 /** A failed model request that the server is about to attempt again. */

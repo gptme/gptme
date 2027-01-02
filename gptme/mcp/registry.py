@@ -50,6 +50,29 @@ def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
+def _optional_text(value: object) -> str:
+    """A registry text field as text; JSON null or a non-string becomes ''."""
+    return value if isinstance(value, str) else ""
+
+
+def _string_list(value: object) -> list[str]:
+    """A registry list field as strings; JSON null or a non-list becomes [].
+
+    Malformed elements are skipped so one unusable entry doesn't hide the valid
+    ones around it, the same way the search path skips unusable entries.
+    """
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _dict_list(value: object) -> list[dict[str, Any]]:
+    """A registry list field as objects; the same rules as `_string_list`."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 def package_command(
     package: dict[str, Any], *, require_version: bool = False
 ) -> tuple[str, list[str]]:
@@ -497,6 +520,21 @@ class RegistryResolution:
     looked_up: bool = True  # False when approval used config/imports/overrides
 
 
+# The official registry answers a shorter search with an error.
+MIN_QUERY_LENGTH = 3
+
+
+def short_query_error(query: str) -> str | None:
+    """Why the official registry would refuse this search, or None if it won't."""
+    query = query.strip()
+    if not query or len(query) >= MIN_QUERY_LENGTH:
+        return None
+    return (
+        f"'{query}' is too short: the MCP registry needs at least "
+        f"{MIN_QUERY_LENGTH} characters to search for."
+    )
+
+
 class MCPRegistry:
     """Interface to search and discover MCP servers from registries."""
 
@@ -517,13 +555,16 @@ class MCPRegistry:
         Returns:
             List of MCPServerInfo objects
         """
+        if error := short_query_error(query):
+            logger.warning(error)
+            return []
         requests = _get_requests()
 
         try:
             # Use the official /v0/servers endpoint
             url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers"
             params: dict[str, str | int] = {"limit": limit}
-            if query:
+            if query := query.strip():
                 params["search"] = query
             if latest:
                 params["version"] = "latest"
@@ -532,29 +573,42 @@ class MCPRegistry:
             response.raise_for_status()
 
             data = response.json()
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Failed to parse registry response: expected JSON object, "
+                    f"got {type(data).__name__}"
+                )
+                return []
             results = []
 
             # The API returns servers in a 'servers' array
-            servers = data.get("servers", [])
+            servers = _dict_list(data.get("servers"))
 
             for item in servers:
                 # The actual server data is nested under a 'server' key
-                server_data = item.get("server", {})
+                server_data = item.get("server")
+                if not isinstance(server_data, dict):
+                    continue
 
                 # Extract relevant fields from the API response
-                name = server_data.get("name", "")
-                description = server_data.get("description", "")
-                version = server_data.get("version", "")
+                name = server_data.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                # A key present with JSON null must not reach MCPServerInfo as
+                # None: a default only applies when the key is absent.
+                description = _optional_text(server_data.get("description"))
+                version = _optional_text(server_data.get("version"))
 
                 # Extract repository information
                 repo_info = server_data.get("repository", {})
                 if isinstance(repo_info, dict):
-                    repository = repo_info.get("url", "")
+                    repository = _optional_text(repo_info.get("url"))
                 else:
                     repository = str(repo_info) if repo_info else ""
 
                 # Extract package information (for installation)
-                packages = server_data.get("packages", [])
+                packages = _dict_list(server_data.get("packages"))
+                remotes = _dict_list(server_data.get("remotes"))
                 command = ""
                 args: list[str] = []
                 server_url = ""
@@ -585,19 +639,26 @@ class MCPRegistry:
                             install_command = f"pip install {pinned_id}"
 
                     # Add package arguments if needed
-                    pkg_args = stdio_pkg.get("packageArguments", [])
+                    pkg_args = stdio_pkg.get("packageArguments") or []
+                    if not isinstance(pkg_args, list):
+                        pkg_args = []
                     for arg in pkg_args:
-                        if arg.get("isRequired"):
-                            arg_name = arg.get("name", "")
+                        if isinstance(arg, dict) and arg.get("isRequired"):
+                            arg_name = arg.get("name")
+                            default = arg.get("default")
+                            if not isinstance(arg_name, str) or not arg_name:
+                                continue
+                            if default is not None and not isinstance(
+                                default, (str, int, float, bool)
+                            ):
+                                continue
                             args.append(f"--{arg_name}")
-                            if "default" in arg:
-                                args.append(str(arg["default"]))
+                            if default is not None:
+                                args.append(str(default))
 
                 # Keep the package command when both installation options exist.
                 if not command:
-                    for remote in server_data.get("remotes", []) or []:
-                        if not isinstance(remote, dict):
-                            continue
+                    for remote in remotes:
                         resolved = _resolve_remote(remote, name)
                         if resolved is None:
                             continue
@@ -613,8 +674,8 @@ class MCPRegistry:
                         break
 
                 # Extract tags (not in current API response, but might be added)
-                tags = server_data.get("tags", [])
-                author = server_data.get("author", "")
+                tags = _string_list(server_data.get("tags"))
+                author = _optional_text(server_data.get("author"))
 
                 results.append(
                     MCPServerInfo(
@@ -635,7 +696,8 @@ class MCPRegistry:
                         missing_requirements=missing_requirements,
                         required_headers=required_headers,
                         public_headers=public_headers,
-                        raw=server_data,
+                        # Adding and loading the server read these lists again.
+                        raw={**server_data, "packages": packages, "remotes": remotes},
                     )
                 )
             return results
@@ -711,16 +773,14 @@ class MCPRegistry:
         Get detailed information about a specific server.
 
         Args:
-            name: Server name or ID
+            name: Server name
 
         Returns:
             MCPServerInfo object or None if not found. Without an exact match
             it is the first server whose name contains ``name``, with
             ``partial_match`` set.
         """
-        # First try to get by exact name from official registry
-        requests = _get_requests()
-
+        # The registry has no route for one server by its name alone, so search.
         # Without `latest` the registry lists every version, the oldest first.
         results = self.search_official_registry(name, limit=100, latest=True)
 
@@ -729,42 +789,18 @@ class MCPRegistry:
             if server.name.lower() == name.lower():
                 return server
 
-        # If no exact match, try to get by ID if it looks like a UUID
-        if len(name) > 20 and "-" in name:
-            try:
-                url = f"{self.OFFICIAL_REGISTRY_URL}/{self.OFFICIAL_REGISTRY_API_VERSION}/servers/{name}"
-                response = requests.get(url, timeout=10)
-                response.raise_for_status()
-
-                item = response.json()
-                config = item.get("config", {})
-                metadata = item.get("metadata", {})
-
-                return MCPServerInfo(
-                    name=item.get("name", item.get("id", "")),
-                    description=item.get("description", ""),
-                    command=config.get("command", ""),
-                    args=config.get("args", []),
-                    url=(
-                        config["url"]
-                        if is_acceptable_remote_url(config.get("url"))
-                        else ""
-                    ),
-                    registry="official",
-                    tags=metadata.get("tags", []),
-                    author=metadata.get("author", ""),
-                    repository=item.get("repository", metadata.get("repository", "")),
-                    version=metadata.get("version", ""),
-                    install_command="",
-                )
-            except requests.RequestException:
-                pass
-
         # Return first partial match if no exact match found
         if results:
             return replace(results[0], partial_match=True)
 
         return None
+
+
+def _printable(text: str) -> str:
+    """Anyone can publish a registry entry, so escape terminal control characters."""
+    from ..config.trust import sanitize_for_prompt
+
+    return sanitize_for_prompt(text, allow_newlines=True)
 
 
 def format_server_list(servers: list[MCPServerInfo]) -> str:
@@ -792,7 +828,7 @@ def format_server_list(servers: list[MCPServerInfo]) -> str:
             output.append(f"   Install: `{server.install_command}`")
         output.append("")
 
-    return "\n".join(output)
+    return _printable("\n".join(output))
 
 
 def format_server_details(server: MCPServerInfo) -> str:
@@ -897,4 +933,4 @@ def format_server_details(server: MCPServerInfo) -> str:
             + ". Load this server with an explicit `url`/`headers` override."
         )
 
-    return "\n".join(output)
+    return _printable("\n".join(output))

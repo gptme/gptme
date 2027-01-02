@@ -15,7 +15,7 @@ import pytest
 from gptme.tools import _url_safety
 from gptme.tools.subagent import api
 from gptme.tools.subagent import execution as subagent_execution
-from gptme.tools.subagent.types import _subagents, _subagents_lock
+from gptme.tools.subagent.types import ReturnType, _subagents, _subagents_lock
 
 
 @pytest.fixture()
@@ -156,7 +156,6 @@ def test_planner_subprocess_executor_forwards_allow_hosts(tmp_path, monkeypatch)
             "plan",
             mode="planner",
             subtasks=[{"id": "v", "description": "check it", "role": "verify"}],
-            use_subprocess=False,
         )
 
     try:
@@ -228,3 +227,80 @@ def test_continue_keeps_saved_allow_hosts(
     finally:
         with _subagents_lock:
             _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-continue"]
+
+
+@pytest.mark.parametrize("hosts", [["docs.python.org"], []])
+def test_subagent_acp_rejects_parent_allow_hosts(tmp_path, monkeypatch, hosts):
+    """ACP cannot enforce --allow-hosts, so launching an ACP child must fail closed."""
+    monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
+    monkeypatch.setattr(
+        importlib.import_module("gptme.cli.main"),
+        "get_logdir",
+        lambda name: tmp_path / name,
+    )
+    monkeypatch.setattr(
+        importlib.import_module("gptme.llm.models"), "get_default_model", lambda: None
+    )
+
+    def run_parent():
+        _url_safety.set_session_allow_hosts(hosts)
+        with pytest.raises(
+            ValueError, match="ACP cannot enforce the parent host allowlist"
+        ):
+            api.subagent("hosts-acp", "task", use_acp=True)
+
+    # A refused call must not drop the outcome of an earlier run with this ID.
+    earlier = ReturnType("timeout", "ran out of time")
+    monkeypatch.setitem(api._subagent_results, "hosts-acp", earlier)
+    try:
+        copy_context().run(run_parent)
+        assert api._subagent_results.get("hosts-acp") is earlier
+    finally:
+        with _subagents_lock:
+            _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-acp"]
+
+
+@pytest.mark.parametrize(
+    ("saved", "current"),
+    [
+        (None, ["docs.python.org"]),
+        (None, []),
+        (["docs.python.org"], None),
+    ],
+)
+def test_subagent_continue_acp_rejects_parent_allow_hosts(
+    tmp_path, monkeypatch, saved, current
+):
+    """Continuing an ACP subagent must also fail closed when a host allowlist applies."""
+    from gptme.tools.subagent.types import Subagent
+
+    child = Subagent(
+        "hosts-acp-continue",
+        "task",
+        None,
+        tmp_path,
+        None,
+        use_acp=True,
+        execution_mode="acp",
+        parent_allow_hosts=saved,
+    )
+    monkeypatch.setattr(api, "_find_subagent", lambda *a, **kw: child)
+    monkeypatch.setattr(Subagent, "continuation_blocker", lambda *a, **kw: None)
+    monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
+    with _subagents_lock:
+        _subagents.append(child)
+
+    def run_parent():
+        _url_safety.set_session_allow_hosts(current)
+        with pytest.raises(
+            ValueError, match="ACP cannot enforce the parent host allowlist"
+        ):
+            api.subagent_continue("hosts-acp-continue", "continue")
+
+    try:
+        copy_context().run(run_parent)
+    finally:
+        with _subagents_lock:
+            _subagents[:] = [
+                s for s in _subagents if s.agent_id != "hosts-acp-continue"
+            ]

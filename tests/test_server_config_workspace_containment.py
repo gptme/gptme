@@ -241,8 +241,6 @@ def test_patch_workspace_counts_filesystem_bytes(
 ):
     """Valid non-UTF-8 names pass validation; an oversized name still fails."""
     workspace = tmp_path / os.fsdecode(b"\xe9" * size)
-    if size <= 255:
-        workspace.mkdir()
     response = client.patch(
         f"/api/v2/conversations/{_conv_id()}/config",
         json={"chat": {"workspace": str(workspace)}},

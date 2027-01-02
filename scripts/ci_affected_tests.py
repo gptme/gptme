@@ -58,6 +58,7 @@ FULL_RUN_PATHS: frozenset[str] = frozenset(
         "gptme/__init__.py",
         "scripts/ci_affected_tests.py",
         "scripts/ci_shard_tests.py",
+        "scripts/pytest_shard_filter.py",
     }
 )
 FULL_RUN_BASENAMES: frozenset[str] = frozenset({"conftest.py"})

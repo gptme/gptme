@@ -4,6 +4,9 @@ import { CodeDisplay } from './CodeDisplay';
 import { Button } from './ui/button';
 import { detectToolLanguage } from '@/utils/highlightUtils';
 
+/** Arguments that can be what a call runs or changes, instead of its `content`. */
+const RIVAL_TEXT_ARGS = ['command', 'code', 'patch', 'patches', 'edit'];
+
 /** Presentation only: never split, trim, or rewrite an executable command. */
 export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const [expanded, setExpanded] = useState(false);
@@ -20,7 +23,20 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const content = toolUse.content || command;
   // A save over an existing file shows what changes; the whole file is one press away.
   const diff = toolUse.diff || null;
-  const written = content ?? (diff && typeof kwargs?.content === 'string' ? kwargs.content : null);
+  // A native call can carry its text in kwargs.content: a watch, a new file, any plugin.
+  // Its other arguments are shown next to it; an unclear call stays JSON.
+  const textArg =
+    !shell && !content && !diff && typeof kwargs?.content === 'string' && kwargs.content.trim()
+      ? RIVAL_TEXT_ARGS.some((key) => key in kwargs)
+        ? null
+        : kwargs.content
+      : null;
+  const otherArgs =
+    textArg != null
+      ? Object.fromEntries(Object.entries(kwargs ?? {}).filter(([key]) => key !== 'content'))
+      : {};
+  const written =
+    textArg ?? content ?? (diff && typeof kwargs?.content === 'string' ? kwargs.content : null);
   const full = written ?? kwargsJson;
   // A native call has its path in the kwargs.
   const args = toolUse.args ?? (typeof kwargs?.path === 'string' ? [kwargs.path] : undefined);
@@ -28,11 +44,13 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
   const code = showDiff ? diff : full;
   const isCommand = shell && content != null;
   // Raw arguments only when they hold something the preview does not already show:
+  // the text argument has the other arguments next to it,
   // the code is the kwargs JSON itself, or the shell command is the code and the
   // only other argument is the boolean `background` (shown as a badge when true).
   const rawIsRedundant =
     kwargs != null &&
     (code === kwargsJson ||
+      textArg != null ||
       (command != null &&
         content === command &&
         Object.entries(kwargs).every(
@@ -45,6 +63,16 @@ export function ToolPreview({ toolUse }: { toolUse: ToolUse }) {
     <div className="min-w-0 space-y-2" data-tool-preview={toolUse.tool}>
       {shell && kwargs?.background === true && (
         <span className="text-xs font-medium text-muted-foreground">Background</span>
+      )}
+      {Object.keys(otherArgs).length > 0 && (
+        <div data-other-arguments="">
+          <CodeDisplay
+            code={JSON.stringify(otherArgs, null, 2)}
+            language="json"
+            showLineNumbers={false}
+            copyLabel="Copy other arguments"
+          />
+        </div>
       )}
       {(code || diff) && (
         <>

@@ -146,6 +146,35 @@ def _parse_skill_frontmatter(skill_md: Path) -> dict:
         return {}
 
 
+def _set_skill_name(skill_md: Path, metadata_path: Path, name: str) -> Path:
+    """Write ``name`` into the frontmatter of a staged SKILL.md.
+
+    Skills are listed and looked up by this field, not by their directory.
+    Returns the path to read its metadata from: ``metadata_path`` if there was
+    nothing to change. Raises ValueError if the field can't be edited in place.
+    """
+    fm = _parse_skill_frontmatter(metadata_path)
+    if not isinstance(fm.get("name"), str) or fm["name"] == name:
+        return metadata_path  # validation reports a missing or malformed name
+    head, frontmatter, body = metadata_path.read_bytes().decode("utf-8").split("---", 2)
+    field = f"name: {json.dumps(name, ensure_ascii=False)}"
+    edited = re.sub(
+        r"""^(["']?)name\1[ \t]*:[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*""",
+        lambda _: field,
+        frontmatter,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    mode = stat.S_IMODE(metadata_path.stat().st_mode)
+    # SKILL.md can be a link to the user's own file: replace it, don't write to it.
+    skill_md.unlink()
+    skill_md.write_bytes(f"{head}---{edited}---{body}".encode())
+    skill_md.chmod(mode)
+    if _parse_skill_frontmatter(skill_md) != {**fm, "name": name}:
+        raise ValueError(f"Can't set the name '{name}' in {skill_md.name}")
+    return skill_md
+
+
 def _sanitize_skill_name(name: str) -> str:
     """Sanitize a skill name to prevent path traversal attacks.
 
@@ -524,6 +553,16 @@ def _install_local_skill(
         if staged_md is None:
             return False, "Skill validation failed:\nMissing SKILL.md file"
         metadata_path = _staged_metadata_path(dest / staged_md.name, dest, staged)
+        if name:
+            # Discovery reads every spelling of SKILL.md, so rename each of them.
+            for entry in [e for e in staged.iterdir() if e.name.lower() == "skill.md"]:
+                entry_metadata = _staged_metadata_path(dest / entry.name, dest, staged)
+                try:
+                    entry_metadata = _set_skill_name(entry, entry_metadata, skill_name)
+                except ValueError as exc:
+                    return False, str(exc)
+                if entry == staged_md:
+                    metadata_path = entry_metadata
         errors = [
             e
             for e in validate_skill(staged, metadata_path=metadata_path)
@@ -682,24 +721,19 @@ def uninstall_skill(name: str) -> tuple[bool, str]:
 
     # Check manifest first
     if safe_name in manifest.skills:
-        raw_path = Path(manifest.skills[safe_name].install_path)
+        recorded = Path(manifest.skills[safe_name].install_path)
+        # Installing always records skills_dir/<name>. Anything else is a changed
+        # manifest: the skills directory itself, another skill, or a path outside.
         if (
-            raw_path.is_symlink()
-            and raw_path.name != ".."
-            and raw_path.parent.resolve() == skills_dir.resolve()
+            recorded.name != safe_name
+            or recorded.parent.resolve() != skills_dir.resolve()
         ):
-            # A symlinked skill entry: move the link, never its target.
-            install_path = raw_path
-        else:
-            install_path = raw_path.resolve()
-            # Validate install_path is within skills_dir to prevent manifest-tampering attacks
-            try:
-                install_path.relative_to(skills_dir.resolve())
-            except ValueError:
-                return (
-                    False,
-                    f"Refusing to delete '{install_path}': not within skills directory",
-                )
+            return (
+                False,
+                f"Refusing to delete '{recorded}': not the directory of skill '{safe_name}'",
+            )
+        # Not resolved: for a symlinked skill, move the link, never its target.
+        install_path = skills_dir / safe_name
         # Keep the entry recoverable until the atomic manifest write succeeds.
         # In particular, a single-file bind mount cannot be replaced with rename.
         staging: Path | None = None

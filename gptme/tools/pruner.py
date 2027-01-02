@@ -126,7 +126,9 @@ def _parse_ranges(response: str, total_lines: int) -> list[tuple[int, int]] | No
             isinstance(item, list | tuple)
             and len(item) == 2
             and isinstance(item[0], int)
+            and not isinstance(item[0], bool)
             and isinstance(item[1], int)
+            and not isinstance(item[1], bool)
         )
     ]
     normalized = _normalize_ranges(ranges, total_lines)
