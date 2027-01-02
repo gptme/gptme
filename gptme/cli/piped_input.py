@@ -29,6 +29,29 @@ def piped_at_a_terminal() -> bool:
         return False
 
 
+def asks_into_a_file() -> bool:
+    """Whether somebody typed ``gptme '...' > out.txt`` and can't see the questions.
+
+    Not for a pipe: ``gptme '...' | tee out.txt`` does show them.
+    """
+    try:
+        if not sys.stdin.isatty() or sys.stdout.isatty():
+            return False
+        return not stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def say_questions_go_into_the_file() -> None:
+    print(
+        "gptme's output goes to a file, and so do its questions: it will wait for "
+        "answers to questions you can't see here. Stop it with Ctrl-C and use "
+        "`gptme -n`, which runs everything without asking and exits when done.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _say_still_reading() -> None:
     print(
         "Still reading piped input, until the other command ends (Ctrl-C to stop)",

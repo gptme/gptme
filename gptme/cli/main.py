@@ -54,10 +54,12 @@ from .named_resume import ensure_new_conversation, warn_named_resume
 from .options import NonBlankPath
 from .persist_option import persist_option
 from .piped_input import (
+    asks_into_a_file,
     piped_at_a_terminal,
     piped_text_left,
     read_stdin,
     say_nothing_was_piped,
+    say_questions_go_into_the_file,
 )
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
@@ -1394,6 +1396,8 @@ def main(
                 auto_switched_noninteractive = True
                 # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
+    elif interactive and asks_into_a_file():
+        say_questions_go_into_the_file()
 
     if stop_on_answer and interactive:
         raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
