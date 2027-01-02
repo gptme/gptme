@@ -541,6 +541,54 @@ def test_a_program_that_reads_the_pipe_after_gptme_keeps_its_exit_code(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_a_driver_flag_that_says_module_is_not_a_launcher(tmp_path: Path):
+    """``python drive.py -m poetry`` is the driver, not ``python -m poetry``.
+
+    ``-m`` after the script name belongs to the script. The driver still
+    reads the pipe after gptme returns.
+    """
+    driver = tmp_path / "drive.py"
+    gptme = Path(sys.executable).parent / "gptme"
+    driver.write_text(
+        "import subprocess\n"
+        "import sys\n"
+        "rc = subprocess.run([sys.argv[1], '-n', 'explain']).returncode\n"
+        "rest = sys.stdin.read()\n"
+        "sys.stdout.write(f'rc={rc} text={rest!r}\\n')\n"
+    )
+    script = (
+        f"printf 'hello\\n' | {shlex.quote(sys.executable)} "
+        f"{shlex.quote(str(driver))} {shlex.quote(str(gptme))} -m poetry"
+    )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert "rc=0" in result.stdout, result.stdout + result.stderr
+    assert "hello" in result.stdout
+    assert "did not read the piped text" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+def test_without_kcmp_a_fresh_redirect_is_still_the_commands_own(tmp_path: Path):
+    """`sh -c 'gptme explain <err.log' <err.log` stays unread without kcmp.
+
+    Dash parks the replaced stdin on fd 10. Both opens are at offset 0.
+    Bash keeps no saved fd, so without kcmp that shell stays ambiguous;
+    ``test_two_unread_opens_of_one_file_are_not_one_stream`` covers it
+    where kcmp can be asked.
+    """
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    child = tmp_path / "check.py"
+    child.write_text(
+        "from gptme.cli import piped_input\n"
+        "piped_input._same_open_file = lambda *args: None\n"
+        "print(piped_input.piped_text_left())\n"
+    )
+    script = f"{shlex.quote(sys.executable)} {shlex.quote(str(child))} < {shlex.quote(str(log))}"
+    result = _shell_with_file_stdin(tmp_path, "/bin/sh", script, log)
+    assert result.stdout.strip() == "True", result.stdout + result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 @pytest.mark.parametrize("name", ["poetry", "hatch"])
 def test_a_python_script_launcher_is_passed_over(tmp_path: Path, name: str):
     """``poetry`` and ``hatch`` are scripts: the exe is python, the name is argv[1].
@@ -723,25 +771,28 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
         stderr=subprocess.PIPE,
     )
     os.close(read_end)
-    deadline = time.monotonic() + 30
+    started = time.monotonic()
+    deadline = started + 30
     saw_child = False
     wrote = False
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             break
+        # The utility child can exit between polls. Once it is gone, or gptme
+        # is still up with no child after startup, it is inside the grace wait.
         if _child_pids(proc.pid):
             saw_child = True
-        elif saw_child:
+            time.sleep(0.001)
+            continue
+        if saw_child or time.monotonic() >= started + 0.5:
             os.write(write_end, b"Traceback: boom\n")
             wrote = True
             break
-        time.sleep(0.005)
+        time.sleep(0.001)
     os.close(write_end)
     _stdout, stderr = proc.communicate(timeout=30)
     err = stderr.decode()
-    assert saw_child and wrote, (
-        f"exited {proc.returncode} before the subcommand had finished\n{err}"
-    )
+    assert wrote, f"exited {proc.returncode} before the grace wait\n{err}"
     assert proc.returncode == 2, err
     assert "Error: 'explain' is a gptme command" in err
 

@@ -321,13 +321,26 @@ def _is_launcher(pid: int) -> bool:
     if exe in _LAUNCHERS:
         return True
     if _is_python(names[0]) and len(names) > 1:
-        # `python -u -m poetry run gptme`: flags may precede `-m`.
-        if "-m" in names[:-1]:
-            return names[names.index("-m") + 1] in _LAUNCHERS
-        for name in names[1:]:
-            if not name.startswith("-"):
-                return name in _LAUNCHERS
+        return _python_module_is_launcher(names[1:])
     return False
+
+
+def _python_module_is_launcher(args: list[str]) -> bool:
+    """Whether python's own argv asks for a launcher module or script.
+
+    ``python -u -m poetry`` is a launcher. ``python drive.py -m poetry`` is not:
+    ``-m`` after the script name belongs to the script.
+    """
+    rest = args
+    while rest and rest[0].startswith("-"):
+        flag = rest[0]
+        if flag == "-m":
+            return len(rest) > 1 and rest[1] in _LAUNCHERS
+        if flag == "-c":
+            return False
+        # `-X name` and `-W arg` take the next word. `-u` does not.
+        rest = rest[2:] if flag in {"-X", "-W"} else rest[1:]
+    return bool(rest) and rest[0] in _LAUNCHERS
 
 
 def _fd_position(path: str) -> int | None:
@@ -376,8 +389,10 @@ def _saved_stdin_is_another_open(
     same = _same_open_file(child_fd, pid, _SAVED_STDIN_FD)
     if same is not None:
         return not same
-    saved = _fd_position(f"/proc/{pid}/fdinfo/{_SAVED_STDIN_FD}")
-    return saved is not None and saved != 0
+    # No kcmp. Dash's fd 10 is the stdin the redirect replaced. Both opens
+    # are still at 0 when nothing has read the file, so an offset check
+    # cannot separate them.
+    return _fd_position(f"/proc/{pid}/fdinfo/{_SAVED_STDIN_FD}") is not None
 
 
 def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool:
