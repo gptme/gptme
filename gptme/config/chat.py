@@ -940,9 +940,9 @@ class ChatConfig:
             and current == self._saved_tools_baseline
         ):
             return False
-        # Still the selection this flag was loaded with, including the copy
-        # setup writes back on an env-limited resume.
-        if self._saved_tools and current == self._saved_tools:
+        # Still the selection this flag was loaded with, including an empty
+        # list and the copy setup writes back on an env-limited resume.
+        if self._loaded_tool_boundary and current == self._saved_tools:
             return False
         if self._tools_before_mode_adjustment is not None:
             return (
@@ -1152,6 +1152,14 @@ class ChatConfig:
             for (section, k), stand_in in self._preserved.items()
             if k in keep_raw.get(section, set())
         }
+        # A constructed object has no loaded boundary until this write. Record
+        # it so a later assignment of tools is a replacement, not the first list.
+        if (
+            not self._loaded_tool_boundary
+            and self._tools_before_mode_adjustment is None
+        ):
+            self._saved_tools = tuple(self.tools or ())
+            self._loaded_tool_boundary = True
         return self
 
     def to_dict(self) -> dict:

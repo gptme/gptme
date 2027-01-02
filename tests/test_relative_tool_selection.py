@@ -517,6 +517,54 @@ def test_replacing_an_empty_saved_list_drops_a_saved_complete_exclusion(
     assert "complete" in (resumed.chat.tools or [])
 
 
+def test_env_limited_resume_of_an_empty_list_keeps_the_complete_exclusion(
+    tmp_path, monkeypatch
+):
+    """``GPTME_TOOL_ALLOWLIST`` limits one resume and must not drop the flag."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "none")
+    first = _setup(tmp_path, "-complete", False)
+    assert first.chat and not (first.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    clear_tools()
+    resumed = setup_config_from_cli(
+        workspace=tmp_path / "workspace",
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist="read",
+        tool_format=None,
+        stream=True,
+        interactive=False,
+        agent_path=None,
+        tools_for_this_run=True,
+    )
+    assert resumed.chat
+    assert "read" in (resumed.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").exclude_complete
+    clear_tools()
+    plain = _setup(tmp_path, None, False)
+    assert plain.chat
+    assert "complete" not in (plain.chat.tools or [])
+
+
+def test_same_object_replacement_after_its_first_save_drops_the_exclusion(tmp_path):
+    """The first save of a constructed config is the boundary the flag names."""
+    logdir = tmp_path / "logs"
+    chat = ChatConfig(_logdir=logdir, tools=["read"], exclude_complete=True)
+    chat.save()
+    assert ChatConfig.from_logdir(logdir).exclude_complete
+    chat.tools = ["save"]
+    chat.save()
+    assert ChatConfig.from_logdir(logdir).tools == ["save"]
+    assert not ChatConfig.from_logdir(logdir).exclude_complete
+    clear_tools()
+    resumed = _setup(tmp_path, None, False)
+    assert resumed.chat
+    assert "complete" in (resumed.chat.tools or [])
+
+
 def test_initial_tools_keep_an_explicit_complete_exclusion(tmp_path):
     """A new conversation's first list is not a replacement of a saved one."""
     logdir = tmp_path / "logs"
