@@ -1,6 +1,7 @@
-"""A server can repeat the API key in an error that gptme retries.
+"""A server can repeat the API key in its error text.
 
-Every retry tells the user why, so the key must not be in that text either.
+gptme shows that text in more places than the final error message: with every
+retry, after a failed compaction, and as the result of a failed subagent.
 """
 
 import json
@@ -9,6 +10,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
@@ -71,6 +73,7 @@ def test_retry_warning_and_notice_hide_the_key(
 ) -> None:
     from openai import InternalServerError
 
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
     monkeypatch.setattr(recovery, "get_max_retries", lambda: 2)
     monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
     shown: list[str | None] = []
@@ -106,9 +109,34 @@ def test_adapter_retry_notice_hides_the_key(failing_server: str) -> None:
 
 
 def _error_with_key() -> Exception:
-    error = RuntimeError(f"No host for {KEY}")
+    import requests
+
+    error = requests.HTTPError(f"No host for {KEY}")
+    error._gptme_from_llm_reply = True  # type: ignore[attr-defined]
     setattr(error, SENT_KEYS_ATTR, (KEY,))
     return error
+
+
+@pytest.mark.parametrize("mode", ["executor", "planner"])
+def test_failed_subagent_result_hides_the_key(
+    mode: Literal["executor", "planner"],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The parent's model reads this result, and it is saved to a file."""
+    from gptme.tools.subagent import execution, subagent, subagent_wait
+
+    monkeypatch.setattr(
+        execution, "_create_subagent_thread", MagicMock(side_effect=_error_with_key())
+    )
+    subtasks: Any = [{"id": "a", "description": "work"}] if mode == "planner" else None
+    name = f"key-{mode}"
+    subagent(name, "work", mode=mode, subtasks=subtasks)
+    result = subagent_wait(f"{name}-a" if subtasks else name, timeout=20)
+    assert result["status"] == "failure"
+    assert "No host for [REDACTED]" in str(result["result"])
+    assert "No host for [REDACTED]" in caplog.text
+    assert KEY not in caplog.text
 
 
 def test_failed_compact_message_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,13 +153,17 @@ def test_failed_compact_message_hides_the_key(monkeypatch: pytest.MonkeyPatch) -
     assert "Failed to generate resume: No host for [REDACTED]" in last
 
 
+@pytest.mark.parametrize("cut_off_first", [False, True])
 def test_native_compaction_warning_hides_the_key(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    cut_off_first: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     from gptme.tools.autocompact import native_anthropic
 
     client = MagicMock()
-    client.beta.messages.create.side_effect = _error_with_key()
+    cut_off = [MagicMock(stop_reason="max_tokens", usage=None)] * cut_off_first
+    client.beta.messages.create.side_effect = [*cut_off, _error_with_key()]
     monkeypatch.setattr(native_anthropic, "_client", lambda: client)
     monkeypatch.setattr(
         "gptme.llm.llm_anthropic._prepare_messages_for_api",

@@ -15,6 +15,7 @@ import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from ...llm.credential_errors import without_sent_key
 from ...message import Message, MessageMetadata, UsageData
 
 if TYPE_CHECKING:
@@ -91,7 +92,8 @@ def anthropic_compaction_supported(model: str) -> bool:
             and info.capabilities.compaction.summarize.supported
         )
     except Exception as e:
-        logger.debug("Compaction capability lookup failed for %s: %s", model, e)
+        reason = without_sent_key(str(e), "anthropic", e)
+        logger.debug("Compaction capability lookup failed for %s: %s", model, reason)
         supported = False
     _capability_cache[model] = supported
     return supported
@@ -264,8 +266,6 @@ def anthropic_native_compact(
     try:
         response = create(COMPACT_MAX_TOKENS)
     except Exception as e:
-        from ...llm.credential_errors import without_sent_key
-
         reason = without_sent_key(str(e), "anthropic", e)
         logger.warning("Anthropic native compaction request failed: %s", reason)
         return None
@@ -284,7 +284,8 @@ def anthropic_native_compact(
         try:
             response = create(COMPACT_RETRY_MAX_TOKENS)
         except Exception as e:
-            logger.warning("Anthropic native compaction retry failed: %s", e)
+            reason = without_sent_key(str(e), "anthropic", e)
+            logger.warning("Anthropic native compaction retry failed: %s", reason)
             return None
         stop_reason = getattr(response, "stop_reason", None)
 

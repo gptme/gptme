@@ -295,6 +295,11 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     )
 
 
+def error_text(error: BaseException) -> str:
+    """``str(error)`` without the API key, for errors that may be a provider's."""
+    return without_sent_key(str(error), getattr(error, PROVIDER_ATTR, ""), error)
+
+
 def is_rejected_credentials(error: BaseException) -> bool:
     """Whether a provider refused the key or sign-in (see ``tag_provider``)."""
     provider = getattr(error, PROVIDER_ATTR, None)
