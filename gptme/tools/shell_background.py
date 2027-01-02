@@ -2267,6 +2267,17 @@ def running_jobs(conversation_id: str) -> list[BackgroundJob]:
     return [job for job in jobs if job.is_running()]
 
 
+def take_undelivered_results(conversation_id: str) -> list[Message]:
+    """The results of finished jobs that no step has delivered yet."""
+    with _job_lock:
+        jobs = _take_completed_jobs_locked(conversation_id)
+        # As in jobs_ended_with_session: resuming waits for the user.
+        return [
+            _completion_message(job).replace(metadata={"idle_notification": True})
+            for job in jobs
+        ]
+
+
 def jobs_ended_with_session(
     jobs: list[BackgroundJob], *, idle_cleanup: bool = False
 ) -> Message:

@@ -60,3 +60,20 @@ def test_idle_cleanup_names_a_job_it_stops_after_a_day(idle_job, client):
     SessionManager.clean_inactive_sessions()
     assert not job.is_running()
     assert "#1: sleep 60" in _last_message(client, cid)
+
+
+def test_idle_cleanup_after_a_day_keeps_an_undelivered_result(idle_job, client):
+    cid, _ = idle_job
+    done = sb.start_background_job("echo built")
+    deadline = time.monotonic() + 10
+    while not done._completion_notified and time.monotonic() < deadline:
+        time.sleep(0.01)
+    for job in sb.list_background_jobs():
+        job.start_time = time.time() - timedelta(hours=25).total_seconds()
+    SessionManager.clean_inactive_sessions()
+    log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+    result, note = [m["content"] for m in log[-2:]]
+    assert "job #2 finished (exit code 0)" in result
+    assert "built" in result
+    assert "#1: sleep 60" in note
+    assert "#2" not in note

@@ -1,6 +1,7 @@
 """Ending a terminal session stops its background jobs, so it names them."""
 
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -66,3 +67,14 @@ def test_a_server_closing_an_idle_conversation_adds_a_note(end_session):
     (note,) = end_session(server_managed=True, idle_cleanup=True)
     assert "cleaned up" in note.content
     assert "- #1: sleep 60" in note.content
+
+
+def test_resuming_after_an_idle_cleanup_with_a_result_waits_for_the_user(end_session):
+    done = start_background_job("echo built")
+    deadline = time.monotonic() + 10
+    while not done._completion_notified and time.monotonic() < deadline:
+        time.sleep(0.01)
+    talk = [Message("user", "build it"), Message("assistant", "It is running.")]
+    (result,) = end_session(server_managed=True, idle_cleanup=True)
+    assert "built" in result.content
+    assert _should_prompt_for_input(Log([*talk, result]))
