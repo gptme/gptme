@@ -850,3 +850,80 @@ def test_empty_stream_success_matches_reply_caller(
             assert empty_reply_is_final(caught.value) is success
 
     assert successes == [success]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("text", [None, "Hello"])
+def test_redacted_thinking_reply_matches_with_and_without_streaming(
+    monkeypatch, caplog, streaming: bool, text: str | None
+) -> None:
+    """The real reply caller must preserve redacted output, not retry it as empty."""
+    from gptme.llm import recovery
+
+    start = EVENTS[0]
+    assert isinstance(start, dict)
+    message = start["message"]
+    assert isinstance(message, dict)
+    redacted = {"type": "redacted_thinking", "data": "opaque-provider-data"}
+    blocks = [redacted]
+    if text is not None:
+        blocks.append({"type": "text", "text": text})
+    events = [
+        EVENTS[0],
+        {"type": "content_block_start", "index": 0, "content_block": redacted},
+        {"type": "content_block_stop", "index": 0},
+        *([] if text is None else _text_block(1, text)),
+        *EVENTS[-2:],
+    ]
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert json.loads(request.content).get("stream", False) is streaming
+        if streaming:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=_sse(events),
+            )
+        return httpx.Response(
+            200,
+            json={
+                **message,
+                "content": blocks,
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1200, "output_tokens": 15},
+            },
+        )
+
+    client = anthropic.Anthropic(
+        api_key="sk-test",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+    monkeypatch.setattr(llm, "init_llm", lambda *a: None)
+    monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    successes: list[bool] = []
+    monkeypatch.setattr(
+        llm_anthropic,
+        "record_llm_request",
+        lambda **kwargs: successes.append(kwargs["success"]),
+    )
+
+    with client:
+        reply = llm.reply(
+            [Message("system", "sys"), Message("user", "hi")],
+            "anthropic/claude-sonnet-4-6",
+            stream=streaming,
+        )
+
+    assert reply.content.startswith("<think redacted>\n\n</think redacted>")
+    if text is not None:
+        assert reply.content.rstrip().endswith(text)
+    assert "opaque-provider-data" not in reply.content
+    assert "Unknown block" not in caplog.text
+    assert reply.metadata is not None
+    assert reply.metadata["usage"]["output_tokens"] == 15
+    assert successes == [True]
+    assert len(requests) == 1

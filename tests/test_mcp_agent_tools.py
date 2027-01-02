@@ -22,7 +22,6 @@ from gptme.mcp.agent_tools import (
     execute_search_chats,
 )
 from gptme.mcp.server import AGENT_PROFILE_TOOLS, PROFILES, GptmeMCPServer
-from gptme.message import Message
 
 
 def _out(gen) -> str:
@@ -368,16 +367,23 @@ def test_search_chats_is_bounded_in_time(monkeypatch) -> None:
 
 def _ask_empty_model(monkeypatch, complete) -> str:
     """Run ask_model through the real reply() with a provider that says nothing."""
-    from gptme import llm
-    from gptme.llm import recovery
+    from types import SimpleNamespace
 
-    monkeypatch.setattr(llm, "_chat_complete", complete)
+    from gptme import init, llm
+    from gptme.llm import models, recovery
+
+    def checked_complete(messages, model, tools, **kwargs):
+        assert messages[-1].content == "x"
+        assert model == "openai/gpt-4o"
+        assert kwargs["max_tokens"] == 50
+        return complete(messages, model, tools, **kwargs)
+
+    monkeypatch.setattr(llm, "_chat_complete", checked_complete)
     monkeypatch.setattr(llm, "init_llm", lambda *a: None)
     monkeypatch.setattr(recovery, "backoff_wait", lambda *a: False)
+    monkeypatch.setattr(init, "init_model", lambda *a, **kw: None)
     monkeypatch.setattr(
-        agent_tools,
-        "_ask_model",
-        lambda *a: llm.reply([Message("user", "x")], "openai/gpt-4o", stream=False),
+        models, "get_default_model", lambda: SimpleNamespace(full="openai/gpt-4o")
     )
     return _out(
         execute_ask_model(None, None, {"prompt": "x", "model": "m", "max_tokens": "50"})

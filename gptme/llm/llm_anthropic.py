@@ -1288,7 +1288,7 @@ def chat(
     has_reply = any(
         bool(block.text.strip())
         if block.type == "text"
-        else block.type in ("thinking", "tool_use")
+        else block.type in ("thinking", "redacted_thinking", "tool_use")
         for block in content
     )
     metadata = _stamp_served_model(
@@ -1322,6 +1322,8 @@ def chat(
     for block in content:
         if block.type == "text":
             parsed_block.append(block.text)
+        elif block.type == "redacted_thinking":
+            parsed_block.append("<think redacted>\n\n</think redacted>\n\n")
         elif block.type == "thinking":
             # Embed signature so it survives serialisation and can be passed
             # back on the next API call (Anthropic requires it for multi-turn).
