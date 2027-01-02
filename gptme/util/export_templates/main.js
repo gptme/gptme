@@ -21,6 +21,30 @@ const marked = new Marked(
 // also all text after them. So tags are text, apart from a collapsible section.
 // For marked, `undefined` means "no token here"; `false` would run its own rule.
 marked.use({
+  extensions: [
+    {
+      // <think>...</think> on a line of its own folds up. In code it is just text.
+      name: "thinking",
+      level: "block",
+      start(src) {
+        return /^ {0,3}<think(?:ing)?>/m.exec(src)?.index;
+      },
+      tokenizer(src) {
+        const match = /^ {0,3}<(think|thinking)>([\s\S]*?)<\/\1>/.exec(src);
+        return (
+          match && {
+            type: "thinking",
+            raw: match[0],
+            tokens: this.lexer.blockTokens(match[2].trim()),
+          }
+        );
+      },
+      renderer(token) {
+        const body = this.parser.parse(token.tokens);
+        return `<details><summary>Thinking</summary>${body}</details>`;
+      },
+    },
+  ],
   tokenizer: {
     html(src) {
       const raw = /^ {0,3}(?:<details>\s*<summary>[^<]*<\/summary>|<\/details>)/i.exec(
@@ -550,7 +574,6 @@ new Vue({
         textarea.innerHTML = match;
         return textarea.value;
       });
-      md = this.wrapThinkingInDetails(md);
       let html = marked.parse(md);
       html = this.wrapBlockInDetails(html);
       // Sanitize HTML to prevent XSS from message content
@@ -569,15 +592,6 @@ new Vue({
           ""
         );
         return `<details><summary>${langtag}</summary><pre><code class="${classes}">${code}</code></pre></details>`;
-      });
-    },
-
-    wrapThinkingInDetails(text) {
-      // replaces <think(ing)>...</think(ing)> with <details><summary>Thinking</summary>...</details>
-      const thinkingBlockRegex = /<(think|thinking)>([\s\S]*?)<\/\1>/g;
-      return text.replace(thinkingBlockRegex, function (match, tag, content) {
-        // Blank lines around it, as only a tag that starts a line opens a section.
-        return `\n\n<details><summary>Thinking</summary>\n\n${content}\n\n</details>\n\n`;
       });
     },
 

@@ -118,30 +118,38 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         "before <!-- a comment --> after",
         "a <b>tag</b> and <script>alert(1)</script> and <img src=x onerror=alert(1)>",
         "say <details> in a sentence, then the rest",
+        "say <think>so</think> in a sentence",
     ]
     sections = [
         "<think>\nplan with <path>\n</think>\nthe answer",
-        "Sure. <thinking>plan with <path></thinking> the answer",
+        "Sure.\n<thinking>plan with <path></thinking> the answer",
         "<details>\n<summary>Log</summary>\n\n**plan** with <path>\n\n</details>\n\nthe answer",
     ]
     output = tmp_path / "export.html"
-    log = Log([Message("user", text) for text in [*plain, *sections]])
+    code = [
+        "Strip the `<think>x</think>` tags",
+        '```py\ns.replace("<think>", "</think>")\n```',
+    ]
+    texts = [*plain, *sections, *code]
+    log = Log([Message("user", text) for text in texts])
     export_chat_to_html("synthetic", log, output)
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(output.as_uri())
-    page.locator(".chat-msg").first.wait_for()
+    playwright.expect(page.locator(".chat-msg")).to_have_count(len(texts))
     messages = page.locator(".chat-msg").all()
     shown = [" ".join((m.text_content() or "").split()) for m in messages]
-    for text, got in zip(plain, shown, strict=False):
+    for text, got in zip(plain, shown[: len(plain)], strict=True):
         assert " ".join(text.split()) in got
-    for message, got in zip(messages[len(plain) :], shown[len(plain) :], strict=True):
-        section = message.locator("details")
+    for i in range(len(plain), len(plain) + len(sections)):
+        section = messages[i].locator("details")
         assert section.count() == 1
         assert "plan with <path>" in (section.text_content() or "")
         assert "the answer" not in (section.text_content() or "")
-        assert "the answer" in got
-        assert "think" not in got
+        assert "the answer" in shown[i]
+        assert "think" not in shown[i]
+    assert "Strip the <think>x</think> tags" in shown[-2]
+    assert 's.replace("<think>", "</think>")' in shown[-1]
     assert page.locator(".chat-msg").locator("script, img, b, textarea").count() == 0
     assert not errors
 
