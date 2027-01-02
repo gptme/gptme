@@ -1,5 +1,14 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ReactNode } from 'react';
+import { toast } from 'sonner';
 import { useVoiceSession, type VoiceState } from '@/hooks/useVoiceSession';
 import { VoiceSessionReview } from '@/components/VoiceSessionReview';
 import type { IApiClient } from '@/utils/api';
@@ -44,6 +53,11 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
   // identity while it is still the latest one, so a slow, superseded setup
   // cannot re-bind the current call to its conversation.
   const callGenRef = useRef(0);
+
+  // The call button explains an error only in its tooltip, which a touch screen never shows.
+  useEffect(() => {
+    if (session.error) toast.error('Voice call failed', { description: session.error });
+  }, [session.error]);
 
   const { start: startSession, stop: stopSession, sendText } = session;
   const start = useCallback<VoiceCallContextValue['start']>(

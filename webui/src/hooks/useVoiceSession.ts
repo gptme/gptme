@@ -177,6 +177,12 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
         // belong to a newer call by the time this setup fails.
         let ownSession: Session | null = null;
         try {
+          // Browsers leave mediaDevices undefined on a page opened over plain http.
+          if (!navigator.mediaDevices) {
+            throw new Error(
+              'The browser only allows the microphone over https or on localhost. Open this page over https to start a call.'
+            );
+          }
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           // stop() may have been called while we were awaiting getUserMedia.
           if (setupGenRef.current !== gen) {

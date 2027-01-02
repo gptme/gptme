@@ -398,6 +398,23 @@ describe('useVoiceSession', () => {
     });
   });
 
+  it('says that the microphone needs https when the browser offers none', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      writable: true,
+      configurable: true,
+      value: undefined,
+    });
+    const { result } = renderHook(() => useVoiceSession('ws://host/voice'));
+
+    await act(async () => {
+      result.current.start();
+      await Promise.resolve();
+    });
+
+    expect(result.current.error).toMatch(/only allows the microphone over https/);
+    expect(result.current.state).toBe('ended');
+  });
+
   it('closes WebSocket on stop', async () => {
     const { result } = renderHook(() => useVoiceSession('ws://test.local/voice'));
 
