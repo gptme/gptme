@@ -27,6 +27,7 @@ from gptme.tui.app import (
     ChatScroll,
     GptmeApp,
     UserMessage,
+    _stage,
 )
 
 if TYPE_CHECKING:
@@ -243,19 +244,66 @@ async def test_long_message_mounts_in_pieces():
     async with app.run_test() as pilot:
         await pilot.pause()
         markdown = ChatMarkdown("\n\n".join(f"para {n}" for n in range(200)))
+        message = Vertical(markdown, classes="message")
+        _stage(message)
         seen = [0]
 
         async def watch() -> None:
             while not markdown.rendered.is_set():
                 seen.append(len(markdown.children))
+                assert not app._batch_count  # Hidden pieces must not hold up frames.
                 await asyncio.sleep(0)
 
         watcher = asyncio.create_task(watch())
-        await app.mount(markdown)
+        await app.mount(message)
         await asyncio.wait_for(watcher, 20)
         assert len(markdown.children) == 200
         steps = [after - before for before, after in pairwise(seen)]
         assert max(steps) <= MARKDOWN_PIECE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group_turns", [False, True])
+async def test_history_never_draws_partial_markdown(tmp_path, monkeypatch, group_turns):
+    """Startup and rebuilds mount visible messages, unlike live stream swaps."""
+    text = "\n\n".join(f"para {n}" for n in range(60))
+    log = LogManager(
+        [
+            Message("user", "Show a long answer"),
+            Message("assistant", text),
+            Message("assistant", text),
+        ],
+        logdir=tmp_path / "history",
+        lock=False,
+    )
+    app = GptmeApp(log, workspace=tmp_path)
+    app.group_turns = group_turns
+    partial: list[int] = []
+    mounted: list[int] = []
+    mount_all = ChatMarkdown.mount_all
+
+    async def observe(self, widgets, **kwargs):
+        await mount_all(self, widgets, **kwargs)
+        count = len(self.children)
+        if self._markdown.startswith("para 0"):
+            mounted.append(count)
+            if (
+                0 < count < 60
+                and all(node.display for node in self.ancestors_with_self)
+                and not app._batch_count
+            ):
+                partial.append(count)
+
+    monkeypatch.setattr(ChatMarkdown, "mount_all", observe)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settled(app, pilot)
+        assert mounted and max(mounted) == 60
+        assert not partial, f"Startup could draw partial blocks: {partial}"
+        mounted.clear()
+        app._rebuild_chat()
+        await _settled(app, pilot)
+        assert mounted and max(mounted) == 60
+        assert not partial, f"Rebuild could draw partial blocks: {partial}"
 
 
 @pytest.mark.asyncio

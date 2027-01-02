@@ -1194,7 +1194,7 @@ def _mark_ends(blocks: Iterable[MarkdownBlock]) -> Iterator[MarkdownBlock]:
         yield previous
 
 
-# blocks that a new ChatMarkdown mounts before it lets keys and frames through
+# blocks that a hidden ChatMarkdown mounts before it lets keys and frames through
 MARKDOWN_PIECE = 10
 
 
@@ -1202,8 +1202,8 @@ class ChatMarkdown(Markdown):
     """Markdown that tells when its first render is done.
 
     Textual parses Markdown off-thread and mounts its blocks later, so a new
-    Markdown widget shows blank space for a frame or more. Chat widgets stay
-    hidden until theirs have rendered (see GptmeApp._mount_in_chat).
+    Markdown widget shows blank space for a frame or more. Live chat widgets
+    stay hidden until theirs have rendered (see GptmeApp._mount_in_chat).
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -1216,7 +1216,8 @@ class ChatMarkdown(Markdown):
         Textual mounts up to 200 blocks in one go and draws no frame until all
         are styled. At the end of a long answer, when the finished message
         replaces the streamed one, typed keys waited about a second for it.
-        Nobody sees the unfinished pieces (see the class docstring).
+        Hidden live messages can yield frames between pieces. History messages
+        are already visible, so batch their frames until all blocks are mounted.
         """
         if self.children:
             return super().update(markdown)
@@ -1230,9 +1231,11 @@ class ChatMarkdown(Markdown):
                 if self.children:  # from an update just before this one
                     await self.remove_children()
                 blocks = self._parse_markdown(tokens)
-                while piece := list(islice(blocks, MARKDOWN_PIECE)):
-                    await self.mount_all(piece)
-                    await asyncio.sleep(0)
+                visible = all(node.display for node in self.ancestors_with_self)
+                with self.app.batch_update() if visible else contextlib.nullcontext():
+                    while piece := list(islice(blocks, MARKDOWN_PIECE)):
+                        await self.mount_all(piece)
+                        await asyncio.sleep(0)
                 # cached when read; an update just before this one has read it
                 self._table_of_contents = None
             lines = markdown.splitlines()
