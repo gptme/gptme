@@ -45,7 +45,8 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("gptme.commands.llm._replacement_prompt", lambda *a, **k: [])
     monkeypatch.setattr(
-        "gptme.llm.models.get_default_model", lambda: SimpleNamespace(full="mock/echo")
+        "gptme.llm.models.get_default_model",
+        lambda: SimpleNamespace(full="mock/echo", provider="mock"),
     )
     logdir = tmp_path / "chat"
     logdir.mkdir()

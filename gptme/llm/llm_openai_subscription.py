@@ -734,6 +734,15 @@ def _refresh_access_token(
     return auth
 
 
+def needs_renewal() -> bool:
+    """Whether get_auth() would have to ask OpenAI for a new access token."""
+    if _auth is not None and time.time() < _auth.expires_at - 300:
+        return False
+    # Another process may have renewed the login on disk; get_auth() takes that.
+    auth = _load_tokens() or _auth
+    return auth is not None and time.time() >= auth.expires_at - 300
+
+
 def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     """Get current auth, refreshing or prompting login if needed."""
     global _auth
@@ -933,9 +942,16 @@ def _set_read_timeout(response: requests.Response, timeout: float) -> None:
 
 
 @contextmanager
-def _response_deadline(response: requests.Response) -> Generator[bool, None, None]:
-    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk."""
+def _response_deadline(
+    response: requests.Response, limit: float | None = None
+) -> Generator[bool, None, None]:
+    """Interrupt even a read buffering an unfinished SSE line or HTTP chunk.
+
+    It ends when the subagent's time is up, or after ``limit`` seconds if sooner.
+    """
     left = _subagent_time_left()
+    if limit is not None:
+        left = limit if left is None else min(left, limit)
     sock = _response_socket(response)
     if left is None or sock is None:
         yield False

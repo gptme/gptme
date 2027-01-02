@@ -72,6 +72,15 @@ Lynx backend:
        brew install lynx
        # or any other way that gets you the `lynx` command
 
+Search with a ChatGPT login:
+
+ - When the conversation runs on a ChatGPT login (``openai-subscription``),
+   ``search()`` uses OpenAI's own web search through that login, without a key.
+   Searches count towards the plan's usage limits. One of the two backends above
+   still has to be installed for gptme to offer the browser tool.
+ - Not used while ``--allow-hosts`` limits the sites, since OpenAI's search does
+   not know that list.
+
 Provider Native Search:
 
  - When using Anthropic Claude models, native web search can be enabled
@@ -119,6 +128,7 @@ from ..util.gh import (
 from ..util.install import get_extras_install_command
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
+from ._browser_chatgpt import has_chatgpt_search, search_chatgpt
 from ._url_safety import PdfResponse, _validate_url_scheme
 from .base import (
     ToolFunction,
@@ -527,7 +537,7 @@ elif browser == "lynx":
 logger = logging.getLogger(__name__)
 
 # Always include all engine types in the type definition
-EngineType = Literal["google", "duckduckgo", "perplexity"]
+EngineType = Literal["google", "duckduckgo", "perplexity", "chatgpt"]
 
 # A page, PDF extract, or ARIA tree can be megabytes of already-materialized
 # text. Python-call and direct-call paths only cap at 10 MiB; native
@@ -624,6 +634,10 @@ def _available_search_engines() -> list[EngineType]:
     if has_perplexity:
         engines.append("perplexity")
 
+    # Before the scraped engines, which mostly answer with a CAPTCHA.
+    if has_chatgpt_search():
+        engines.append("chatgpt")
+
     if browser in ("playwright", "lynx"):
         engines.append("google")
 
@@ -651,6 +665,9 @@ def _search_with_engine(query: str, engine: EngineType) -> str:
             "OPENROUTER_API_KEY environment variable or add it to "
             "~/.config/gptme/config.toml"
         )
+
+    if engine == "chatgpt":
+        return search_chatgpt(query)
 
     if engine == "google":
         if browser == "playwright":
@@ -1278,8 +1295,19 @@ def search(query: str, engine: EngineType | None = None) -> str:
             "Set PERPLEXITY_API_KEY or OPENROUTER_API_KEY, or install a supported browser backend."
         )
 
+    from ..llm.request_cancel import RequestAborted, request_aborted
+    from ..llm.subagent_deadline import remaining_subagent_timeout
+
+    def check_subagent() -> None:
+        # An engine reports any failure as a result, also when the subagent we
+        # run in was cancelled or ran out of time. Then no other one is asked.
+        if request_aborted():
+            raise RequestAborted("Subagent cancelled during search")
+        remaining_subagent_timeout()
+
     errors: list[str] = []
     for candidate in engines_to_try:
+        check_subagent()
         logger.info(f"Searching for '{query}' on {candidate}")
         try:
             result = _search_with_engine(query, candidate)
@@ -1295,6 +1323,7 @@ def search(query: str, engine: EngineType | None = None) -> str:
             f"{candidate}: {result.removeprefix(SEARCH_ENGINE_ERROR_PREFIX).strip()}"
         )
 
+    check_subagent()
     target = (
         "All available search backends"
         if engine is None
