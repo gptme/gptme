@@ -18,6 +18,10 @@ pub(crate) const UPDATE_PROGRESS_EVENT: &str = "gptme-update-progress";
 pub(crate) const UPDATE_READY_EVENT: &str = "gptme-update-ready";
 #[cfg(desktop)]
 pub(crate) const UPDATE_WITHDRAWN_EVENT: &str = "gptme-update-withdrawn";
+/// An install failed. A page reloaded during the download did not start it and
+/// would otherwise show its progress bar for good.
+#[cfg(desktop)]
+pub(crate) const UPDATE_FAILED_EVENT: &str = "gptme-update-failed";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateInfo {
@@ -42,10 +46,13 @@ pub(crate) struct UpdateStatusResponse {
     pub current_version: String,
     pub available: Option<UpdateInfo>,
     pub ready_version: Option<String>,
+    /// A download or install runs, so a reloaded page shows it instead of the
+    /// Update button.
+    pub installing: bool,
+    pub progress: Option<UpdateProgressPayload>,
 }
 
-#[cfg(desktop)]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateProgressPayload {
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -53,12 +60,13 @@ pub(crate) struct UpdateProgressPayload {
 
 #[cfg(desktop)]
 pub(crate) struct UpdaterState {
-    pending: tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    offer: Mutex<Offer<tauri_plugin_updater::Update>>,
     /// Windows only: a downloaded update that `restart_app` or closing the app
     /// installs. The installer ends the app there, so it can't run earlier.
     staged: tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
-    available_info: Mutex<Option<UpdateInfo>>,
     ready_version: Mutex<Option<String>>,
+    /// The download's last progress, for a page reloaded during it.
+    progress: Mutex<Option<UpdateProgressPayload>>,
     /// Set while `install_update` runs, so a reloaded page that shows the Update
     /// button again can't start a second download and install on top of it.
     installing: std::sync::atomic::AtomicBool,
@@ -89,12 +97,61 @@ impl Drop for InstallGuard<'_> {
 impl UpdaterState {
     pub(crate) fn new() -> Self {
         Self {
-            pending: tokio::sync::Mutex::new(None),
+            offer: Mutex::new(Offer::default()),
             staged: tokio::sync::Mutex::new(None),
-            available_info: Mutex::new(None),
             ready_version: Mutex::new(None),
+            progress: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn offer(&self) -> std::sync::MutexGuard<'_, Offer<tauri_plugin_updater::Update>> {
+        self.offer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The update on offer, and which check put it there. Checks overlap (the one
+/// at the start and "Check for updates"), and the one that started last has
+/// the server's newest answer, so an older result that arrives later is dropped.
+#[cfg(desktop)]
+#[derive(Debug)]
+struct Offer<U> {
+    started: u64,
+    applied: u64,
+    pending: Option<(U, UpdateInfo)>,
+}
+
+#[cfg(desktop)]
+impl<U> Default for Offer<U> {
+    fn default() -> Self {
+        Self {
+            started: 0,
+            applied: 0,
+            pending: None,
+        }
+    }
+}
+
+#[cfg(desktop)]
+impl<U> Offer<U> {
+    /// Called before a check asks the server.
+    fn begin_check(&mut self) -> u64 {
+        self.started += 1;
+        self.started
+    }
+
+    /// Whether the check with this ticket may set the offer: no check that
+    /// started after it has set it already.
+    fn accept(&mut self, ticket: u64) -> bool {
+        if ticket < self.applied {
+            return false;
+        }
+        self.applied = ticket;
+        true
+    }
+
+    fn info(&self) -> Option<UpdateInfo> {
+        self.pending.as_ref().map(|(_, info)| info.clone())
     }
 }
 
@@ -158,12 +215,18 @@ pub(crate) fn get_update_status(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
 ) -> UpdateStatusResponse {
-    let available = state.available_info.lock().ok().and_then(|g| g.clone());
-    let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
+    // Under the offer's lock, which is also held while an offer event is sent,
+    // so this is never older than the last such event.
+    let offer = state.offer();
+    let installing = state.installing.load(std::sync::atomic::Ordering::Acquire);
     UpdateStatusResponse {
         current_version: app.package_info().version.to_string(),
-        available,
-        ready_version,
+        available: offer.info(),
+        ready_version: state.ready_version.lock().ok().and_then(|g| g.clone()),
+        installing,
+        progress: installing
+            .then(|| state.progress.lock().ok().and_then(|g| g.clone()))
+            .flatten(),
     }
 }
 
@@ -174,6 +237,8 @@ pub(crate) fn get_update_status() -> UpdateStatusResponse {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         available: None,
         ready_version: None,
+        installing: false,
+        progress: None,
     }
 }
 
@@ -220,6 +285,7 @@ async fn run_update_check(
     if !updater_pubkey_configured(app) {
         return Err("Updater signing key is not configured in this build.".to_string());
     }
+    let ticket = state.offer().begin_check();
     let app_before_exit = app.clone();
     let updater = app
         .updater_builder()
@@ -233,6 +299,13 @@ async fn run_update_check(
     };
     // The running app is still the old version until the restart, so the
     // check finds the update again that is already waiting for it.
+    // Held until the event is sent, so events and status leave in the order of
+    // the changes, and a check that started later can't be overtaken.
+    let mut offer = state.offer();
+    if !offer.accept(ticket) {
+        log::debug!("Dropping the result of an update check that a later one replaced");
+        return Ok(current_response(state, &offer, current_version));
+    }
     let ready_version = state.ready_version.lock().ok().and_then(|g| g.clone());
     let found_version = found.as_ref().map(|u| u.version.clone());
     match classify_check(ready_version.as_deref(), found_version.as_deref()) {
@@ -261,13 +334,7 @@ async fn run_update_check(
                 current_version: current_version.clone(),
                 notes: notes.clone(),
             };
-            {
-                let mut pending = state.pending.lock().await;
-                *pending = Some(update);
-            }
-            if let Ok(mut guard) = state.available_info.lock() {
-                *guard = Some(info.clone());
-            }
+            offer.pending = Some((update, info.clone()));
             let _ = app.emit(UPDATE_AVAILABLE_EVENT, &info);
             Ok(UpdateCheckResponse {
                 available: true,
@@ -282,10 +349,7 @@ async fn run_update_check(
             // An earlier check offered a release that is gone now. A download
             // that is running keeps the update it has.
             if !state.installing.load(std::sync::atomic::Ordering::Acquire) {
-                *state.pending.lock().await = None;
-                if let Ok(mut guard) = state.available_info.lock() {
-                    *guard = None;
-                }
+                offer.pending = None;
                 let _ = app.emit(UPDATE_WITHDRAWN_EVENT, ());
             }
             Ok(UpdateCheckResponse {
@@ -297,6 +361,29 @@ async fn run_update_check(
                 unsupported_reason: None,
             })
         }
+    }
+}
+
+/// What the app offers now, for a check whose own result was dropped.
+#[cfg(desktop)]
+fn current_response(
+    state: &UpdaterState,
+    offer: &Offer<tauri_plugin_updater::Update>,
+    current_version: String,
+) -> UpdateCheckResponse {
+    let ready = state.ready_version.lock().ok().and_then(|g| g.clone());
+    let info = offer.info();
+    UpdateCheckResponse {
+        available: ready.is_none() && info.is_some(),
+        ready: ready.is_some(),
+        current_version,
+        version: ready
+            .clone()
+            .or_else(|| info.as_ref().map(|i| i.version.clone())),
+        notes: info
+            .filter(|i| ready.as_deref().is_none_or(|r| r == i.version))
+            .map(|i| i.notes),
+        unsupported_reason: None,
     }
 }
 
@@ -330,30 +417,64 @@ pub(crate) async fn install_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
 ) -> Result<(), String> {
-    let Some(_installing) = InstallGuard::acquire(&state.installing) else {
+    let Some(installing) = InstallGuard::acquire(&state.installing) else {
         return Err("An update is already being installed.".to_string());
     };
-    let update =
-        state.pending.lock().await.clone().ok_or_else(|| {
-            "No update is currently pending. Check for updates first.".to_string()
-        })?;
+    let update = state
+        .offer()
+        .pending
+        .as_ref()
+        .map(|(update, _)| update.clone())
+        .ok_or_else(|| "No update is currently pending. Check for updates first.".to_string())?;
     let version = update.version.clone();
     log::info!("Downloading update v{}", version);
+    if let Ok(mut guard) = state.progress.lock() {
+        *guard = Some(UpdateProgressPayload {
+            downloaded: 0,
+            total: None,
+        });
+    }
 
-    let fail = |e: tauri_plugin_updater::Error| {
-        let msg = format_install_error(&version, &e.to_string(), has_privilege_helper());
+    let result = download_and_install(&app, &state, update).await;
+    if result.is_ok() {
+        log::info!("Update v{} is ready; waiting for user restart", version);
+        if let Ok(mut guard) = state.ready_version.lock() {
+            *guard = Some(version.clone());
+        }
+    }
+    // Before the event: a page that reads the status after it must not see a
+    // download that still runs, or it shows the progress bar for good.
+    drop(installing);
+    if let Err(msg) = &result {
         log::error!("{}", msg);
-        msg
+        // Also for a page reloaded during the download, which did not start it.
+        let _ = app.emit(UPDATE_FAILED_EVENT, msg);
+        return result;
+    }
+    let _ = app.emit(UPDATE_READY_EVENT, &version);
+    Ok(())
+}
+
+#[cfg(desktop)]
+async fn download_and_install(
+    app: &tauri::AppHandle,
+    state: &UpdaterState,
+    update: tauri_plugin_updater::Update,
+) -> Result<(), String> {
+    let version = update.version.clone();
+    let fail = |e: tauri_plugin_updater::Error| {
+        format_install_error(&version, &e.to_string(), has_privilege_helper())
     };
     let mut downloaded: u64 = 0;
     let bytes = update
         .download(
             |chunk_length, total| {
                 downloaded = downloaded.saturating_add(chunk_length as u64);
-                let _ = app.emit(
-                    UPDATE_PROGRESS_EVENT,
-                    UpdateProgressPayload { downloaded, total },
-                );
+                let payload = UpdateProgressPayload { downloaded, total };
+                if let Ok(mut guard) = state.progress.lock() {
+                    *guard = Some(payload.clone());
+                }
+                let _ = app.emit(UPDATE_PROGRESS_EVENT, payload);
             },
             || {},
         )
@@ -369,11 +490,6 @@ pub(crate) async fn install_update(
             .map_err(|e| format_install_error(&version, &e.to_string(), has_privilege_helper()))?
             .map_err(fail)?;
     }
-    log::info!("Update v{} is ready; waiting for user restart", version);
-    if let Ok(mut guard) = state.ready_version.lock() {
-        *guard = Some(version.clone());
-    }
-    let _ = app.emit(UPDATE_READY_EVENT, &version);
     Ok(())
 }
 
@@ -523,6 +639,68 @@ mod tests {
             Ready("0.41.0".into())
         );
         assert_eq!(classify_check(Some("0.41.0"), None), Ready("0.41.0".into()));
+    }
+
+    fn info(version: &str) -> UpdateInfo {
+        UpdateInfo {
+            version: version.into(),
+            current_version: "0.40.0".into(),
+            notes: String::new(),
+        }
+    }
+
+    /// The check at the start finds a release, "Check for updates" starts later
+    /// and finds it withdrawn, and answers first.
+    #[cfg(desktop)]
+    #[test]
+    fn an_older_check_that_answers_late_does_not_bring_a_withdrawn_offer_back() {
+        let mut offer = Offer::<&str>::default();
+        let startup = offer.begin_check();
+        let manual = offer.begin_check();
+
+        assert!(offer.accept(manual));
+        offer.pending = None;
+
+        assert!(!offer.accept(startup));
+        assert!(offer.info().is_none());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn checks_that_answer_in_order_each_set_the_offer() {
+        let mut offer = Offer::<&str>::default();
+        let first = offer.begin_check();
+        let second = offer.begin_check();
+
+        assert!(offer.accept(first));
+        offer.pending = Some(("update", info("0.41.0")));
+        assert!(offer.accept(second));
+        offer.pending = None;
+        assert!(offer.info().is_none());
+
+        // A check after both still sets it.
+        let third = offer.begin_check();
+        assert!(offer.accept(third));
+        offer.pending = Some(("update", info("0.41.1")));
+        assert_eq!(offer.info().map(|i| i.version), Some("0.41.1".into()));
+    }
+
+    #[test]
+    fn the_status_carries_the_running_download() {
+        let status = UpdateStatusResponse {
+            current_version: "0.40.0".into(),
+            available: Some(info("0.41.0")),
+            ready_version: None,
+            installing: true,
+            progress: Some(UpdateProgressPayload {
+                downloaded: 5,
+                total: Some(10),
+            }),
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["installing"], true);
+        assert_eq!(json["progress"]["downloaded"], 5);
+        assert_eq!(json["progress"]["total"], 10);
     }
 
     #[cfg(desktop)]

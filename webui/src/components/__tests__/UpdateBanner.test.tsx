@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
-import { UpdateBanner } from '../UpdateBanner';
+import { UpdateBanner, type UpdateStatusResponse } from '../UpdateBanner';
 import * as tauri from '@/utils/tauri';
 import * as serverStatus from '@/hooks/useTauriServerStatus';
 import { conversations$, type ConversationState } from '@/stores/conversations';
@@ -154,8 +154,105 @@ describe('UpdateBanner', () => {
     render(<UpdateBanner />);
 
     await waitFor(() => expect(calls).toContain('get_update_status'));
-    expect(calls).toHaveLength(5);
-    expect(calls[4]).toBe('get_update_status');
+    expect(calls).toHaveLength(6);
+    expect(calls[5]).toBe('get_update_status');
+  });
+
+  it('keeps a withdrawal that arrives while the status is on its way', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    let sendStatus: (status: UpdateStatusResponse) => void = () => {};
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockImplementation((cmd) =>
+      cmd === 'get_update_status'
+        ? new Promise((resolve) => {
+            sendStatus = resolve as typeof sendStatus;
+          })
+        : Promise.resolve(undefined)
+    );
+
+    render(<UpdateBanner />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('get_update_status'));
+    // Rust sampled the offer, then a check withdrew it before the answer came.
+    act(() => listeners['gptme-update-withdrawn'](null));
+    await act(async () =>
+      sendStatus({
+        current_version: '0.40.2',
+        available: { version: '0.41.0', current_version: '0.40.2', notes: '' },
+        ready_version: null,
+      })
+    );
+
+    expect(screen.queryByText('gptme v0.41.0 is available')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument();
+  });
+
+  it('shows a download that runs when the page is loaded again, and its failure', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: { version: '0.41.0', current_version: '0.40.2', notes: '' },
+      ready_version: null,
+      installing: true,
+      progress: { downloaded: 50, total: 100 },
+    } satisfies UpdateStatusResponse);
+
+    render(<UpdateBanner />);
+
+    expect(await screen.findByText('Downloading gptme v0.41.0 (50%)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument();
+    act(() => listeners['gptme-update-progress']({ downloaded: 80, total: 100 }));
+    expect(screen.getByText('Downloading gptme v0.41.0 (80%)')).toBeInTheDocument();
+
+    // The install this page did not start fails.
+    act(() => listeners['gptme-update-failed']('Failed to install update v0.41.0: disk full.'));
+    expect(screen.getByText('Update failed')).toBeInTheDocument();
+    expect(screen.getByText('Failed to install update v0.41.0: disk full.')).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith('install_update');
+  });
+
+  it('shows the download from its first progress event before the status answers', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    let sendStatus: (status: UpdateStatusResponse) => void = () => {};
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockImplementation((cmd) =>
+      cmd === 'get_update_status'
+        ? new Promise((resolve) => {
+            sendStatus = resolve as typeof sendStatus;
+          })
+        : Promise.resolve(undefined)
+    );
+
+    render(<UpdateBanner />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('get_update_status'));
+    act(() => listeners['gptme-update-progress']({ downloaded: 90, total: 100 }));
+    await act(async () =>
+      sendStatus({
+        current_version: '0.40.2',
+        available: { version: '0.41.0', current_version: '0.40.2', notes: '' },
+        ready_version: null,
+        installing: true,
+        progress: { downloaded: 40, total: 100 },
+      })
+    );
+
+    // The event is newer than the status that was sampled before it.
+    expect(screen.getByText('Downloading gptme v0.41.0 (90%)')).toBeInTheDocument();
   });
 
   it('restarts by itself only when no chat runs, waits for the user or goes on', async () => {

@@ -18,6 +18,9 @@ export interface UpdateStatusResponse {
   current_version: string;
   available: UpdateInfo | null;
   ready_version: string | null;
+  /** A download or install runs; a reloaded page shows it, not the Update button. */
+  installing?: boolean;
+  progress?: UpdateProgressPayload | null;
 }
 
 interface UpdateProgressPayload {
@@ -96,24 +99,40 @@ export const UpdateBanner: FC = () => {
     if (!isDesktopTauri) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
+    // What the events said while the status was on its way. They are newer
+    // than the status or arrive again after it, so they win over it.
+    const heard = { offer: false, install: false };
 
     void Promise.all([
       listenTauri<UpdateInfo>('gptme-update-available', (info) => {
         if (!active) return;
+        heard.offer = true;
         setAvailable(info);
         setDismissed(false);
         setError(null);
       }),
       listenTauri<null>('gptme-update-withdrawn', () => {
         if (!active) return;
+        heard.offer = true;
         setAvailable(null);
       }),
       listenTauri<UpdateProgressPayload>('gptme-update-progress', (p) => {
         if (!active) return;
+        // Also a download that another page (this one before a reload) started.
+        setDownloading(true);
         setProgress(p);
+      }),
+      listenTauri<string>('gptme-update-failed', (message) => {
+        if (!active) return;
+        heard.install = true;
+        setDownloading(false);
+        setError(message);
+        setDismissed(false);
       }),
       listenTauri<string>('gptme-update-ready', (version) => {
         if (!active) return;
+        heard.offer = true;
+        heard.install = true;
         setDownloading(false);
         setError(null);
         setReadyVersion(version);
@@ -131,10 +150,17 @@ export const UpdateBanner: FC = () => {
       return invokeTauri<UpdateStatusResponse>('get_update_status')
         .then((status) => {
           if (!active) return;
-          if (status.ready_version) {
-            setReadyVersion(status.ready_version);
-          } else if (status.available) {
-            setAvailable(status.available);
+          if (!heard.offer) {
+            if (status.ready_version) {
+              setReadyVersion(status.ready_version);
+            } else if (status.available) {
+              setAvailable(status.available);
+            }
+          }
+          if (status.installing && !heard.install) {
+            setDownloading(true);
+            // A progress event that came first is newer.
+            setProgress((p) => p ?? status.progress ?? { downloaded: 0, total: null });
           }
         })
         .catch(() => {});
