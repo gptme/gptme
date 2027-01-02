@@ -36,15 +36,15 @@ class GptmeAgent(AbstractInstalledAgent):
 
     Example usage with terminal-bench:
         tb run \\
-            --dataset terminal-bench-core==head \\
+            --dataset terminal-bench-core==0.1.1 \\
             --agent-import-path gptme.eval.tbench.agent:GptmeAgent \\
             --task-id hello-world
 
     Or with a specific model:
         tb run \\
-            --dataset terminal-bench-core==head \\
+            --dataset terminal-bench-core==0.1.1 \\
             --agent-import-path gptme.eval.tbench.agent:GptmeAgent \\
-            --agent-args '{"model_name": "anthropic/claude-sonnet-4-6"}' \\
+            --model anthropic/claude-sonnet-4-6 \\
             --task-id hello-world
     """
 
@@ -54,9 +54,8 @@ class GptmeAgent(AbstractInstalledAgent):
 
     _default_model = DEFAULT_MODEL
 
-    _default_timeout_sec = (
-        600.0  # 10 minutes; override via agent-args if tasks need longer
-    )
+    # 10 minutes; if tasks need longer: --agent-kwarg max_timeout_sec=1200
+    _default_timeout_sec = 600.0
 
     def __init__(
         self,

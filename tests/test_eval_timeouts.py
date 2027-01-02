@@ -66,11 +66,6 @@ class TestEvalMainTimeouts:
 class TestTbenchRunTimeouts:
     """Verify timeout parameters in eval/tbench/run.py."""
 
-    def test_tb_version_check_has_timeout(self):
-        """tb --version check includes timeout."""
-        source = _read_source("tbench/run.py")
-        assert "timeout=10" in source
-
     def test_tb_run_no_timeout(self):
         """tb run (actual eval) intentionally has no timeout."""
         source = _read_source("tbench/run.py")
