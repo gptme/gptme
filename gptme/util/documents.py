@@ -1880,9 +1880,10 @@ def _odf_headers_footers(
                 continue
             number(part)
             text = _odf_text(part).strip()
-            paged = any(_local(e.tag) == "page-number" for e in part.iter())
+            tags = {_local(e.tag) for e in part.iter()}  # a comment is always shown
             key = f"{where}:{text}"
-            if key in seen or not text or (paged and _is_page_number(text)):
+            paged = "page-number" in tags and _is_page_number(text)
+            if "annotation" not in tags and (key in seen or not text or paged):
                 continue
             seen.add(key)
             found[where].append(part)
@@ -1976,8 +1977,7 @@ def _odf(r: _ZipReader) -> DocumentText:
     header_lines: list[str] = []
     footer_lines: list[str] = []
     if any(_local(el.tag) == "text" for body in root for el in body):
-        none = ET.Element("styles")
-        shared = r.xml("styles.xml") if r.has("styles.xml") else none
+        shared = r.xml("styles.xml") if r.has("styles.xml") else ET.Element("styles")
         # The styles of content.xml are not for the page parts in styles.xml, which
         # may have others with the same names.
         for part, styles in ((root, (shared, root)), (shared, (shared,))):
@@ -1986,9 +1986,9 @@ def _odf(r: _ZipReader) -> DocumentText:
             # address is ours, not part of the crossed-out text.
             odt_mark_links(part, _address_behind, MAX_CHARS // 2)
         odt_numberer(shared, root)(root)
-        comments = odt_take_comments(root, _odf_text)
-        notes = odt_take_notes(root, _odf_text) + comments
         headers, footers = _odf_headers_footers(shared, root, odt_numberer(shared))
+        notes = odt_take_notes(root, _odf_text)
+        notes += odt_take_comments([*headers, root, *footers], _odf_text)
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
     for line in header_lines:

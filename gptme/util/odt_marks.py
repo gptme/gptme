@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, TypeAlias
 from .docx_numbers import _attr, _docx_count, _local, _one_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
     from xml.etree import ElementTree as ET
 
 _MAX_LEVEL = 10  # of a list, as in LibreOffice
@@ -436,13 +436,25 @@ def ods_comments(
 
 
 def odt_take_comments(
-    root: ET.Element, text_of: Callable[[ET.Element], str]
+    parts: Iterable[ET.Element], text_of: Callable[[ET.Element], str]
 ) -> list[str]:
-    """Move the comments out of the text, and leave a mark where each one ends."""
+    """Move the comments out of the text, and leave a mark where each one ends.
+
+    The parts are numbered in the order given: page headers, body, page footers.
+    """
+    comments: list[str] = []
+    for part in parts:
+        _take_comments(part, text_of, comments)
+    return comments
+
+
+def _take_comments(
+    root: ET.Element, text_of: Callable[[ET.Element], str], comments: list[str]
+) -> None:
+    # A comment ends in its own part: styles.xml and content.xml can reuse a name.
     ends = {
         _attr(e, "name"): e for e in root.iter() if _local(e.tag) == "annotation-end"
     }
-    comments: list[str] = []
     for el in [e for e in root.iter() if _local(e.tag) == "annotation"]:
         author, text, resolved = odf_comment(el, text_of)
         mark = f"[^c{len(comments) + 1}]"
@@ -460,7 +472,6 @@ def odt_take_comments(
             el.text = mark
         else:
             end.text = (end.text or "") + mark
-    return comments
 
 
 def odt_take_notes(root: ET.Element, text_of: Callable[[ET.Element], str]) -> list[str]:

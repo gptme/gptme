@@ -490,6 +490,62 @@ def test_comments_are_read(tmp_path: Path) -> None:
     ]
 
 
+def _said(text: str) -> str:
+    return (
+        "<office:annotation><dc:creator>Eva</dc:creator><dc:date>2027-01-01</dc:date>"
+        f"<text:p>{text}</text:p></office:annotation>"
+    )
+
+
+def test_comments_in_page_headers_and_footers_are_read(tmp_path: Path) -> None:
+    """Numbered in reading order: the header, the body, then the footer."""
+    shared = (
+        '<style:master-page style:name="Standard">'
+        f"<style:header><text:p>Tea AB{_said('Check this address')}, Lund</text:p>"
+        "</style:header><style:footer><text:p>"
+        f"- <text:page-number>1</text:page-number> -{_said('Use roman')}"
+        "</text:p></style:footer></style:master-page>"
+    )
+    body = f"<text:p>Fee 500{_said('Too high')}</text:p>"
+    assert _lines(tmp_path, body, shared=shared) == [
+        "[Page header]",
+        "Tea AB[^c1], Lund",
+        "Fee 500[^c2]",
+        "[^c1]: Comment by Eva: Check this address",
+        "[^c2]: Comment by Eva: Too high",
+        # A lone page number is left out, but not one that was commented on.
+        "[^c3]: Comment by Eva: Use roman",
+        "[Page footer]",
+        "- 1 -[^c3]",
+    ]
+
+
+def test_comment_on_a_repeated_page_header_is_read(tmp_path: Path) -> None:
+    """The same header on a second page style is shown again for its comment."""
+    styles = (
+        '<style:style style:name="P2" style:family="paragraph" '
+        'style:master-page-name="Second"/>'
+    )
+
+    def master(name: str, more: str = "") -> str:
+        return (
+            f'<style:master-page style:name="{name}"><style:header>'
+            f"<text:p>Tea AB{more}</text:p></style:header></style:master-page>"
+        )
+
+    shared = master("Standard") + master("Second", _said("Old name"))
+    body = '<text:p>One</text:p><text:p text:style-name="P2">Two</text:p>'
+    assert _lines(tmp_path, body, styles, shared) == [
+        "[Page header]",
+        "Tea AB",
+        "[Page header]",
+        "Tea AB[^c1]",
+        "One",
+        "Two",
+        "[^c1]: Comment by Eva: Old name",
+    ]
+
+
 def test_endless_addresses_leave_room_for_the_text(tmp_path: Path) -> None:
     link = f'<text:a xlink:href="https://a.example/{"y" * 3000}">t</text:a>'
     lines = _lines(tmp_path, f"<text:p>{link * 1500}</text:p><text:p>Total 5</text:p>")
