@@ -131,6 +131,12 @@ value to replace it from then on; the earlier messages stay. The same goes for
 ``--tools``: the model is told about the tools you resume with.
 ``--no-workspace`` and ``--context`` also replace the project files in the prompt,
 but not what earlier messages already contain.
+``--agent-profile default`` ends
+another profile: its instructions go, and so do the tools it brought. A list you
+typed with ``--tools`` stays, even one identical to the profile's. A change you
+made to the profile's list (``--tools +todo`` or ``-chats``) applies to the
+default tools from then on. Conversations saved by older versions don't record
+where their tools came from and keep them.
 
 Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
 workspace or agent, and the model gets its instructions (``AGENTS.md`` and the

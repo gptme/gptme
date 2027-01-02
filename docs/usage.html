@@ -754,7 +754,13 @@ guidance instead of silently sending it to a different conversation; use
 value to replace it from then on; the earlier messages stay. The same goes for
 <code class="docutils literal notranslate"><span class="pre">--tools</span></code>: the model is told about the tools you resume with.
 <code class="docutils literal notranslate"><span class="pre">--no-workspace</span></code> and <code class="docutils literal notranslate"><span class="pre">--context</span></code> also replace the project files in the prompt,
-but not what earlier messages already contain.</p>
+but not what earlier messages already contain.
+<code class="docutils literal notranslate"><span class="pre">--agent-profile</span> <span class="pre">default</span></code> ends
+another profile: its instructions go, and so do the tools it brought. A list you
+typed with <code class="docutils literal notranslate"><span class="pre">--tools</span></code> stays, even one identical to the profile’s. A change you
+made to the profile’s list (<code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+todo</span></code> or <code class="docutils literal notranslate"><span class="pre">-chats</span></code>) applies to the
+default tools from then on. Conversations saved by older versions don’t record
+where their tools came from and keep them.</p>
 <p>Resuming with <code class="docutils literal notranslate"><span class="pre">-w</span></code> or <code class="docutils literal notranslate"><span class="pre">--agent-path</span></code> moves the conversation to that
 workspace or agent, and the model gets its instructions (<code class="docutils literal notranslate"><span class="pre">AGENTS.md</span></code> and the
 rest of the project or agent context). The previous workspace’s context is
