@@ -2356,6 +2356,11 @@ class ChatInput(TextArea):
         result = self.replace(label, *self.selection)
         self.move_cursor(result.end_location)
 
+    def action_paste(self) -> None:
+        """Ctrl+V: what was copied on this screen comes without a paste event."""
+        note_paste(self.app.clipboard)
+        super().action_paste()
+
     def _expand_pastes(self, text: str) -> str:
         """Replace placeholder tokens still in *text* with the pasted text.
 

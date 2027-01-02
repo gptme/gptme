@@ -582,13 +582,22 @@ async def test_brackets_in_an_address_are_shown(app):
 
 
 @pytest.mark.asyncio
-async def test_enter_skips_the_link_of_a_text_pasted_as_one_paragraph(app, monkeypatch):
+@pytest.mark.parametrize("copied_here", [False, True])
+async def test_enter_skips_the_link_of_a_text_pasted_as_one_paragraph(
+    app, monkeypatch, copied_here
+):
     monkeypatch.setattr("gptme.util.url_confirm._pasted_texts", [])
     async with app.run_test(size=(110, 30)) as pilot:
         await pilot.pause()
         composer = app.query_one("#input", ChatInput)
-        composer.post_message(events.Paste("To cancel: https://example.com/a"))
+        text = "To cancel: https://example.com/a"
+        if copied_here:  # selected and copied in the conversation
+            app.copy_to_clipboard(text)
+            await pilot.press("ctrl+v")
+        else:
+            app.post_message(events.Paste(text))
         await pilot.pause()
+        assert composer.text == text
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, UrlConfirmScreen)
