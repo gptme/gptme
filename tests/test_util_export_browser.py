@@ -122,6 +122,7 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
     ]
     sections = [
         "<think>\nplan with <path>\n</think>\nthe answer",
+        "<think>\nstrip `</think>`\n```\n</think>\n```\nplan with <path></think>\nthe answer",
         "Sure.\n<thinking>plan with <path></thinking> the answer",
         "<details>\n<summary>Log</summary>\n\n**plan** with <path>\n\n</details>\n\nthe answer",
     ]
@@ -147,7 +148,8 @@ def test_tags_in_a_message_are_shown_as_text(page: "Page", tmp_path: Path) -> No
         assert "plan with <path>" in (section.text_content() or "")
         assert "the answer" not in (section.text_content() or "")
         assert "the answer" in shown[i]
-        assert "think" not in shown[i]
+        quoted = texts[i].count("</think>`") + texts[i].count("</think>\n```")
+        assert shown[i].count("think") == quoted
     assert "Strip the <think>x</think> tags" in shown[-2]
     assert 's.replace("<think>", "</think>")' in shown[-1]
     assert page.locator(".chat-msg").locator("script, img, b, textarea").count() == 0

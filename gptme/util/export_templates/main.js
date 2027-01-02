@@ -30,14 +30,21 @@ marked.use({
         return /^ {0,3}<think(?:ing)?>/m.exec(src)?.index;
       },
       tokenizer(src) {
-        const match = /^ {0,3}<(think|thinking)>([\s\S]*?)<\/\1>/.exec(src);
-        return (
-          match && {
-            type: "thinking",
-            raw: match[0],
-            tokens: this.lexer.blockTokens(match[2].trim()),
-          }
-        );
+        const open = /^ {0,3}<(think|thinking)>/.exec(src);
+        if (!open) return undefined;
+        // The first closing tag that isn't quoted in code ends it.
+        const next = new RegExp(`\`\`\`[^]*?\`\`\`|\`[^\`\\n]*\`|</${open[1]}>`, "g");
+        next.lastIndex = open[0].length;
+        let close = next.exec(src);
+        while (close && close[0][0] === "`") close = next.exec(src);
+        if (!close) return undefined;
+        return {
+          type: "thinking",
+          raw: src.slice(0, next.lastIndex),
+          tokens: this.lexer.blockTokens(
+            src.slice(open[0].length, close.index).trim()
+          ),
+        };
       },
       renderer(token) {
         const body = this.parser.parse(token.tokens);
