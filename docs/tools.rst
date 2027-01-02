@@ -205,6 +205,10 @@ list, so a non-interactive resume does not add ``complete`` back. A run-only
 ``GPTME_TOOL_ALLOWLIST`` override does not change this saved intent. Agent
 profiles supply their own starting list; their relative selectors, and relative
 ``GPTME_TOOL_ALLOWLIST`` values, do not compose with ``TOOL_ALLOWLIST``.
+An explicit replacement selection clears the old completion exclusion; a
+run-only override may enable ``complete`` temporarily without changing the saved
+selection. Exclusions that cannot be established without loading a configured
+pattern, hint, or custom tool file are refused: use exact tool names instead.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the

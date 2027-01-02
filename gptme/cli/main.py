@@ -1441,6 +1441,8 @@ def main(
                     logdir=stats_logdir,
                     model=model,
                     tool_allowlist=tool_allowlist_str,
+                    tools_for_this_run=tools_for_this_run,
+                    tools_from_profile=tools_from_profile,
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
                     no_confirm=no_confirm or None,

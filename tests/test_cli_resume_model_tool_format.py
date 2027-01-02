@@ -679,6 +679,7 @@ def test_cli_nonflag_relative_tools_keep_their_own_base(
         'name = "custom"\ndescription = "CLI regression"\ntools = ["-shell"]\n'
     )
     env = {"TOOL_ALLOWLIST": "read,save"}
+    args: list[str]
     if source == "environment":
         env["GPTME_TOOL_ALLOWLIST"] = "-shell"
         args = []
@@ -706,6 +707,23 @@ def test_cli_nonflag_relative_tools_keep_their_own_base(
     )
     assert "## shell\n" not in system
     assert "## patch\n" in system
+
+    # The sizing path must use the same source/base as a real run. Adding an
+    # unrelated configured list must not change this profile/env tool count.
+    counts = []
+    for stats_env in (env, {k: v for k, v in env.items() if k != "TOOL_ALLOWLIST"}):
+        stats = _run_cli(
+            tmp_path,
+            "-m",
+            "mock/echo",
+            *args,
+            "--show-prompt-stats",
+            extra_env=stats_env,
+            tools="+read" if source.endswith("with-flag") else None,
+        )
+        assert stats.returncode == 0, stats.stderr
+        counts.append(int(stats.stdout.split("tools=")[1].split(",")[0]))
+    assert counts[0] == counts[1]
 
 
 def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
