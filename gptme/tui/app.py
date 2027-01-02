@@ -1222,7 +1222,6 @@ class ChatMarkdown(Markdown):
             return super().update(markdown)
         self._theme = self.app.theme
         self._markdown = markdown
-        self._table_of_contents = None
         parser = (self._parser_factory or partial(MarkdownIt, "gfm-like"))()
 
         async def render() -> None:
@@ -1234,6 +1233,8 @@ class ChatMarkdown(Markdown):
                 while piece := list(islice(blocks, MARKDOWN_PIECE)):
                     await self.mount_all(piece)
                     await asyncio.sleep(0)
+                # cached when read; an update just before this one has read it
+                self._table_of_contents = None
             lines = markdown.splitlines()
             self._last_parsed_line = len(lines) - (1 if lines and lines[-1] else 0)
             self.post_message(

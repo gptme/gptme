@@ -252,7 +252,7 @@ async def test_long_message_mounts_in_pieces():
 
         watcher = asyncio.create_task(watch())
         await app.mount(markdown)
-        await watcher
+        await asyncio.wait_for(watcher, 20)
         assert len(markdown.children) == 200
         steps = [after - before for before, after in pairwise(seen)]
         assert max(steps) <= MARKDOWN_PIECE
@@ -286,8 +286,12 @@ async def test_second_update_before_the_first_is_rendered():
     async with app.run_test() as pilot:
         await pilot.pause()
         markdown = app.markdown
-        first, second = markdown.update("old\n\ntext"), markdown.update("new")
+        first, second = (
+            markdown.update("# old\n\ntext"),
+            markdown.update("# new"),
+        )
         await first
         await second
         assert len(markdown.children) == 1
-        assert markdown.source == "new"
+        assert markdown.source == "# new"
+        assert [title for _, title, _ in markdown.table_of_contents] == ["new"]
