@@ -1133,7 +1133,10 @@ a repository with commits.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">&lt;sha&gt;</span></code> is the short SHA shown by <code class="docutils literal notranslate"><span class="pre">/snapshot</span> <span class="pre">list</span></code>.</p>
 <p>Restoring removes files made since the snapshot and names them. It saves the
 workspace first and prints the command that undoes it. Files that were ignored
-by <code class="docutils literal notranslate"><span class="pre">.gitignore</span></code> when the snapshot was made are kept.</p>
+by <code class="docutils literal notranslate"><span class="pre">.gitignore</span></code> when the snapshot was made are kept. Files come back byte for
+byte: git’s line-ending, encoding and filter settings don’t apply to snapshots.
+Workspaces that already had snapshots when this changed (January 2027) still use
+them.</p>
 <p><strong>Example — agent tree-search</strong>:</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>/snapshot create before-attempt-1
 # ... let the agent make changes ...
