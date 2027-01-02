@@ -26,7 +26,8 @@ from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
-from .conversation_picker import pick_log
+from .conversation_picker import pick_log as pick_log  # used by gptme-tui
+from .conversation_picker import pick_log_or_question
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
@@ -1546,7 +1547,9 @@ def main(
         and not was_piped
         and sys.stdin.isatty()
     ):
-        logdir = pick_log()
+        logdir, question = pick_log_or_question()
+        if question:
+            prompt_msgs = [Message("user", question)]
         # the menu lists only conversations that have a file, even an empty one
         logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:

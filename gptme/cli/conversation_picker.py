@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import codecs
 import importlib
 import os
+import sys
 from itertools import islice
 from typing import TYPE_CHECKING
 
@@ -22,11 +24,77 @@ def _ask_number(count: int) -> int:
         print(f"Enter a number from 0 to {count - 1}.")
 
 
+class _TypedQuestion:
+    """The menu's ``quit_keys``: a question typed into the menu ends it.
+
+    The menu asks for each key whether it is in here. ``j`` and ``k`` alone move
+    the cursor, so they count only once another letter follows ("just ...").
+    """
+
+    def __init__(self) -> None:
+        self.text = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")("ignore")
+        self._escape = ""  # a key the menu doesn't know, such as ESC [ 1 ; 5 A
+
+    def __contains__(self, key: int) -> bool:
+        if not 32 <= key < 256 or key == 127:  # arrows, Enter, Backspace
+            self._escape = "ESC" if key == 27 else ""
+            self.text = ""
+            return False
+        if self._escape == "ESC" and chr(key) in "[O":
+            self._escape = "sequence"
+            return False
+        if self._escape == "sequence":
+            if 0x40 <= key <= 0x7E:  # its last character
+                self._escape = ""
+            return False
+        self._escape = ""
+        self.text += self._decoder.decode(bytes([key]))
+        return bool(self.text.strip(" jk"))
+
+    def add_waiting_input(self) -> None:
+        """Add what is already typed, so that no line of a paste is sent alone."""
+        import select
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        before = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd, termios.TCSANOW)  # the default would discard it
+            while select.select([fd], [], [], 0.05)[0] and (data := os.read(fd, 4096)):
+                self.text += self._decoder.decode(data)
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, before)
+        self.text = self.text.replace("\r", "\n").rstrip("\n")
+
+
 def pick_log(limit: int = 20) -> Path:
     """Let the user start a new conversation or load a previous one.
 
     Skips the menu when there is nothing to load.
     """
+    return _pick(limit, None)
+
+
+def pick_log_or_question() -> tuple[Path, str]:
+    """Like ``pick_log``, and text typed into the menu starts a new conversation.
+
+    Returns the conversation and its first question, which is empty unless the
+    user typed one.
+    """
+    typed = _TypedQuestion()
+    logdir = _pick(20, typed)
+    if not typed.text:
+        return logdir, ""
+    from ..util.prompt import get_input
+
+    typed.add_waiting_input()
+    question = get_input("New conversation:", default=typed.text)
+    return logdir, question.strip() if isinstance(question, str) else ""
+
+
+def _pick(limit: int, typed: _TypedQuestion | None) -> Path:
     from ..logmanager import get_user_conversations
     from ..util import epoch_to_age
     from .main import get_logdir
@@ -44,6 +112,8 @@ def pick_log(limit: int = 20) -> Path:
         pick = None
 
     title = "New conversation or load previous? "
+    if typed is not None and pick is not None:
+        title += "Or type a question. "
     NEW_CONV = "New conversation"
     LOAD_MORE = "Load more"
 
@@ -72,9 +142,9 @@ def pick_log(limit: int = 20) -> Path:
             console.print(f"  {i}: {option}", markup=False)
         index = _ask_number(len(options))
     else:
-        _, index = pick(options, title)
-    if index == 0:
+        _, index = pick(options, title, quit_keys=typed)
+    if index <= 0:  # -1: typed a question
         return get_logdir("random")
     if index > len(convs):
-        return pick_log(limit + 100)
+        return _pick(limit + 100, typed)
     return get_logdir(convs[index - 1].id)

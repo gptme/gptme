@@ -871,8 +871,8 @@ def get_prompt_session() -> PromptSession:
     return _prompt_session
 
 
-def get_input(prompt: str) -> str | NotificationWake:
-    """Get input from user with completion support."""
+def get_input(prompt: str, default: str = "") -> str | NotificationWake:
+    """Get input from user with completion support, starting from ``default``."""
     global _saved_draft, _pending_wake
     # Check working directory and clear cache if needed
     check_cwd()
@@ -880,7 +880,7 @@ def get_input(prompt: str) -> str | NotificationWake:
     session = get_prompt_session()
     with _idle_lock:
         draft = _saved_draft
-    default = draft.text if draft is not None else ""
+    default = draft.text if draft is not None else default
 
     def pre_run() -> None:
         buf = session.default_buffer

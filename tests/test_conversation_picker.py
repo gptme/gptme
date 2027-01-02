@@ -1,12 +1,17 @@
 """The menu a bare ``gptme`` shows before the first prompt."""
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from gptme.cli.conversation_picker import pick_log
+from gptme.cli.conversation_picker import (
+    _TypedQuestion,
+    pick_log,
+    pick_log_or_question,
+)
 
 
 def make_convs(logs: Path, count: int) -> None:
@@ -31,7 +36,7 @@ def menus(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Fake the ``pick`` menu: record what is offered and choose the last entry once."""
     shown: list[list[str]] = []
 
-    def pick(options, title):
+    def pick(options, title, quit_keys=None):
         shown.append(options)
         index = len(options) - 1 if len(shown) == 1 else 0
         return options[index], index
@@ -91,3 +96,81 @@ def test_numbered_menu_without_pick(logs, monkeypatch, answers, opens_listed):
 
     assert list(left) == []
     assert (logdir.name == "conv-000") is opens_listed
+
+
+def test_choosing_from_the_menu_asks_nothing(logs, monkeypatch):
+    make_convs(logs, 2)
+    monkeypatch.setitem(
+        sys.modules,
+        "pick",
+        SimpleNamespace(pick=lambda options, title, quit_keys: (options[1], 1)),
+    )
+
+    logdir, question = pick_log_or_question()
+
+    assert logdir.name.startswith("conv-")
+    assert question == ""
+
+
+DOWN, ENTER, ESC = 258, 10, 27
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
+@pytest.mark.parametrize(
+    ("keys", "index", "text"),
+    [
+        # the text starts a new conversation, whatever its letters did before
+        (b"What", -1, "W"),
+        (b"just", -1, "ju"),
+        (b"kk ok", -1, "kk o"),
+        ("über".encode(), -1, "ü"),
+        ([DOWN, *b"jW"], -1, "jW"),
+        # moving and choosing works as before
+        ([ENTER], 0, ""),
+        ([*b"jj", ENTER], 2, ""),
+        ([*b"jjk", ENTER], 1, ""),
+        ([DOWN, DOWN, ENTER], 2, ""),
+        # Ctrl+Up, where the menu's library gets the single characters
+        ([ESC, *b"[1;5A", DOWN, ENTER], 1, ""),
+        ([ESC, *b"OP", DOWN, ENTER], 1, ""),
+        ([ESC, *b"What"], -1, "W"),
+    ],
+)
+def test_typing_into_the_menu(keys, index, text):
+    """A question typed into the menu vanished, and Enter opened an old chat."""
+    from unittest.mock import Mock
+
+    import pick
+
+    typed = _TypedQuestion()
+    picker = pick.Picker(["new", "old 1", "old 2"], quit_keys=typed)
+    screen = Mock()
+    screen.getmaxyx.return_value = (24, 80)
+    screen.getch.side_effect = list(keys)
+
+    assert picker.run_loop(screen, pick.Position(0, 0))[1] == index
+    assert typed.text == text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no pick on Windows")
+def test_typed_text_becomes_the_first_question(logs, monkeypatch):
+    make_convs(logs, 2)
+
+    def pick(options, title, quit_keys):
+        assert "type a question" in title
+        assert ord("W") in quit_keys
+        return None, -1
+
+    def get_input(prompt, default=""):
+        return default + " "
+
+    terminal, stdin = os.openpty()
+    os.write(terminal, "hat is\rnew, Zoë?\r".encode())
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: stdin))
+    monkeypatch.setitem(sys.modules, "pick", SimpleNamespace(pick=pick))
+    monkeypatch.setattr("gptme.util.prompt.get_input", get_input)
+
+    logdir, question = pick_log_or_question()
+
+    assert question == "What is\nnew, Zoë?"
+    assert not logdir.name.startswith("conv-")
