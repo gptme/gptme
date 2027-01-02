@@ -2161,6 +2161,37 @@ class TestPromptCancel:
         persisted = [call.args[0].content for call in log.append.call_args_list]
         assert persisted == ["go", *saved, INTERRUPT_CONTENT]
 
+    def test_reply_after_a_correction_starts_on_a_new_line(self, monkeypatch):
+        """Two replies without a tool call between them are not glued together."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+
+        agent, _ = _make_prompt_agent()
+        replies = iter(["All tests pass.", "```clarify\nWhich one?\n```"])
+        corrections = iter([Message("system", "No tool ran.", hide=True), None])
+
+        def fake_step(log, on_token=None, **kwargs):
+            reply = next(replies)
+            on_token(reply)
+            yield Message("assistant", reply)
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+        monkeypatch.setattr(
+            "gptme.acp.agent.correction_after_step", lambda *_: next(corrections)
+        )
+        _run(agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1"))
+
+        sent = "".join(
+            call.kwargs["update"].content.text
+            for call in agent._conn.session_update.call_args_list
+            if call.kwargs["update"].session_update == "agent_message_chunk"
+        )
+        assert sent == "All tests pass.\n```clarify\nWhich one?\n```"
+
     def test_cancel_drops_unsent_text_behind_an_earlier_failed_send(self, monkeypatch):
         """Unsent tokens of an earlier step don't make unsent ones look sent."""
         if not _import_acp():
@@ -5154,10 +5185,12 @@ def test_cancel_during_stalled_replay_is_bounded(
         ):
             loading = asyncio.create_task(agent.load_session("stalled"))
             await sending.wait()
-            await asyncio.wait_for(agent.cancel("stalled"), 0.5)
+            # Long enough for a busy CI runner, and shorter than the real send
+            # timeout (5 s), so a cancel that waits for that one still fails.
+            await asyncio.wait_for(agent.cancel("stalled"), 4)
             if failure == "transport":
                 release.set()
-            assert await asyncio.wait_for(loading, 0.5) is None
+            assert await asyncio.wait_for(loading, 4) is None
         assert cancelled_send.is_set()
         assert agent._registry.get("stalled") is None
         client.close.assert_called_once()

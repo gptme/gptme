@@ -50,9 +50,6 @@ jobs:
     outputs:
       # Core Python code changed (any gptme source, tests, deps, or docs read by tests)
       code: ${{ steps.filter.outputs.code }}
-      # LLM/API-related code changed (llm, acp, tools, agent, conftest), or a changed test file
-      # uses requires_api (the only tests the API job runs)
-      api-related: ${{ steps.filter.outputs.api-related == 'true' || steps.api-tests.outputs.hit == 'true' }}
       # Files the Windows path/config slice runs or depends on
       windows: ${{ steps.filter.outputs.windows }}
       # Files the macOS descriptor-walk slice runs or depends on
@@ -144,27 +141,6 @@ jobs:
             - 'docs/*'
             - 'docs/!(_*)/**'
             - 'README.md'
-          api-related:
-            - 'gptme/llm/**'
-            - 'gptme/acp/**'
-            - 'gptme/tools/**'
-            - 'gptme/agent/**'
-            - 'gptme/eval/**'
-            - 'gptme/chat.py'
-            - 'gptme/codeblock.py'
-            - 'gptme/message.py'
-            - 'gptme/prompts.py'
-            - 'gptme/session.py'
-            - 'gptme/executor.py'
-            # Only conftest (the requires_api fixtures), the shared helpers it loads
-            # (retry_compat, thread_leak, slow_budget, ...) and fixtures here: a changed test
-            # file counts when it uses requires_api (the "Detect changed tests that need API
-            # keys" step below).
-            - 'tests/!(test_)*.py'
-            - 'tests/fixtures/**'
-            - 'uv.lock'
-            - 'Makefile'
-            - '.github/workflows/test.yml'
           windows:
             - 'gptme/**'
             # conftest and the shared helpers it loads
@@ -219,17 +195,6 @@ jobs:
           changed-tests:
             - added|modified: 'tests/**/test_*.py'
             - added|modified: 'gptme/**/tests/test_*.py'
-    - name: Detect changed tests that need API keys
-      id: api-tests
-      if: github.event_name == 'pull_request'
-      env:
-        CHANGED_TESTS: ${{ steps.filter.outputs.changed-tests_files }}
-      run: |
-        hit=false
-        while IFS= read -r f; do
-          if [ -n "$f" ] && [ -f "$f" ] && grep -q 'requires_api' "$f"; then hit=true; fi
-        done < <(jq -r '.[]?' <<<"${CHANGED_TESTS:-[]}")
-        echo "hit=$hit" >> "$GITHUB_OUTPUT"
     # PRs run only the tests their change can affect; the merge queue, nightly and
     # manual runs still run all of them. ALL (any doubt, a change that reaches every
     # test, or the full-tests label) keeps the four shards. The label counts from the
@@ -369,7 +334,10 @@ jobs:
         fi
         echo "Shard ${SHARD}/${TOTAL_SHARDS}: $(wc -l < shard-files.txt) test files"
         rc=0
+        # Four workers on the runner's 4 vCPUs (2 cores) took 29% fewer runner minutes
+        # than two, over three runs each (ErikBjare/bob#2915).
         make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
+          PYTEST_WORKERS=4 \
           NO_COV_REPORT=1 \
           JUNIT_XML="junit-shard${SHARD}.xml" \
           PYTEST_SHARD_FILE="shard-files.txt" || rc=$?
@@ -847,20 +815,18 @@ jobs:
           tests/test_cli.py::test_help \
           tests/test_cli.py::test_version
 
-  # API tests: only run requires_api tests, across multiple cheap models
-  # Skipped on docs/config-only PRs to reduce API spend (~$30+/day in Haiku costs)
-  # Note: Anthropic tests route through OpenRouter (OPENROUTER_API_KEY) for cost controls
+  # API tests: only run requires_api tests, across multiple cheap models.
+  # No Claude row until the repository has a working direct Anthropic key (no Claude
+  # models through OpenRouter). The job blanks ANTHROPIC_API_KEY: no model here uses
+  # it, and a dead key made the start-of-session check skip every requires_api test,
+  # for every model.
   test-api:
     needs: changes
-    # Run nightly, or on ready (non-draft) PRs when API-related code
-    # changed (and not a fork). Drafts skip so review rounds cost no API or runners.
-    if: |
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
-      (
-        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') ||
-        (needs.changes.outputs.api-related == 'true' &&
-         (github.event.pull_request.head.repo.full_name == github.repository || github.event_name != 'pull_request'))
-      )
+    # Nightly and by hand only. The real-model tests did not run on PRs in practice
+    # (every one was skipped for months, see the key note below), and the first
+    # honest run has to show what they cost before they return to PRs. Bring them
+    # back to PRs only if a day of runs stays under 1 USD.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: API tests with ${{ matrix.model }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -869,13 +835,13 @@ jobs:
       # OpenRouter can treat omitted max_tokens as the model's full output ceiling,
       # which is wasteful and can exceed the CI account's credit budget.
       GPTME_MAX_TOKENS: "8192"
+      ANTHROPIC_API_KEY: ''
     continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - model: 'openai/gpt-6-luna'
-          - model: 'openrouter/anthropic/claude-haiku-4-5'
           # - model: 'openrouter/minimax/minimax-m2.5'  # disabled: too brittle (SSL errors, inconsistent stop reasons)
           #   experimental: true
 
@@ -916,6 +882,24 @@ jobs:
         max_attempts: 1  # favor pytest retries (mark with flaky)
         retry_wait_seconds: 10
         command: make test-api
+
+    # An all-skipped run exits 0. A skip for a used-up quota is fine for a single
+    # test; a run where nothing executed means the job checked nothing.
+    - name: Fail if no API test ran
+      run: |
+        python3 - <<'PY'
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+        if not Path("junit.xml").is_file():
+            raise SystemExit("API test report junit.xml is missing; check the test step output")
+        root = ET.parse("junit.xml").getroot()
+        suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+        total = sum(int(s.get("tests", 0)) for s in suites)
+        skipped = sum(int(s.get("skipped", 0)) for s in suites)
+        print(f"{total} collected, {skipped} skipped")
+        if total - skipped == 0:
+            raise SystemExit("No requires_api test ran: every one was skipped")
+        PY
 
     - name: Upload coverage reports to Codecov
       if: ${{ !cancelled() }}

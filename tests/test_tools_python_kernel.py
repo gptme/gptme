@@ -7,6 +7,7 @@ therefore slower than the in-process tests.
 """
 
 import os
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -256,6 +257,39 @@ def test_drain_keeps_text_printed_before_an_interrupt(backend):
         backend._kc = None
     assert partial.stdout == "late\n"
     assert partial.stderr == "warning\n"
+
+
+@pytest.mark.parametrize("draining", [False, True])
+def test_stop_keeps_the_text_that_arrives_in_the_same_moment(
+    backend, monkeypatch, draining
+):
+    """A stop right after a message left the socket must not drop its text."""
+    from gptme.util.interrupt import raise_in_thread
+
+    def receive(timeout):
+        raise_in_thread(threading.get_ident(), KeyboardInterrupt)
+        return {
+            "msg_type": "stream",
+            "parent_header": {"msg_id": "cell"},
+            "content": {"name": "stdout", "text": "PARTIAL\n"},
+        }
+
+    monkeypatch.setattr(backend, "_ensure_started", lambda: None)
+    monkeypatch.setattr(backend, "_exec_silent", lambda *args, **kwargs: None)
+    backend._kc = Mock()
+    backend._kc.execute.return_value = "cell"
+    backend._kc.get_iopub_msg.side_effect = receive
+    backend._active_execute_msg_id = "cell"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            if draining:
+                backend._drain_until_idle()
+            else:
+                backend.execute("print('PARTIAL')", timeout=5)
+        assert backend.partial_output().stdout == "PARTIAL\n"
+    finally:
+        backend._kc = None
+        backend._active_execute_msg_id = None
 
 
 @pytest.mark.slow
@@ -1360,6 +1394,49 @@ def test_ensure_started_falls_back_to_default_when_uv_launch_fails(
     assert captured[0][:2] == ["/usr/bin/uv", "run"]
     assert captured[1][0] != "/usr/bin/uv"
     assert "ipykernel_launcher" in captured[1]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("times", [1, 2])
+def test_kernel_starts_again_when_another_program_took_its_port(
+    monkeypatch, backend, times
+):
+    """The kernel opens its ports a second after they were picked, so one can be gone."""
+    import socket
+
+    from jupyter_client.provisioning import LocalProvisioner
+
+    monkeypatch.setattr(
+        KernelBackend, "_find_project_python", staticmethod(lambda: None)
+    )
+    monkeypatch.setattr(KernelBackend, "_is_uv_project", staticmethod(lambda: False))
+    real_launch = LocalProvisioner.launch_kernel
+    taken: list[socket.socket] = []
+    ports = []
+
+    async def launch(self, cmd, **kwargs):
+        ports.append(self.parent.shell_port)
+        if len(taken) < times:
+            other = socket.socket()
+            taken.append(other)
+            other.bind(("127.0.0.1", self.parent.shell_port))
+            other.listen()
+        return await real_launch(self, cmd, **kwargs)
+
+    monkeypatch.setattr(LocalProvisioner, "launch_kernel", launch)
+    try:
+        if times == 1:
+            assert backend.execute("1 + 1").result_text == "2"
+        else:
+            # It gives up after the second start, and leaves nothing behind.
+            with pytest.raises(RuntimeError, match="Kernel failed to start"):
+                backend.execute("1 + 1")
+            assert backend._kc is None
+    finally:
+        for other in taken:
+            other.close()
+    assert len(ports) == 2
+    assert ports[0] != ports[1]
 
 
 @pytest.mark.slow

@@ -2143,6 +2143,8 @@ class GptmeAgent:
                         step_log.append(correction)
                         response_msgs.append(correction)
                         turn.completed = list(response_msgs)
+                        # No tool call separates the two replies for the client.
+                        batch_buffer.append("\n")
                         continue
 
                     assistant_content = next(

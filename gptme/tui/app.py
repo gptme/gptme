@@ -84,6 +84,7 @@ from ..config import ChatConfig, get_config
 from ..constants import (
     DECLINED_CONTENT,
     INTERRUPT_CONTENT,
+    LLM_REQUEST_FAILED_PREFIX,
     color_to_hex,
     configured_role_color,
 )
@@ -6475,6 +6476,13 @@ class GptmeApp(App):
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
             reason = describe_provider_failure(e)
+            if partial := save_partial_reply(manager, e):
+                self.call_from_thread(self._on_step_message, partial)
+                # As in the CLI. Without it the half reply would count as the
+                # answer, and an empty Enter could not try again.
+                manager.append(
+                    Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}")
+                )
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set():
