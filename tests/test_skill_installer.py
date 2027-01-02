@@ -100,6 +100,15 @@ class TestValidateSkill:
         errors = validate_skill(skill_dir)
         assert errors == []
 
+    def test_divider_in_description(self, skill_dir: Path):
+        path = skill_dir / "SKILL.md"
+        path.write_text(
+            path.read_text().replace(
+                "A test skill for unit testing", '"Use --- as a Markdown divider"'
+            )
+        )
+        assert validate_skill(skill_dir) == []
+
     def test_valid_skill_from_file(self, skill_dir: Path):
         errors = validate_skill(skill_dir / "SKILL.md")
         assert errors == []

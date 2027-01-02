@@ -344,6 +344,12 @@ _FRONTMATTER_RE = re.compile(
 _OPENING_FENCE_RE = re.compile(rf"\A{_FENCE}(?:\r?\n|\Z)")
 
 
+def extract_frontmatter(content: str) -> str | None:
+    """Return the YAML between complete fence lines, or None if absent."""
+    fence = _FRONTMATTER_RE.match(content.removeprefix("\ufeff"))
+    return fence.group(1) if fence else None
+
+
 def has_frontmatter_fence(content: str) -> bool:
     """Whether ``content`` opens with a frontmatter fence line (BOM ignored)."""
     return _OPENING_FENCE_RE.match(content.removeprefix("\ufeff")) is not None

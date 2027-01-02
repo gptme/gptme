@@ -299,6 +299,20 @@ class TestCheckLessons:
             r.status == "pass" and "1 lessons" in r.message for r in report.results
         )
 
+    def test_lesson_with_bom_and_divider(self, workspace: Path):
+        lessons = workspace / "lessons"
+        lessons.mkdir()
+        (lessons / "markdown.md").write_text(
+            '\ufeff---\nname: markdown\ndescription: "Use --- as a divider"\n---\n# Markdown\n',
+            encoding="utf-8",
+        )
+        report = DoctorReport()
+        check_lessons(workspace, report)
+        assert any(
+            r.status == "pass" and "valid frontmatter" in r.message
+            for r in report.results
+        )
+
     def test_missing_frontmatter(self, workspace: Path):
         lessons_dir = workspace / "lessons"
         lessons_dir.mkdir()
