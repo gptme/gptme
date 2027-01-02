@@ -300,6 +300,15 @@ def error_text(error: BaseException) -> str:
     return without_sent_key(str(error), getattr(error, PROVIDER_ATTR, ""), error)
 
 
+def _provider_text(error: BaseException) -> str:
+    """What the provider said, without the key: some servers repeat it."""
+    return without_sent_key(
+        _describe_serialized_body(error) or str(error),
+        getattr(error, PROVIDER_ATTR, ""),
+        error,
+    )
+
+
 def is_rejected_credentials(error: BaseException) -> bool:
     """Whether a provider refused the key or sign-in (see ``tag_provider``)."""
     provider = getattr(error, PROVIDER_ATTR, None)
@@ -445,7 +454,7 @@ def describe_missing_model(error: BaseException) -> str | None:
     advice = (
         f"{provider} may have retired {name}, or your account can't use it. "
         f"Choose another model, {example} (/model in a chat, -m at the start).\n"
-        f"{_describe_serialized_body(error) or text}"
+        f"{_provider_text(error)}"
     )
     config = get_config()
     saved = config.user.models.default or config.get_env("MODEL")
@@ -470,7 +479,7 @@ def describe_out_of_memory(error: BaseException) -> str | None:
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
         "own instructions need about 11000 tokens of it.\n"
-        f"{_describe_serialized_body(error) or error}"
+        f"{_provider_text(error)}"
     )
 
 
@@ -482,6 +491,5 @@ def describe_provider_failure(error: BaseException) -> str:
         or describe_rejected_credentials(error)
         or describe_missing_model(error)
         or describe_out_of_memory(error)
-        or _describe_serialized_body(error)
-        or str(error)
+        or _provider_text(error)
     )
