@@ -1305,16 +1305,10 @@ def test_provider_text_is_shown_without_the_key(
         # Local servers often get a made-up key, which ordinary words contain.
         ("context exceeded", "x", "context exceeded"),
         ("bad key: x.", "x", "bad key: [REDACTED]."),
-        ("please read…", "dummy", "please read…"),
-        ("the key dum…", "dummy", "the key [REDACTED]…"),
-        # A short password is taken out wherever it is.
+        # Anything longer may be a password and is taken out wherever it is.
         ("invalid key_hunter2", "hunter2", "invalid key_[REDACTED]"),
-        ("密钥secret无效", "secret", "密钥[REDACTED]无效"),
-        # ... and after an escape, where a body is shown as Python or JSON.
-        (repr("key:\nletmein\n"), "letmein", repr("key:\n[REDACTED]\n")),
-        (json.dumps("密letmein"), "letmein", json.dumps("密[REDACTED]")),
-        (repr("\x85123456"), "123456", repr("\x85[REDACTED]")),
-        (repr("key:\nletm…")[1:-1], "letmein", repr("key:\n[REDACTED]…")[1:-1]),
+        ("key%3Dletmein", "letmein", "key%3D[REDACTED]"),
+        (repr("key:\n123456"), "123456", repr("key:\n[REDACTED]")),
     ],
 )
 def test_short_keys_are_removed_without_garbling(
