@@ -1,0 +1,137 @@
+"""Small CLI and config faults, each walked through the real commands."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import tomlkit
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX pipes and sh")
+
+
+def _run(
+    tmp_path: Path, module: str, *args: str, config: str = "", stdin: str = "", cwd=None
+) -> subprocess.CompletedProcess[str]:
+    home = tmp_path / "home"
+    path = home / ".config/gptme/config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if config:
+        path.write_text(config)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "TERM": "dumb",
+    }
+    return subprocess.run(
+        [str(Path(sys.executable).parent / module), *args],
+        env=env,
+        cwd=cwd or tmp_path,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("args", [["list"], ["search", "foo"], ["read", "nope"]])
+def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str]):
+    mark = tmp_path / "started"
+    script = json.dumps(f"touch {mark}; sleep 1")
+    config = (
+        '[mcp]\nenabled = true\n[[mcp.servers]]\nname = "slow"\n'
+        f'command = "sh"\nargs = ["-c", {script}]\n'
+    )
+    _run(tmp_path, "gptme-util", "chats", *args, config=config)
+    assert not mark.exists()
+
+
+def test_init_keeps_a_config_in_dot_github(tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    (repo / ".github/gptme.toml").write_text('prompt = "MARKER"\n')
+    result = _run(tmp_path, "gptme-init", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert "Kept .github/gptme.toml" in result.stdout
+    assert not (repo / "gptme.toml").exists()
+
+
+def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
+    pytest.importorskip("flask")
+    result = _run(tmp_path, "gptme-server", "serve", "--port", "23877", config="[env\n")
+    assert result.returncode == 1
+    assert "Invalid config" in result.stderr
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+SERVERS = """\
+# top
+[mcp]
+enabled = true
+
+# about a
+[[mcp.servers]]
+name = "a"
+command = "true"
+args = [
+  "[x]",
+]
+
+[mcp.servers.env]
+K = "1"
+
+[[mcp.servers]]
+name = "b"  # inline
+command = "true"
+# still about b
+
+# My providers: ask Anna for the key
+[[providers]]
+name = "local"
+base_url = "http://localhost:1"
+"""
+
+
+@pytest.mark.parametrize("names", [["a"], ["b"], ["a", "b"], ["b", "a"]])
+def test_mcp_remove_keeps_the_next_sections_comment(tmp_path: Path, names: list[str]):
+    config = SERVERS
+    for name in names:
+        result = _run(tmp_path, "gptme-util", "mcp", "remove", name, config=config)
+        assert result.returncode == 0, result.stderr
+        config = ""
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert "\n\n# My providers: ask Anna for the key\n[[providers]]\n" in text
+    assert ("# still about b" in text) is ("b" not in names)
+    data = tomlkit.parse(text).unwrap()
+    left = [s["name"] for s in data["mcp"].get("servers", [])]
+    assert left == [n for n in "ab" if n not in names]
+    assert data["mcp"]["enabled"] is True
+    assert data["providers"][0]["name"] == "local"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        # Lines in a string or list that look like a header, and an inline list
+        '[[mcp.servers]]\nname = "a"\ncommand = "true"\nargs = ["""\n[x]\n"""]\n[env]\nA = "1"\n',
+        '[env]\nA = "1"\n[mcp]\nservers = [{name = "a", command = "true"}]\n',
+    ],
+)
+def test_mcp_remove_falls_back_when_lines_mislead(tmp_path: Path, config: str):
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", "a", config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    data = tomlkit.parse(text).unwrap()
+    assert not data.get("mcp", {}).get("servers")
+    assert data["env"] == {"A": "1"}
+
+
+@pytest.mark.parametrize(("stdin", "hint"), [("Traceback: boom\n", True), ("", False)])
+def test_piped_text_a_command_did_not_read_gets_a_hint(
+    tmp_path: Path, stdin: str, hint: bool
+):
+    result = _run(tmp_path, "gptme", "-n", "tools", stdin=stdin)
+    assert ("gptme -- tools" in result.stderr) is hint

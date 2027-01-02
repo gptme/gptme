@@ -266,3 +266,22 @@ def read_stdin(wait: bool = False) -> str:
         notice.join()
 
     return _decode(b"".join(parts))
+
+
+def piped_text_left() -> bool:
+    """Whether text piped to stdin was never read. Doesn't read any of it."""
+    if os.name != "posix":
+        return False
+    import array
+    import fcntl
+    import termios
+
+    try:
+        fd = sys.stdin.fileno()
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            return False
+        waiting = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, waiting)
+    except (AttributeError, OSError, ValueError):
+        return False  # no stdin, or a replaced one
+    return waiting[0] > 0
