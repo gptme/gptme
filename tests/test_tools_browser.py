@@ -1004,6 +1004,47 @@ class TestPdfToImages:
 
         assert mock_convert.called
         assert len(result) == 1
+        assert pdf_file.read_bytes() == b"%PDF-fake"
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["success", "failure"])
+    @patch("gptme.tools.browser._request_allowlisted")
+    @patch("gptme.tools.browser._convert_with_pdftoppm")
+    @patch("gptme.tools.browser._has_pdftoppm", return_value=True)
+    def test_download_cleanup(
+        self,
+        _: MagicMock,
+        mock_convert: MagicMock,
+        request_pdf: MagicMock,
+        tmp_path: Path,
+        fails: bool,
+    ) -> None:
+        from gptme.tools.browser import pdf_to_images
+
+        original = tmp_path / "input.pdf"
+        original.write_bytes(b"my own file")
+        request_pdf.return_value.content = b"%PDF-download"
+
+        def convert(
+            pdf: Path, prefix: Path, pages: tuple[int, int] | None, dpi: int
+        ) -> list[Path]:
+            assert pdf.read_bytes() == b"%PDF-download"
+            if fails:
+                raise RuntimeError("conversion failed")
+            return self._write_mock_pdf_page(pdf, prefix, pages, dpi)
+
+        mock_convert.side_effect = convert
+        url = "https://example.com/doc.pdf"
+        if fails:
+            with pytest.raises(RuntimeError, match="conversion failed"):
+                pdf_to_images(url, output_dir=tmp_path)
+            assert list(tmp_path.iterdir()) == [original]
+        else:
+            images = pdf_to_images(url, output_dir=tmp_path)
+            assert images == [tmp_path / "page-1.png"]
+            assert set(tmp_path.iterdir()) == {original, *images}
+
+        assert original.read_bytes() == b"my own file"
+        assert not mock_convert.call_args.args[0].exists()
 
     @patch("gptme.tools.browser._convert_with_imagemagick")
     @patch("gptme.tools.browser._has_imagemagick", return_value=True)
@@ -1051,6 +1092,7 @@ class TestPdfToImages:
         pdf_to_images("https://example.com/doc.pdf", output_dir=tmp_path)
 
         mock_requests.Session.return_value.request.assert_called_once()
+        assert not list(tmp_path.iterdir())
 
     @patch("gptme.tools.browser.requests")
     @patch("gptme.tools.browser._convert_with_pdftoppm")

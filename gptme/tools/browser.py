@@ -321,12 +321,21 @@ def pdf_to_images(
             raise RuntimeError(
                 f"HTTP error {response.status_code} downloading PDF from: {url_or_path}"
             ) from e
-        pdf_path = output_dir / "input.pdf"
-        pdf_path.write_bytes(response.content)
-    else:
-        pdf_path = workspace / Path(url_or_path).expanduser()
-        if not pdf_path.exists():
-            raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+        with tempfile.TemporaryDirectory(prefix="pdf_download_") as download:
+            pdf_path = Path(download) / "input.pdf"
+            pdf_path.write_bytes(response.content)
+            return _convert_pdf_to_images(pdf_path, output_dir, pages, dpi)
+
+    pdf_path = workspace / Path(url_or_path).expanduser()
+    if not pdf_path.exists():
+        raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+    return _convert_pdf_to_images(pdf_path, output_dir, pages, dpi)
+
+
+def _convert_pdf_to_images(
+    pdf_path: Path, output_dir: Path, pages: tuple[int, int] | None, dpi: int
+) -> list[Path]:
+    import tempfile
 
     output_prefix = output_dir / "page"
 
