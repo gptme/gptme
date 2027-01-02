@@ -6417,6 +6417,8 @@ class GptmeApp(App):
             error_type = type(e).__name__
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
+            if partial := save_partial_reply(manager, e):
+                self.call_from_thread(self._on_step_message, partial)
             reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
