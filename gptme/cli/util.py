@@ -1036,7 +1036,6 @@ def _walk_directory(
     ignore_case: bool | None = None,
 ) -> None:
     from rich.filesize import decimal
-    from rich.markup import escape
     from rich.text import Text
 
     if max_depth is not None and depth > max_depth:
@@ -1056,7 +1055,7 @@ def _walk_directory(
                 if is_dir:
                     style = "dim" if path.name.startswith("__") else ""
                     branch = tree.add(
-                        f"[bold magenta][link file://{path}]{escape(path.name)}/",
+                        Text(f"{path.name}/", "bold magenta"),
                         style=style,
                         guide_style=style,
                     )
@@ -1072,13 +1071,12 @@ def _walk_directory(
                 else:
                     text = Text(path.name, "green")
                     text.highlight_regex(r"\..*$", "bold red")
-                    text.stylize(f"link file://{path}")
                     text.append(f" ({decimal(path.stat().st_size)})", "blue")
                     tree.add(text)
             except OSError as e:
-                tree.add(f"[red]{path.name} [Error: {e}]")
+                tree.add(Text(f"{path.name} [Error: {e}]", "red"))
     except (PermissionError, OSError) as e:
-        tree.add(f"[red][Error: {e}]")
+        tree.add(Text(f"[Error: {e}]", "red"))
 
 
 @context.command("git")
@@ -1122,6 +1120,7 @@ def context_git():
 def context_tree(path: str, max_depth: int):
     """Print workspace directory tree (respects .gitignore)."""
     from rich.console import Console
+    from rich.text import Text
     from rich.tree import Tree
 
     root = Path(path)
@@ -1134,7 +1133,7 @@ def context_tree(path: str, max_depth: int):
         _IgnoreRule(pattern=".git", negated=False, dir_only=False, anchored=False)
     )
     abs_path = os.path.abspath(path)
-    tree = Tree(abs_path, guide_style="bold bright_blue")
+    tree = Tree(Text(abs_path), guide_style="bold bright_blue")
     _walk_directory(root, tree, rules, max_depth, root=root, ignore_case=ignore_case)
     buffer = io.StringIO()
     console = Console(file=buffer, force_terminal=False, color_system=None)
