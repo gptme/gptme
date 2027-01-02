@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
@@ -424,7 +425,8 @@ def test_a_fresh_redirect_is_not_the_shells_already_read_copy(
     The shell's descriptor can sit at EOF while gptme's new open is still at
     the start. Same inode, different offset: the log was not left for a loop,
     and that holds without kcmp too. Bash opens a command's own redirect in
-    the child, so its fd 0 is still the copy it read.
+    the child, so its fd 0 is still the copy it read. Dash opens that redirect
+    in the shell; see ``test_dash_already_read_stdin_with_a_fresh_redirect_stays_uncertain``.
     """
     log = tmp_path / "err.log"
     log.write_text("Traceback: boom\n")
@@ -433,6 +435,34 @@ def test_a_fresh_redirect_is_not_the_shells_already_read_copy(
     result = _shell_with_file_stdin(tmp_path, "/bin/bash", script, log)
     assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
     assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/dash").exists(), reason="needs dash")
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_dash_already_read_stdin_with_a_fresh_redirect_stays_uncertain(
+    tmp_path: Path, kcmp: bool
+):
+    """`cat >/dev/null; gptme explain <err.log` under dash, whose stdin is err.log.
+
+    Dash opens the redirect in the shell: fd 0 is a fresh open at offset 0 and
+    fd 10 holds the copy ``cat`` already read, at EOF. A whole-loop redirect
+    whose previous stdin was that same file at EOF has those same descriptors
+    (see ``test_a_whole_loop_redirect_after_the_shell_read_the_file_still_runs``),
+    so dash cannot prove the command owns the text. The note keeps exit 0.
+    """
+    log = tmp_path / "err.log"
+    log.write_text("Traceback: boom\n")
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = (
+        f"cat >/dev/null; {gptme} -n explain < {shlex.quote(str(log))} "
+        ">/dev/null; echo rc=$?"
+    )
+    result = _shell_with_file_stdin(tmp_path, "/bin/dash", script, log)
+    both = result.stdout + result.stderr
+    assert result.stdout.split() == ["rc=0"], both
+    assert "Note: 'explain' is a gptme command" in result.stderr
+    assert "Error:" not in result.stderr
 
 
 def _gptme_command(tmp_path: Path, *, kcmp: bool) -> str:
@@ -535,6 +565,33 @@ def test_a_redirect_of_the_whole_loop_keeps_the_loop_running(
         f"done < {shlex.quote(str(lines))}; echo end"
     )
     result = _shell_with_file_stdin(tmp_path, shell, script, lines)
+    assert result.stdout.split() == ["rc=0"] * 3 + ["end"], (
+        result.stdout + result.stderr
+    )
+    assert "Error:" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/dash").exists(), reason="needs dash")
+@pytest.mark.parametrize("kcmp", [True, False])
+def test_a_whole_loop_redirect_after_the_shell_read_the_file_still_runs(
+    tmp_path: Path, kcmp: bool
+):
+    """A consumed previous stdin does not make the loop's redirect gptme's.
+
+    ``cat >/dev/null; while gptme explain; do read x; done <lines.txt`` leaves
+    fd 10 at EOF and fd 0 at offset 0, the same picture as dash's
+    ``cat >/dev/null; gptme explain <lines.txt``. Failing the command would
+    skip the loop body. The first iteration may note the uncertainty.
+    """
+    lines = tmp_path / "lines.txt"
+    lines.write_text("a\nb\n")
+    gptme = _gptme_command(tmp_path, kcmp=kcmp)
+    script = (
+        f"cat >/dev/null; while {gptme} -n explain >/dev/null; do echo rc=0; "
+        f"read x || break; done < {shlex.quote(str(lines))}; echo end"
+    )
+    result = _shell_with_file_stdin(tmp_path, "/bin/dash", script, lines)
     assert result.stdout.split() == ["rc=0"] * 3 + ["end"], (
         result.stdout + result.stderr
     )
@@ -868,16 +925,27 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
     )
     os.close(read_end)
     os.close(signal_write)
+    entered = False
+    stalled = False
     try:
-        # EOF here means gptme exited without ever waiting.
+        # EOF means gptme exited without waiting. A read of stdin before the
+        # grace select blocks forever while write_end is still open, so this
+        # wait is bounded: that regression fails here instead of hanging the
+        # job, and communicate() below is actually reached.
         with os.fdopen(signal_read, "rb") as signal:
-            entered = signal.read(1) == b"w"
+            ready, _, _ = select.select([signal], [], [], 30)
+            if ready:
+                entered = signal.read(1) == b"w"
+            else:
+                stalled = True
+                proc.kill()
         if entered:
             os.write(write_end, b"Traceback: boom\n")
     finally:
         os.close(write_end)
     _stdout, stderr = proc.communicate(timeout=60)
     err = stderr.decode()
+    assert not stalled, f"still running after 30s without the grace wait\n{err}"
     assert entered, f"exited {proc.returncode} without the grace wait\n{err}"
     assert proc.returncode == 2, err
     assert "Error: 'explain' is a gptme command" in err

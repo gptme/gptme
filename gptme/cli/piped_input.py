@@ -447,8 +447,11 @@ def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool | 
     # `gptme explain <err.log` in dash, or a redirect of a whole loop in any
     # shell (`while gptme explain; do read x; done <lines.txt`), which reads
     # the file after gptme. Dash applies both in the shell itself, and its
-    # descriptors look the same in both, so neither owner is proved. (Bash
-    # applies a command's own redirect in the child; kcmp above proves that.)
+    # descriptors look the same in both, so neither owner is proved. fd 10
+    # sitting at EOF does not break the tie: `cat >/dev/null; gptme explain
+    # <err.log` and a whole-loop redirect whose previous stdin was that file,
+    # already consumed, leave the same picture. (Bash applies a command's own
+    # redirect in the child; the offset check above proves that.)
     if child == 0 and _saved_stdin_is_another_open(pid, stdin, fd):
         return None
     # Equal offsets alone cannot distinguish independent opens. Preserve the
