@@ -1005,9 +1005,10 @@ async def _rendered(widget: Widget, markdowns: Sequence[Awaitable[object]]) -> N
     Ends early if the widget is removed, e.g. by a redraw of the chat: what it
     waits for never comes then, and later messages would stay hidden meanwhile.
     """
+    rendered = asyncio.gather(*markdowns)
 
     async def settled() -> None:
-        await asyncio.gather(*markdowns)
+        await rendered
         height = -1
         while widget.outer_size.height != height:
             height = widget.outer_size.height
@@ -1019,6 +1020,7 @@ async def _rendered(widget: Widget, markdowns: Sequence[Awaitable[object]]) -> N
             await asyncio.wait([waiting], timeout=0.05)
     finally:
         waiting.cancel()
+        rendered.cancel()
 
 
 def _stage(widget: Widget) -> None:

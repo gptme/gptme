@@ -1,6 +1,7 @@
 """The TUI compacts, runs end-of-turn hooks and shows command output as `gptme` does."""
 
 import asyncio
+import gc
 import importlib
 import os
 import time
@@ -473,6 +474,16 @@ async def test_redraw_does_not_hide_what_comes_next(make_app, monkeypatch, remov
         app._rebuild_chat()
         app._show_info("shown next")
         await _until(pilot, lambda: "shown next" in _screen(app))
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_removed_message_ends_without_a_warning(recwarn):
+    tui = importlib.import_module("gptme.tui.app")
+    removed = tui.InfoMessage("x")
+    await asyncio.wait_for(tui._rendered(removed, [asyncio.Event().wait()]), 5)
+    await asyncio.sleep(0.01)  # the cancelled tasks end
+    gc.collect()
+    assert not [w for w in recwarn if "never awaited" in str(w.message)]
 
 
 @pytest.mark.asyncio
