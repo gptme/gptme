@@ -1428,6 +1428,73 @@ def test_plain_resume_of_an_edited_profile_does_not_blame_the_env(tmp_path):
     assert "NEW-RULES" not in sent
 
 
+@pytest.mark.slow
+def test_edited_profile_on_a_prompt_that_kept_its_tool_stamp_can_be_replaced(
+    tmp_path,
+):
+    """A 0.41.3 prompt has ``prompt_tool_format`` and no profile stamp.
+
+    A plain resume after an edit says to use ``--agent-profile`` of that
+    name. That has to replace the prompt: the tool stamp is not the profile
+    stamp, and the old instructions would otherwise stay.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=False)
+    rows = _log_rows(tmp_path)
+    assert rows[0]["metadata"]["prompt_tool_format"]
+    assert "prompt_profile" not in rows[0]["metadata"]
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "NEW-RULES"\n'
+    )
+
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "--agent-profile custom" in _said(plain)
+
+    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "NEW-RULES" in context
+    assert "OLD-RULES" not in context
+
+
+@pytest.mark.slow
+def test_shortened_profile_on_an_old_prompt_is_replaced(tmp_path):
+    """A shorter edit is still inside the old section. ``--agent-profile`` of
+    that name replaces it, instead of leaving the deleted text in the prompt."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "RULE PLUS"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "RULE"\n'
+    )
+
+    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "RULE" in context
+    assert "PLUS" not in context
+
+
 def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
     tmp_path, caplog
 ):

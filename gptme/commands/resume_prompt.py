@@ -527,23 +527,43 @@ def _edited_profile_left_in_unstamped_prompt(
 ) -> bool:
     """Whether an unmarked prompt still holds an older copy of profile ``name``.
 
-    The current instructions are a different string, and the prompt has no
-    ``prompt_profile_text`` with which to take the old copy out. The header
-    has to be there too: a prompt that never held this profile is not edited.
+    Unmarked means no ``prompt_profile``. A 0.41.3 prompt can still carry
+    ``prompt_tool_format``, and that stamp does not mark the section.
+    The current instructions differ from the section in the prompt, including
+    an edit that only shortens it. The header has to be there too: a prompt
+    that never held this profile is not edited.
     """
     from ..profiles import get_profile  # fmt: skip
 
     profile = get_profile(name)
     if profile is None or not profile.system_prompt:
         return False
-    if any("prompt_tool_format" in (m.metadata or {}) for m in log):
+    if any("prompt_profile" in (m.metadata or {}) for m in log):
         return False
+    for msg in _leading_system_messages(log):
+        if not isinstance(msg.content, str):
+            continue
+        body = _embedded_profile_body(msg.content, name)
+        if body is not None and body != profile.system_prompt:
+            return True
+    return False
+
+
+def _embedded_profile_body(content: str, name: str) -> str | None:
+    """The text under this profile's header, through the next joined section.
+
+    A shorter edit is still contained in the old section, so checking whether
+    the new text occurs anywhere in the message would miss it.
+    """
     header = f"# Agent Profile: {name}\n\n"
-    current = header + profile.system_prompt
-    return any(
-        isinstance(m.content, str) and header in m.content and current not in m.content
-        for m in _leading_system_messages(log)
-    )
+    start = content.find(header)
+    if start < 0:
+        return None
+    rest = content[start + len(header) :]
+    cut = rest.find("\n\n# ")
+    if cut >= 0:
+        rest = rest[:cut]
+    return rest
 
 
 def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
