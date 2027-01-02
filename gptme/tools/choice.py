@@ -14,7 +14,7 @@ from .base import (
 )
 
 instructions = """
-The options can be provided as a question on the first line and each option on a separate line.
+The options can be provided as a question on the first line (with ``?``, or ending in ``:``) and each option on a separate line.
 When using the ``options`` keyword argument, options may also be comma-separated.
 
 The tool will present an interactive menu allowing the user to select an option using arrow keys and Enter, or by typing the number of the option.
@@ -63,22 +63,61 @@ Run tests''',
 """.strip()
 
 
+_LIST_MARKER = re.compile(r"(?:\d+[.)]|[-*•])\s+")
+# Not one inside a word, as in a URL or a pattern.
+_QUESTION_MARK = re.compile(r"\?(?=[\s*_]|$)|？")
+
+
+def _split_question(lines: list[str]) -> tuple[str | None, list[str]]:
+    """Split off the first line if it is the question, not an option.
+
+    It is if it reads like one ("Which database?", "Which one? (pick one)",
+    "Pick a database:", also in bold or with full-width punctuation), or if
+    only the lines after it are list items. Short colon labels such as ``C:``
+    stay options; a phrase that ends in ``:`` is still the question when the
+    options are labels like ``C:``, but not when a later line is such a phrase
+    too ("Option A:", "Option B:").
+    """
+    if not lines:
+        return None, []
+    first, rest = lines[0], lines[1:]
+    core = first.rstrip("*_ ")
+    ends = [line.rstrip("*_ ")[-1:] for line in lines]
+    is_question = core.endswith(("?", "？")) or (
+        bool(rest)
+        and (
+            bool(_QUESTION_MARK.search(core))
+            or (
+                ends[0] in (":", "：")
+                and (
+                    all(end not in (":", "：") for end in ends[1:])
+                    or (
+                        len(core.split()) > 1
+                        and not any(
+                            len(line.split()) > 1
+                            for line, end in zip(rest, ends[1:])
+                            if end in (":", "：")
+                        )
+                    )
+                )
+            )
+        )
+    )
+    is_list_heading = (
+        bool(rest)
+        and not _LIST_MARKER.match(first)
+        and all(_LIST_MARKER.match(line) for line in rest)
+    )
+    if is_question or is_list_heading:
+        return first, rest
+    return None, lines
+
+
 def parse_options_from_content(content: str) -> tuple[str | None, list[str]]:
     """Parse options from content, returning (question, options)."""
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
 
-    if not lines:
-        return None, []
-
-    # If first line ends with '?', treat it as the question
-    if lines[0].endswith("?"):
-        question = lines[0]
-        options = lines[1:]
-    else:
-        question = None
-        options = lines
-
-    return question, options
+    return _split_question(lines)
 
 
 def parse_options_from_kwargs(kwargs: dict[str, str]) -> tuple[str | None, list[str]]:
@@ -88,9 +127,7 @@ def parse_options_from_kwargs(kwargs: dict[str, str]) -> tuple[str | None, list[
     separator = "\n" if "\n" in options_str else ","
     options = [opt.strip() for opt in options_str.split(separator) if opt.strip()]
     if not question:
-        if options and options[0].endswith("?"):
-            question = options[0]
-            options = options[1:]
+        question, options = _split_question(options)
     elif options and options[0] == question.strip():
         # Models often pass the question and repeat it as the first line of
         # ``options`` (the content-block form); it is not a selectable option.
