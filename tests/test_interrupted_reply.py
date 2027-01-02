@@ -308,6 +308,61 @@ def test_only_the_last_attempt_is_kept(tmp_path: Path, monkeypatch, attempts, sa
     assert [m.content for m in log[1:-1]] == ([saved] if saved else [])
 
 
+def _break_off_then_stop_in_the_wait(monkeypatch, *chunks: str) -> None:
+    """The connection drops, and Ctrl+C comes while gptme waits to try again."""
+
+    def wait(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", wait)
+    _stream_then_stop(
+        monkeypatch,
+        *chunks,
+        error=httpx.RemoteProtocolError("peer closed connection"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("chunks", "saved"),
+    [
+        (("Once upon a time",), "Once upon a time" + INTERRUPTED_SUFFIX),
+        ((), None),
+    ],
+)
+def test_ctrl_c_before_a_retry_keeps_shown_text(
+    tmp_path: Path, monkeypatch, chunks, saved
+):
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    _break_off_then_stop_in_the_wait(monkeypatch, *chunks)
+
+    assert chat._process_message_conversation(manager, True, "markdown", MODEL)
+
+    log = LogManager.load(tmp_path, lock=False).log
+    expected = ["a story", *([saved] if saved else []), INTERRUPT_CONTENT]
+    assert [m.content for m in log if not m.hide] == expected
+
+
+@pytest.mark.asyncio
+async def test_tui_ctrl_c_before_a_retry_keeps_shown_text(tmp_path: Path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import AssistantMessage, GptmeApp
+
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="markdown")
+    _break_off_then_stop_in_the_wait(monkeypatch, "Once upon a time\n")
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+    saved = "Once upon a time" + INTERRUPTED_SUFFIX
+
+    async with app.run_test() as pilot:
+        await asyncio.to_thread(app._generation_body)
+        await pilot.pause()
+        assert [w.content for w in app.query(AssistantMessage)] == [saved]
+
+    log = LogManager.load(tmp_path, lock=False).log
+    assert [m.content for m in log] == ["a story", saved, INTERRUPT_CONTENT]
+
+
 @pytest.mark.asyncio
 async def test_tui_own_fault_is_not_logged_as_a_provider_error(tmp_path, monkeypatch):
     pytest.importorskip("textual")
