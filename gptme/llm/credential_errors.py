@@ -238,6 +238,13 @@ _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
 # A shorter piece of text can be part of an ordinary word or number by chance.
 _SHORT_KEY = 8
+# Where such a key can start: not inside a word or number. ASCII, because Chinese
+# text has no spaces around a key. In a body written as Python or JSON, the
+# character before the key can be an escape: \n, \x85 or \u5bc6.
+_ALONE_BEFORE = (
+    r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv])"
+    r"|(?<=\\x[0-9a-f]{2})|(?<=\\u[0-9a-fA-F]{4}))"
+)
 
 
 def _spellings(key: str) -> set[str]:
@@ -270,17 +277,18 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
         # A made-up key for a local server ("x", "123") is taken out only where it
-        # stands alone. ASCII, because Chinese text has no spaces around a key.
+        # stands alone.
         wordlike = len(key) < _SHORT_KEY and (key.isalpha() or key.isdigit())
         if wordlike:
-            alone = rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])"
+            alone = rf"{_ALONE_BEFORE}{re.escape(key)}(?![A-Za-z0-9])"
             text = re.sub(alone, "[REDACTED]", text)
         else:
             text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
             if text.endswith(f"{key[:length]}…") and (
-                not wordlike or not re.search(r"[A-Za-z0-9]$", text[: -length - 1])
+                not wordlike
+                or re.search(rf"{_ALONE_BEFORE}{re.escape(key[:length])}…$", text)
             ):
                 text = text[: -length - 1] + "[REDACTED]…"
                 break
