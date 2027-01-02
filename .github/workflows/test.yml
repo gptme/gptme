@@ -632,6 +632,8 @@ jobs:
     # Nightly/dispatch also run the slow-marked tests; PRs keep the fast budget.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     env:
+      # This job never uploads coverage, and on 3.15 measuring it doubles a test's time.
+      NO_COVERAGE: '1'
       RELEASE: false
       OPENAI_API_KEY: ''
       ANTHROPIC_API_KEY: ''
