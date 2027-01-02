@@ -1,36 +1,69 @@
-"""Remove MCP servers from a config file's text."""
+"""Remove MCP servers without taking the next section's comments with them."""
 
 from __future__ import annotations
-
-import re
 
 import tomlkit
 import tomlkit.exceptions
 
 
-def cut_mcp_servers(text: str, indexes: list[int], expected: str) -> str | None:
-    """Cut these ``[[mcp.servers]]`` blocks out of ``text``, line by line.
+def _complete(text: str) -> bool:
+    """Whether a prefix ends outside a multiline value, array or inline table."""
+    try:
+        tomlkit.parse(text)
+    except tomlkit.exceptions.ParseError:
+        return False
+    return True
 
-    tomlkit counts the comments above a section as part of the block before it, so
-    deleting a server there deletes them too. Comments after an empty line stay.
-    Returns None if the result doesn't hold the same data as ``expected``.
+
+def _headers(lines: list[str]) -> list[tuple[int, tuple[str, ...], bool]]:
+    headers = []
+    prefix = ""
+    for i, line in enumerate(lines):
+        # A header-looking line inside a value is not a section. Let the TOML
+        # parser decide both that and the spelling of quoted/dotted keys.
+        if line.lstrip().startswith("[") and _complete(prefix):
+            section = tomlkit.parse(line).unwrap()
+            path = []
+            while isinstance(section, dict) and len(section) == 1:
+                key, section = next(iter(section.items()))
+                path.append(key)
+                if isinstance(section, list):
+                    section = section[0]
+            headers.append((i, tuple(path), line.lstrip().startswith("[[")))
+        prefix += line
+    return headers
+
+
+def cut_mcp_servers(text: str, indexes: list[int], expected: str) -> str | None:
+    """Cut parsed server sections, keeping comments after an empty separator.
+
+    tomlkit attaches comments above a section to the table before it. Only use
+    source boundaries confirmed by its parser, and require exact data equality
+    with its ordinary removal (including an explicit empty ``servers`` list).
     """
     lines = text.splitlines(keepends=True)
-    header = re.compile(r"\s*\[\[\s*mcp\s*\.\s*servers\s*\]\]")
-    subtable = re.compile(r"\s*\[+\s*mcp\s*\.\s*servers\s*\.")
-    starts = [i for i, line in enumerate(lines) if header.match(line)]
+    headers = _headers(lines)
+    starts = [i for i, path, aot in headers if path == ("mcp", "servers") and aot]
     for index in reversed(indexes):
         if index >= len(starts):
             return None  # written another way, e.g. servers = [{...}]
-        start = end = starts[index]
-        end += 1
-        while end < len(lines) and (
-            subtable.match(lines[end]) or not lines[end].lstrip().startswith("[")
-        ):
-            end += 1
-        # Back over the comments that follow the block, up to its first empty line
+        start = starts[index]
+        end = next(
+            (
+                i
+                for i, path, _ in headers
+                if i > start and not (path[:2] == ("mcp", "servers") and len(path) > 2)
+            ),
+            len(lines),
+        )
+        # Keep the next section's leading comments, not comments inside a value
+        # whose final line happens to start with '#'.
         last = end
-        while last > start + 1 and lines[last - 1].lstrip()[:1] in ("", "#"):
+        while last > start and (
+            not lines[last - 1].strip() or lines[last - 1].lstrip().startswith("#")
+        ):
+            if not _complete("".join(lines[: last - 1])):
+                break
             last -= 1
         while last < end and lines[last].strip():
             last += 1
@@ -38,16 +71,23 @@ def cut_mcp_servers(text: str, indexes: list[int], expected: str) -> str | None:
             last += 1  # one empty line is enough
         del lines[start:last]
     result = "".join(lines)
-
-    def data(source: str) -> dict:
-        parsed = tomlkit.parse(source).unwrap()
-        mcp = parsed.get("mcp", {})
-        if not mcp.get("servers"):  # an empty list is the same as none
-            mcp.pop("servers", None)
-        return parsed if mcp else {k: v for k, v in parsed.items() if k != "mcp"}
-
     try:
-        same = data(result) == data(expected)
-    except tomlkit.exceptions.TOMLKitError:
-        return None
-    return result if same else None
+        doc = tomlkit.parse(result)
+        wanted = tomlkit.parse(expected).unwrap()
+        if wanted.get("mcp", {}).get("servers") == []:
+            # Insert before the existing table's values, not after its trailing
+            # comments (which can introduce the next section). An implicit mcp
+            # table can instead be declared explicitly at the end of the file.
+            for i, path, aot in _headers(lines):
+                if path == ("mcp",) and not aot:
+                    lines.insert(i + 1, "servers = []\n")
+                    break
+            else:
+                lines.append("\n[mcp]\nservers = []\n")
+            result = "".join(lines)
+            doc = tomlkit.parse(result)
+        if doc.unwrap() == wanted:
+            return result
+    except tomlkit.exceptions.ParseError:
+        pass
+    return None

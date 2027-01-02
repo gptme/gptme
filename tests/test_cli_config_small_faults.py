@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 import tomlkit
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX pipes and sh")
+pytestmark = [
+    pytest.mark.skipif(os.name != "posix", reason="POSIX pipes and sh"),
+    pytest.mark.slow,
+]
 
 
 def _run(
@@ -124,6 +127,23 @@ def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
     assert "Traceback" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_init_prefers_existing_root_config_when_both_exist(tmp_path: Path, force: bool):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    root = tmp_path / "gptme.toml"
+    root.write_text('[agent]\nname = "root"\n')
+    github = tmp_path / ".github/gptme.toml"
+    github.parent.mkdir()
+    github.write_text('[agent]\nname = "github"\n')
+    result = _run(tmp_path, "gptme-init", *(["--force"] if force else []))
+    assert result.returncode == 0, result.stderr
+    assert github.read_text() == '[agent]\nname = "github"\n'
+    if force:
+        assert "gptme.toml" in tomlkit.parse(root.read_text())["prompt"]["files"]
+    else:
+        assert root.read_text() == '[agent]\nname = "root"\n'
+
+
 SERVERS = """\
 # top
 [mcp]
@@ -184,6 +204,58 @@ def test_mcp_remove_falls_back_when_lines_mislead(tmp_path: Path, config: str):
     data = tomlkit.parse(text).unwrap()
     assert not data.get("mcp", {}).get("servers")
     assert data["env"] == {"A": "1"}
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["[[mcp.servers]]", '[["mcp"."servers"]]'],
+)
+def test_mcp_remove_ignores_headers_inside_strings(tmp_path: Path, header: str):
+    config = (
+        f'{header}\nname = "a"\ncommand = "true"\n'
+        'args = ["""\n[[mcp.servers]]\n[mcp.servers.env]\n"""]\n'
+        '\n# Keep this environment note\n[env]\nA = "1"\n'
+    )
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", "a", config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert '# Keep this environment note\n[env]\nA = "1"' in text
+    assert tomlkit.parse(text)["mcp"]["servers"] == []
+
+
+@pytest.mark.parametrize("name", ["a", "b"])
+def test_mcp_remove_with_multiline_value_before_second_server(
+    tmp_path: Path, name: str
+):
+    config = (
+        '[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
+        "args = ['''\n[[mcp.servers]]\n# still a literal string''']\n"
+        '\n[[mcp.servers]]\nname = "b"\ncommand = "true"\n'
+        '\n# Keep this environment note\n[env]\nA = "1"\n'
+    )
+    result = _run(tmp_path, "gptme-util", "mcp", "remove", name, config=config)
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    expected = tomlkit.parse(config).unwrap()
+    expected["mcp"]["servers"] = [
+        server for server in expected["mcp"]["servers"] if server["name"] != name
+    ]
+    assert tomlkit.parse(text).unwrap() == expected
+    assert '# Keep this environment note\n[env]\nA = "1"' in text
+
+
+def test_mcp_remove_last_server_keeps_explicit_empty_list(tmp_path: Path):
+    result = _run(
+        tmp_path,
+        "gptme-util",
+        "mcp",
+        "remove",
+        "a",
+        config='[mcp]\nenabled = true\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "home/.config/gptme/config.toml").read_text()
+    assert tomlkit.parse(text)["mcp"]["servers"] == []
 
 
 @pytest.mark.parametrize(("stdin", "hint"), [("Traceback: boom\n", True), ("", False)])

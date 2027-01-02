@@ -122,7 +122,7 @@ def run(*args, input=None):
 
 
 def servers(path):
-    return tomlkit.loads(path.read_text()).unwrap()["mcp"].get("servers", [])
+    return tomlkit.loads(path.read_text()).unwrap()["mcp"]["servers"]
 
 
 @pytest.mark.parametrize(
