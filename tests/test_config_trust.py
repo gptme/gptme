@@ -333,6 +333,20 @@ def test_unapproved_config_is_warned_about_once(tmp_path, monkeypatch, caplog):
         assert warnings_after_check("cmd") == 1
 
 
+def test_approval_at_the_prompt_then_revoked_is_warned_about_again(
+    tmp_path, monkeypatch, caplog, fake_tty
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda: "y")
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        assert not check_project_shell_trust("cmd", [], tmp_path, interactive=False)
+        assert check_project_shell_trust("cmd", [], tmp_path, interactive=True)
+        trust_mod._trust_db_path().unlink()
+        caplog.clear()
+        assert not check_project_shell_trust("cmd", [], tmp_path, interactive=False)
+    assert "has not been approved" in caplog.text
+
+
 def test_interactive_prompt_shown_once(tmp_path, monkeypatch, fake_tty):
     """On second call with same hash, no re-prompt is needed (already trusted)."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

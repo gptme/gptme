@@ -804,6 +804,14 @@ def _is_denied(trust_hash: str, workspace: Path | None) -> bool:
 
 def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
     """Non-prompting check: env override, this session's decision, or the db."""
+    approved = _lookup_approval(trust_hash, workspace)
+    if approved:
+        # Warn again if this approval is revoked later.
+        _warned_unapproved.discard((_workspace_key(workspace), trust_hash))
+    return approved
+
+
+def _lookup_approval(trust_hash: str, workspace: Path | None) -> bool:
     if _launcher_trusts_all:
         return True
     cache_key = (_workspace_key(workspace), trust_hash)
@@ -848,8 +856,6 @@ def _check_trust(
     if cached is not None:
         return cached
     if _is_approved(trust_hash, workspace):
-        # Warn again if this approval is revoked later.
-        _warned_unapproved.discard(cache_key)
         return True
 
     # Determine interactivity. ``interactive=True`` is not enough on its own:
@@ -871,6 +877,8 @@ def _check_trust(
         # another process) must still be visible in this long-lived process.
         return False
 
+    # The user sees the question now; announce it again if they later revoke.
+    _warned_unapproved.discard(cache_key)
     # Read the baseline before the question, not after: a denial written while
     # the user is answering must be newer than the approval, not part of it.
     prior_denial_at = _prior_denial_at(trust_hash, workspace)
@@ -1282,12 +1290,13 @@ def approve_precommit_config(
     can_prompt = bool(interactive) and not server and _stdin_can_answer()
     if not can_prompt:
         approved = check_precommit_trust(config_path, trust_workspace, prompt=False)
-        key = (_workspace_key(trust_workspace), str(config_path))
-        if approved:
-            _warned_unapproved.discard(key)
-        else:
+        if not approved:
+            try:
+                content_key = precommit_trust_hash(config_path)
+            except OSError:
+                content_key = str(config_path)
             logger.log(
-                _unapproved_log_level(key),
+                _unapproved_log_level((_workspace_key(trust_workspace), content_key)),
                 "Repository pre-commit hooks in %s are not approved; skipping them "
                 "in %s mode. Run gptme interactively once to approve them, or set "
                 "GPTME_CHECK=false to silence this.",

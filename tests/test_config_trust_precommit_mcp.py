@@ -225,10 +225,17 @@ def test_unapproved_precommit_hooks_are_warned_about_once(
     """Startup asks about the same hooks twice; the notice appears once."""
     monkeypatch.delenv("GPTME_CHECK", raising=False)
     repo = _init_repo(isolated_trust / "repo")
-    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+
+    def notices_after_checks() -> int:
+        caplog.clear()
         for _ in range(2):
             assert not trust_mod.approve_precommit_config(
                 interactive=False, workspace=repo
             )
-    notices = [r for r in caplog.records if "are not approved" in r.getMessage()]
-    assert len(notices) == 1
+        return sum("are not approved" in r.getMessage() for r in caplog.records)
+
+    with caplog.at_level("WARNING", logger="gptme.config.trust"):
+        assert notices_after_checks() == 1
+        # Changed hooks need a new approval, so they are announced again.
+        (repo / ".pre-commit-config.yaml").write_bytes(b"repos: [] # changed\n")
+        assert notices_after_checks() == 1
