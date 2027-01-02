@@ -619,6 +619,74 @@ def test_cli_env_relative_tools_do_not_replace_a_saved_relative_selection(tmp_pa
     assert _saved(logdir)["tools"] == saved
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "source",
+    [
+        "profile",
+        "profile-with-flag",
+        "env-profile",
+        "env-profile-with-flag",
+        "environment",
+    ],
+)
+def test_cli_nonflag_relative_tools_keep_their_own_base(
+    tmp_path: Path, source: str
+) -> None:
+    """Profile and Click-env selectors stay default-relative, not config-relative."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "CLI regression"\ntools = ["-shell"]\n'
+    )
+    env = {"TOOL_ALLOWLIST": "read,save"}
+    args: list[str]
+    if source == "environment":
+        env["GPTME_TOOL_ALLOWLIST"] = "-shell"
+        args = []
+    elif source.startswith("env-profile"):
+        env["GPTME_AGENT_PROFILE"] = "custom"
+        args = []
+    else:
+        args = ["--agent-profile", "custom"]
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        *args,
+        "hi",
+        extra_env=env,
+        tools="+read" if source.endswith("with-flag") else None,
+    )
+    assert first.returncode == 0, first.stderr
+    saved = _saved(tmp_path / "logs" / "resume-fmt")
+    assert saved["tools"] == [
+        "-shell,+read" if source.endswith("with-flag") else "-shell"
+    ]
+    system = "\n".join(
+        row["content"] for row in _log_rows(tmp_path) if row["role"] == "system"
+    )
+    assert "## shell\n" not in system
+    assert "## patch\n" in system
+
+    # The sizing path must use the same source/base as a real run. Adding an
+    # unrelated configured list must not change this profile/env tool count.
+    counts = []
+    for stats_env in (env, {k: v for k, v in env.items() if k != "TOOL_ALLOWLIST"}):
+        stats = _run_cli(
+            tmp_path,
+            "-m",
+            "mock/echo",
+            *args,
+            "--show-prompt-stats",
+            extra_env=stats_env,
+            tools="+read" if source.endswith("with-flag") else None,
+        )
+        assert stats.returncode == 0, stats.stderr
+        counts.append(int(stats.stdout.split("tools=")[1].split(",")[0]))
+    assert counts[0] == counts[1]
+
+
 def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
     """The profile's instructions from GPTME_AGENT_PROFILE are saved with the
     run's scope, so a later run does not send them; --agent-profile is for good."""

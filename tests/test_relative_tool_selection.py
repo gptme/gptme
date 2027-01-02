@@ -336,6 +336,148 @@ def test_tool_allowlist_env_persists_relative(tmp_path, monkeypatch):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["+read"]
 
 
+@pytest.mark.parametrize(
+    ("configured", "flag", "expected"),
+    [
+        ("read,save", "-save", ["read"]),
+        ("read,save", "+patch", ["read", "save", "patch"]),
+        ("read,save", "-shell", ["read", "save"]),  # not in the list: no error
+        ("read-only", "+save", ["read", "save"]),
+        ("none", "+read", ["read"]),
+        (",", "+read", ["read"]),
+        ("read,save", "shell", ["shell"]),  # an exact list still replaces it
+    ],
+)
+def test_relative_flag_changes_the_configured_list(
+    tmp_path, monkeypatch, configured, flag, expected
+):
+    """``--tools=-x`` must not bring back tools that TOOL_ALLOWLIST leaves out."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, True)
+    assert first.chat
+    assert first.chat.tools == expected
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == expected
+
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    resumed = _setup(tmp_path, None, True)
+    assert resumed.chat
+    assert resumed.chat.tools == expected
+
+
+def test_relative_flag_joins_a_relative_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-shell")
+    first = _setup(tmp_path, "-save", True)
+    assert first.chat
+    tools = first.chat.tools or []
+    assert "read" in tools
+    assert not {"shell", "save"} & set(tools)
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-shell,save"]
+
+
+@pytest.mark.parametrize(
+    ("configured", "flag", "saved", "excluded", "added"),
+    [
+        ("-shell", "-save", "-shell,save", {"shell", "save"}, set()),
+        ("+read", "+save", "+read,save", set(), {"read", "save"}),
+        ("-shell", "+save", "-shell,+save", {"shell"}, {"save"}),
+        ("+save", "-save", "-save", {"save"}, set()),
+        ("-save", "+save", "+save", set(), {"save"}),
+        ("-complete", "+read", "-complete,+read", {"complete"}, {"read"}),
+    ],
+)
+@pytest.mark.parametrize("interactive", [False, True])
+def test_relative_config_and_flag_round_trip(
+    tmp_path, monkeypatch, configured, flag, saved, excluded, added, interactive
+):
+    """Compose both signs, then reload without the setting or flag.
+
+    In particular, composing ``-shell`` with ``+save`` stores
+    ``-shell,+save``: the plus is an addition inside a saved exclusion, not
+    another exclusion or the CLI parser's mixed-sign input syntax.
+    """
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, interactive)
+    assert first.chat
+    tools = set(first.chat.tools or [])
+    assert not excluded & tools
+    assert added <= tools
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    clear_tools()
+    resumed = _setup(tmp_path, None, interactive)
+    assert resumed.chat
+    assert set(resumed.chat.tools or []) == tools
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+    resumed.chat.save()
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
+
+
+@pytest.mark.parametrize("configured", ["+", "-", "+,", "-,"])
+@pytest.mark.parametrize("flag", ["-save", "+save"])
+def test_lone_sign_setting_means_the_defaults(tmp_path, monkeypatch, configured, flag):
+    assert parse_tool_specs([configured]) is None
+    baseline_path = tmp_path / "baseline"
+    baseline_path.mkdir()
+    baseline = _setup(baseline_path, flag, True)
+    assert baseline.chat
+    expected = list(baseline.chat.tools or [])
+
+    clear_tools()
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, True)
+    assert first.chat
+    assert first.chat.tools == expected
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [flag]
+    assert "shell" in expected
+    assert ("save" in expected) == flag.startswith("+")
+
+
+@pytest.mark.parametrize("flag", ["-complete", "-save"])
+def test_excluded_complete_stays_out_of_a_configured_list(tmp_path, monkeypatch, flag):
+    """An exact list cannot spell ``-complete``, so it holds for that run only."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    first = _setup(tmp_path, flag, False)
+    assert first.chat
+    assert ("complete" in (first.chat.tools or [])) == (flag != "-complete")
+
+
+@pytest.mark.parametrize("configured", [None, "+save", "read,save"])
+@pytest.mark.parametrize(
+    ("flag", "message"),
+    [
+        ("-s*", "Exclusions must name tools exactly"),
+        ("+read-only", "cannot be combined with other tools"),
+    ],
+)
+def test_invalid_relative_flag_names_the_flag_not_the_setting(
+    tmp_path, monkeypatch, configured, flag, message
+):
+    """Direct setup callers get the same literal exclusion contract as the CLI."""
+    if configured is not None:
+        monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    with pytest.raises(ValueError, match=message) as error:
+        _setup(tmp_path, flag, True)
+    assert f"tool selection {flag!r}" in str(error.value)
+    assert "TOOL_ALLOWLIST" not in str(error.value)
+
+
+@pytest.mark.parametrize("configured", ["s*,read", "read,-shell"])
+def test_relative_flag_refuses_an_unclear_setting(tmp_path, monkeypatch, configured):
+    """A pattern could bring the excluded tool back; a broken value is no default."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    with pytest.raises(ValueError, match="TOOL_ALLOWLIST"):
+        _setup(tmp_path, "-save", True)
+
+
+def test_relative_flag_refuses_an_addition_that_brings_an_exclusion_back(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    with pytest.raises(ValueError, match="save"):
+        _setup(tmp_path, "-save,+s*", True)
+
+
 def test_custom_tool_path_relative_spec(tmp_path):
     tool_file = tmp_path / "custom_rel.py"
     tool_file.write_text(
@@ -1477,3 +1619,97 @@ def test_env_limited_noninteractive_resume_keeps_the_saved_tools(tmp_path, monke
 
     resumed.chat.save()
     assert ChatConfig.from_logdir(tmp_path / "logs").tools is None
+
+
+def test_relative_flag_sees_the_setting_of_a_saved_chat_without_plugin_discovery(
+    tmp_path,
+):
+    """Frontends that skip plugin discovery attach the saved chat later."""
+    logdir = tmp_path / "logs"
+    ChatConfig(env={"TOOL_ALLOWLIST": "read,save"}, _logdir=logdir).save()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    resumed = setup_config_from_cli(
+        workspace=workspace,
+        logdir=logdir,
+        model=None,
+        tool_allowlist="-save",
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        discover_plugins=False,
+    )
+    assert resumed.chat
+    assert resumed.chat.tools == ["read"]
+
+
+def test_relative_flag_over_an_exact_setting_still_discovers_plugins_late(
+    tmp_path, monkeypatch
+):
+    """Without discovery up front, a plugin tool must load before names are checked."""
+    from gptme.plugins import registry
+    from gptme.plugins.plugin import GptmePlugin
+
+    plugin = GptmePlugin(
+        name="late-test", tools=[ToolSpec(name="late_plugin_tool", desc="plugin")]
+    )
+    monkeypatch.setattr(registry, "_all_plugins", [])
+
+    def discover(**kwargs):
+        registry._all_plugins[:] = [plugin]
+        return [plugin]
+
+    monkeypatch.setattr("gptme.plugins.discover_all_plugins", discover)
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    resumed = setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        model=None,
+        tool_allowlist="+late_plugin_tool",
+        tool_format=None,
+        stream=True,
+        interactive=True,
+        agent_path=None,
+        discover_plugins=False,
+    )
+    registry._all_plugins.clear()
+    assert resumed.chat
+    assert resumed.chat.tools == ["read", "late_plugin_tool"]
+
+
+def test_relative_flag_on_a_resumed_conversation_ignores_the_setting(
+    tmp_path, monkeypatch
+):
+    """A resumed conversation's own tools outrank TOOL_ALLOWLIST as the base."""
+    first = _setup(tmp_path, "shell,read,save", True)
+    assert first.chat
+    assert first.chat.tools == ["shell", "read", "save"]
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", "read,save")
+    clear_tools()
+    resumed = _setup(tmp_path, "-save", True)
+    assert resumed.chat
+    tools = resumed.chat.tools or []
+    assert "shell" in tools
+    assert "save" not in tools
+
+
+@pytest.mark.parametrize(
+    ("configured", "flag", "saved"),
+    [
+        ("-shell", "+sh*", "+sh*"),
+        ("-shell,-save", "+sh*", "-save,+sh*"),
+    ],
+)
+def test_pattern_addition_overrides_a_configured_exclusion(
+    tmp_path, monkeypatch, configured, flag, saved
+):
+    """The flag wins over the setting: it adds what the setting excluded."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    first = _setup(tmp_path, flag, True)
+    assert first.chat
+    assert "shell" in (first.chat.tools or [])
+    assert ChatConfig.from_logdir(tmp_path / "logs").tools == [saved]
