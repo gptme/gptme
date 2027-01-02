@@ -886,10 +886,11 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
     """Bytes that show up only after the subcommand returns used to exit 0.
 
     One FIONREAD at that moment is empty when the producer is slower than
-    gptme-util. The real CLI runs with select wrapped, so the text is written
-    only once gptme has entered the grace wait on stdin, however slow the
-    host. Without that wait gptme exits before it is reached, and the test
-    fails.
+    gptme-util. The real CLI runs with select wrapped: gptme signals when it
+    is about to wait on stdin, and does not start that one-second wait until
+    this test has written the text and acknowledged. A late scheduler no
+    longer loses the bytes. Without the wait, gptme exits before it is
+    reached, and the test fails.
     """
     home = tmp_path / "home"
     (home / ".config/gptme").mkdir(parents=True)
@@ -900,15 +901,20 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
         "from gptme.cli.main import main\n"
         "real = select.select\n"
         "ready = int(os.environ['GRACE_READY_FD'])\n"
+        "ack = int(os.environ['GRACE_ACK_FD'])\n"
         "def wrapped(r, w, x, timeout=None):\n"
         "    if r == [0] and timeout == piped_input._STDIN_PIPE_GRACE_PERIOD:\n"
         "        os.write(ready, b'w')\n"
+        "        got = select.select([ack], [], [], 30)\n"
+        "        if not got[0] or os.read(ack, 1) != b'a':\n"
+        "            raise SystemExit('grace ack did not arrive')\n"
         "    return real(r, w, x, timeout)\n"
         "piped_input.select.select = wrapped\n"
         "main()\n"
     )
     read_end, write_end = os.pipe()
     signal_read, signal_write = os.pipe()
+    ack_read, ack_write = os.pipe()
     proc = subprocess.Popen(
         [sys.executable, str(child), "-n", "explain"],
         env={
@@ -916,22 +922,25 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
             "TERM": "dumb",
             "GRACE_READY_FD": str(signal_write),
+            "GRACE_ACK_FD": str(ack_read),
         },
         cwd=tmp_path,
         stdin=read_end,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        pass_fds=(signal_write,),
+        pass_fds=(signal_write, ack_read),
     )
     os.close(read_end)
     os.close(signal_write)
+    os.close(ack_read)
     entered = False
     stalled = False
     try:
         # EOF means gptme exited without waiting. A read of stdin before the
         # grace select blocks forever while write_end is still open, so this
         # wait is bounded: that regression fails here instead of hanging the
-        # job, and communicate() below is actually reached.
+        # job, and communicate() below is actually reached. The ack is what
+        # lets gptme start the grace select, after the text is in the pipe.
         with os.fdopen(signal_read, "rb") as signal:
             ready, _, _ = select.select([signal], [], [], 30)
             if ready:
@@ -941,8 +950,10 @@ def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
                 proc.kill()
         if entered:
             os.write(write_end, b"Traceback: boom\n")
+            os.write(ack_write, b"a")
     finally:
         os.close(write_end)
+        os.close(ack_write)
     _stdout, stderr = proc.communicate(timeout=60)
     err = stderr.decode()
     assert not stalled, f"still running after 30s without the grace wait\n{err}"
