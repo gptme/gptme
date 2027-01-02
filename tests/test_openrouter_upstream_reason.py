@@ -158,6 +158,51 @@ def test_html_is_ignored_even_inside_json(raw: str) -> None:
     assert _shown(_error({"raw": raw})) == "Error code: 400 - Provider returned error"
 
 
+@pytest.mark.parametrize(
+    "proxy_url",
+    [
+        "https://proxy.example/v1",
+        "https://proxy.example/v1/",
+        "https://proxy.example/v1/messages",
+        "http://127.0.0.1:9991/gateway/messages/",
+    ],
+)
+def test_a_proxied_host_out_of_memory_is_retried(
+    monkeypatch: pytest.MonkeyPatch, proxy_url: str
+) -> None:
+    from gptme.config import Config, UserConfig, set_config
+    from gptme.llm import llm_openai
+    from gptme.llm.recovery import is_deterministic_request_error
+
+    monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "sk-test")
+    monkeypatch.setattr(llm_openai, "clients", {})
+    config = Config(user=UserConfig())
+    set_config(config)
+    llm_openai.init("openrouter", config)
+    # Use init's actual /messages normalization, then let the SDK build the
+    # request and error just as it does for a failed proxied completion.
+    raw = "llama runner process has terminated: signal: killed"
+    error = _error(
+        {"raw": raw, "provider_name": "Host"},
+        status=500,
+        base_url=str(llm_openai.clients["openrouter"].base_url),
+    )
+    assert raw in _shown(error)
+    assert "not enough memory for this model" not in describe_provider_failure(error)
+    assert not is_deterministic_request_error(error)
+    assert is_transient_provider_error(error)
+
+    # A separate local endpoint must retain its advice even on the same origin.
+    local = _error(
+        {"raw": raw},
+        status=500,
+        base_url=str(httpx2.URL(proxy_url).copy_with(path="/local")),
+    )
+    assert "not enough memory for this model" in _shown(local)
+    assert not is_transient_provider_error(local)
+
+
 def test_a_remote_host_out_of_memory_is_retried() -> None:
     """It is not the user's own model server, so not for them to fix."""
     raw = "llama runner process has terminated: signal: killed"
