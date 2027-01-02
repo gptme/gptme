@@ -24092,7 +24092,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 426,809 source lines · 685,749 test lines · generated 2027-01-02T09:43:43+00:00
+Profile: **monorepo** · 426,809 source lines · 685,757 test lines · generated 2027-01-02T09:51:15+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24156,7 +24156,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 742 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 588,671 | 100% | 2027-01-02 |
+| Tests | 0 | 588,679 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24169,7 +24169,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 777cfc727c | 426,809 | 685,749 | `gptme/tui/app.py` (7,453) |
+| 2026-W53 | b9c771d770 | 426,809 | 685,757 | `gptme/tui/app.py` (7,453) |
 
 
    :parser: myst_parser.parsers.docutils_
@@ -24338,6 +24338,11 @@ Unreleased
 ----
 
 December
+
+- v0.41.3 (2026-12-31)
+
+  - The web UI shows which lines change before gptme saves over a file; after an "n" in the terminal gptme stops and waits
+  - Text files in Windows-1252 and UTF-16 can be read; gptme asks before a shell command reads more kinds of login files
 
 - v0.41.2 (2026-12-29)
 
@@ -24633,6 +24638,7 @@ The changelog is also available in the repository releases <https://github.com/g
 .. toctree::
    :maxdepth: 1
 
+   releases/v0.41.3.md
    releases/v0.41.2.md
    releases/v0.41.1.md
    releases/v0.41.0.md
@@ -24707,368 +24713,283 @@ The changelog is also available in the repository releases <https://github.com/g
 audience: user
 ---
 
-# v0.41.2
-
-These are the release notes for gptme version v0.41.2.
+# v0.41.3
 
 ## Summary
 
-Signed in with ChatGPT, you can now attach pictures and scanned documents: until now they never reached the model, and gptme didn't say so. What you pipe into gptme is no longer cut off at a pause, and in `gptme-tui` the message you are writing no longer answers an open question. `uv tool upgrade gptme` or `pipx upgrade gptme` gets it.
+Before gptme saves over a file, the web UI now shows you which lines change. In the terminal, gptme waits for you after an "n" instead of trying another way. And it reads the files your bank, Excel and PowerPoint give you better.
+
+This release also closes several gaps in the rules that decide when gptme asks before it runs something. Everybody should update: `uv tool upgrade gptme` or `pipx upgrade gptme`.
 
 **What behaves differently**
 
- - gptme reads a pipe until the other command ends. Before, `make test | gptme "fix the failing tests"` stopped at the first short pause, or after about a second, and said nothing. With a command that never ends, such as `tail -f`, it now waits; use `tail -n 100` instead. Write `2>&1` before the `|` if error messages should go along: `make test 2>&1 | gptme "fix the failing tests"`.
- - A long log can go through the pipe too. If it is too big for the model, the model gets the start and the end, and the whole log is saved where it can look things up. Before, gptme stopped with an error. On the screen, anything longer than 40 lines is shown with only its first and last ten; the model still gets all of it if it fits.
- - At a terminal, gptme keeps asking before it runs a command, also when the other command is slow or prints nothing. Before, it then ran everything without asking. With `-n` it still waits only one second for the first output and doesn't ask. Always use `-n` in scripts, and when gptme's own output goes to a file or another command: without it, gptme may run commands unasked, or stop at a question nobody can answer.
- - In `gptme-tui`, `y`, `n` or `a` answers an open question after half a second, or at once with Enter. Go on typing, and it becomes your message. This repairs the known problem in 0.41.1, where the first letter of "also…" approved everything from then on. Enter alone still runs the command.
- - `gptme-tui` no longer asks before harmless commands that only read, such as `ls` or `cat README.md`. `git status` still asks. `gptme` in the terminal already worked that way.
- - gptme now asks before a shell command such as `cat` or `grep` reads `.env`, `server.pem`, `id_rsa` or a file called `credentials`. Before, it asked only for places such as `~/.ssh`, not for such files in your project. It doesn't know every name, for example not `secrets.yaml`, `credentials.json` or `.npmrc`.
- - A chat you resume keeps its own model and project settings, even if `GPTME_MODEL` or `GPTME_TOOL_FORMAT` is set or you start it from another folder. `GPTME_TOOL_ALLOWLIST` limits the tools for that run only; before, it changed the chat for good. Options you type, such as `-m`, still change it.
- - What you ask gptme to remember about a project is now known in all its subfolders, if the project is a git repository without a `memory/` folder of its own. Before, a chat started in `src/` didn't know it. Notes from web chats for which you had chosen a subfolder are no longer found by themselves. They are still on your disk, and [the memory page](https://gptme.org/docs/memory.html) says how to read them.
- - In a web chat for which you chose no folder, "remember …" was saved where no other chat looks. Now the model is told to keep it with the notes about you, together with the project's name.
+ - If you answer `n` when gptme wants to run a command or change a file, it stops and waits for you. Before, the model was asked again at once and could try another way. Ctrl+D at such a question now means "no" too.
+ - gptme now also asks before a shell command reads `.npmrc`, `.netrc`, `.pypirc`, `credentials.json`, `service-account.json` and similar login files, in any folder. It still doesn't know every name, for example not `secrets.yaml`.
+ - If you only ask gptme to run or compare something, it should now leave your files alone and name the fix instead of making it.
+ - With models that write their tool calls as plain text (the `markdown` tool format), gptme's file tools no longer change a file in the same reply in which the model first asks to see it. Before, in the terminal and in editors, it could replace your file with a guess. A change made through a shell command is not caught.
+ - Keywords of lessons and memories match only from the start of a word: `kill` no longer matches "skill". Write `*kill` if you want that.
 
-**Models**
+**Your documents**
 
- - With a ChatGPT sign-in, gptme sends the model its own reasoning back after each step. Ten small bug fixes took about a quarter less time in all (tried with GPT-6.1 Sol).
- - Chats with DeepSeek's thinking models no longer stop with "The `reasoning_content` in the thinking mode must be passed back to the API" when gptme uses a tool after a plain answer.
- - OpenAI models that are already switched off (`gpt-5`, `gpt-5-nano`, `o1`, `o3`, `o3-mini`, `o4-mini`) are no longer offered.
- - With only a Requesty key, `gptme` now starts, with Claude Haiku 5.5. The 0.41.1 page said so already, but it stopped with an error.
- - `/account setup` with an Anthropic key saves Claude Haiku 5.5 instead of 4.5.
- - `gptme -m local/MODEL` finds a running Ollama without `OPENAI_BASE_URL`. If Ollama can't load the model because there is too little memory, gptme says so and stops trying.
- - Local model names with an `@`, such as `local/qwen@q4_k_m`, now work.
- - If `gptme -r -m MODEL` can't start, the chat keeps its old model. Before, a plain `gptme -r` then failed too.
- - If you choose a new default model, the next start uses it. Before, an older default in your config could win. `GPTME_MODEL` or a project's own setting still goes first.
+ - Text files in Windows-1252 or UTF-16, such as many bank exports and CSV files from Excel, can now be read, attached and piped in. Before, gptme called them binary files, or lost every ä and é. Windows-1252 is a guess, and gptme tells the model so. What a shell command such as `cat` prints from such a file still loses those letters.
+ - gptme no longer adds text in the wrong encoding to such a file, and no longer saves over it. It says why, and the model can use a script instead.
+ - If a shell command loses pictures or charts from an Excel file, gptme now usually notices, says so, and keeps a copy of the earlier file (up to 40 MB). In our test the logo in a budget was still there afterwards; with 0.41.2 it was gone, and nothing said so.
+ - From PowerPoint files, gptme now also reads the speaker notes and the text in SmartArt, and from older Word forms the ticked boxes and chosen items.
+ - Dates and amounts from Excel files made in other countries are no longer mixed up.
 
 **In the terminal**
 
- - If a name such as `@invioce.pdf` matches no file, `gptme` says so (`gptme-tui` doesn't yet). If a web address in your question can't be read, the model is told, so it doesn't answer as if it had read the page.
- - Reading web pages no longer needs pandoc, and PDFs open from more websites.
- - If gptme reads the web with `lynx` (installed, and Playwright isn't) and you have no Perplexity or OpenRouter key, searching now works: when Google refuses, it asks DuckDuckGo. Before, a search brought back only Google's "Update your browser". After several searches in a row, DuckDuckGo can refuse for a while too.
- - From Word and OpenDocument files, gptme now also reads headers and footers, and from Word files the footnotes. Before, it left them out and didn't say so.
- - `gptme-tui` lets you see the whole command before you approve it, warns you if it touches a secret, and lets you scroll a long question with PageUp and PageDown.
- - When gptme asks before it runs Python, the preview always shows the code that will run.
- - If a model that can view images opens several in one piece of Python, one per line, it now sees all of them. Before, it saw only the last. Pictures opened inside a loop are still not shown to it.
- - Ctrl+C also stops the sub-agents of the current turn. Sub-agents started earlier go on.
- - When gptme shortens a long older answer to save space, it still leaves out sentences and list items, but no longer breaks nested code blocks or runs a list together. Only if the chat still doesn't fit does it cut long code.
- - The first `gptme` no longer opens an empty menu, and a start that fails for want of a provider leaves no empty chat behind, unless you gave it a name with `--name`.
- - `/undo 20` in a short chat takes you back to the start. Before, it also deleted gptme's own instructions, and the model no longer knew its tools.
- - Ctrl+D at a question from a command such as `/rename` cancels the command, not the chat.
- - In `gptme-tui`, `/tokens`, `/cost` and `/context` are now readable.
- - When you quit, gptme names the background jobs that end with it.
- - If your own `~/.env` or `~/.config/gptme/.env` can't be read, gptme warns and starts anyway.
- - If you have turned on the `elicit` tool and an agent needs a user name and a password, it asks for the password separately. The model gets the password, and it is saved in the chat. Before, gptme threw away a password typed into a form with other fields.
+ - With a ChatGPT sign-in, a command that needs no comment no longer ends in "Fatal error". In a script, `gptme -n` did the work and then reported a failure.
+ - Ask gptme to forget something, and it now corrects its own notes. Before, its own protection for secrets sometimes kept it from opening them.
+ - The link of a public GitHub pull request is enough for a review, also without `gh` or a GitHub login, if gptme has its browser tool (`gptme[browser]`; the one-line installer adds it).
+ - If one line of a shell command fails, gptme says which lines after it did not run.
+ - A mistyped Gemini, xAI or Requesty key is now named as the problem, with the place to get a new one. Before, it looked like a crash.
+ - When a gptme.ai sign-in has expired, gptme says so once, and how to sign in again.
+ - If you first used gptme between mid-October and 23 December, it no longer warns at every start about "Unknown keys in context.selector", settings it had written itself.
+ - `gptme-tui` shows how many background jobs are running, and commands that `watch` starts no longer swallow your keystrokes.
+ - If a reply contains neither an answer nor a tool call that gptme can run, as sometimes happens with DeepSeek's flash models, gptme asks the model again. Before, the turn just ended.
+ - If your ChatGPT plan's limit resets within five minutes, gptme waits. Before, it waited one minute at most.
+ - New chats are named after what you asked for, not after the last step.
+ - On a Mac, `gptme-server` could take 35 seconds longer than needed to start, and so could signing in through the browser, for example to Grok. That is gone.
+ - On Windows, searching a folder that has an `.env` file no longer ends in "guardrail check failed internally".
 
 **In the web UI and the desktop app**
 
- - In the desktop app's setup, "I configured a provider" now works after you edited `config.toml` yourself: the app restarts its server, and says so if it still finds no provider.
- - After a provider refused, for example because a model is gone, you can pick another model and press Retry. (If the very first message of a new chat is refused, there is no Retry button yet; send it again.)
- - If you open the web UI at one address and connect it to a gptme server at another that needs a token, the pictures you attach are now shown in the chat, and you can download other attached files. Before, you saw "Failed to load image", and Download opened an error page.
- - If an answer breaks off halfway because the connection to the provider is lost, gptme asks again. Before, the text was gone and the turn ended with an error.
- - Commands such as `/tokens` and `/undo` show their result in the chat. `/rename` without a name tells you to add one; before, it could block the chat.
- - Exported chats keep their names in every language: `Отчёт-за-декабрь.md` instead of `-.md`.
- - If you add an MCP server and it refuses the connection, the reason stays on the screen. If you entered a key in a header, it says to check that.
- - A chat started in the terminal with `-m openai-subscription`, or with a model name without its provider, can be continued in the web chat. Before, every message there failed.
- - Deleting a chat no longer deletes the files of its forks.
- - Stop also stops the sub-agents of the current turn.
- - Holding Enter approves one tool, not every one that follows.
- - You can use the chat without a mouse, and a screen reader reads out the answer when it is complete.
- - Answers come as text and tables more often, not as HTML source.
- - A sign-in with a subscription can be cancelled.
- - In the desktop app you can choose the folder a chat works in ("Choose a folder…" below a new chat), and signing in to gptme.ai works on Linux without a desktop environment, such as i3 or Sway.
+ - On some Macs, the desktop app needed more than 40 seconds at every start until it was connected, and it asked to find devices on your local network. In our test it now connects in about ten seconds and doesn't ask.
+ - When gptme wants to save over an existing file, you see what changes, and "Show whole file" shows the rest. This doesn't work for files over 100 KB or for changes made by a shell command.
+ - If you choose a folder and ask about it, gptme no longer starts with the question "Run `read`?" and nothing but `{}` in it. It just lists the folder.
+ - A link to a file in an answer opens the file beside the chat. Before, it opened an empty chat with "Conversation not found".
+ - A message you send while an old chat is still loading is kept and answered. Before, it could vanish.
+ - Long chats open at the end, also in browsers whose scrollbars take up room.
+ - Messages you queued go out by themselves, also if you looked at another page meanwhile.
+ - If you paste the sign-in link from the terminal into a tab that is already open, it signs you in.
+ - If a local model is too big for your computer's memory, the web UI says so.
+ - Sub-agents started from a web chat can again read files and run commands in the folder they were given. In 0.41.2 these were refused if the chat asks before it runs something.
+ - Message times are right if the server is in another time zone.
 
-**If you write your own tools**
+**In an editor (ACP)**
 
- - A [custom tool](https://gptme.org/docs/custom_tool.html) can simply return text. Before, that was an error. If it returns nothing, the model is told that it ran.
- - If your tool needs a package that gptme doesn't have, the error shows the command that adds it.
- - `gptme-server serve --tools +./my_tool.py` gives the web UI the usual tools and yours. Tools from MCP servers must then be named too, such as `+github.*`.
- - `/tools load ./my_tool.py` works in a running chat.
+ - `/model` changes the model of the chat you type it in. Before, it said so and changed nothing.
+ - "Allow always" for one MCP tool no longer counts for the others.
 
-**In Zed and with sub-agents**
+**If you set gptme up yourself**
 
- - When gptme asks in Zed before it saves a file, you see which file, what goes into it, and a warning if it may hold secrets. Before, the question said only "Executing save".
- - Sub-agents keep to the websites that `--allow-hosts` names.
- - An MCP server that a project starts with a relative path starts in the folder of the chat.
+ - For a custom provider, you can set `tool_format = "tool"` under `[[providers]]` in `config.toml`, if its models write tool calls that gptme does not run.
+ - `GPTME_SANDBOX=wasmtime` works again with current versions of wasmtime.
 
-Coming from 0.40.2 or older? [0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0) made Stop really stop, and [0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1) changed what `gptme-tui` does with your keys while a question opens.
+Coming from 0.41.1 or older? With [0.41.2](https://github.com/gptme/gptme/releases/tag/v0.41.2), pictures reach the model with a ChatGPT sign-in, and gptme reads a pipe to its end.
 
-Thanks to @four1er for the pipes, @harish-nair-ai for DeepSeek, @xenogamer0 for local model names, @dodoshell for resumed chats, @rome-xi for `--allow-hosts`, @Arbab1308 for the `.env` file, @Elifanny for the names of exported chats, @mmy-001 for messages sent twice in the web chat, @Noufalthecoder for `/commit` and `/checkpoint` with accented letters on Windows, @wangentong50-cmyk for a "no" to an MCP server that arrived as a yes, @arturict for tmux commands that hit the wrong session, @Yanyadua for answers lost after the model's reasoning, @pcbeingused33 for a crash in `gptme agent doctor`, and @Sujalkathait for an error message when a context setting says `"false"` in quotes.
+Thanks to @Coolbluea001 for the PowerPoint, Word and Excel files, @ilyautov for measurements in Excel that turned into hours, @OmarBelguith for the commands that did not run and for lost indentation, @AyazAI for to-do lists and forms, @JakkulaVeerababu for agent names on Windows, @lurui1997 for a safer check on `kill` and for errors in hooks, @XMbht for thirteen small faults found one by one, @Gaoshou101, @he2542, @RobinALG87, @Vladic20, @yunustopalogullari-sudo and @moksh-09, and to @YaoAnthony, @GPLaider and @nytrek for their reports.
+
+## Detailed changes
+
+These are the release notes for gptme version v0.41.3.
 
 ## Contributors
 
 Thanks to everyone who contributed to this release:
 
-@4evour, @Abhiram-745, @alialrikabi313, @ano543, @Arbab1308, @arturict, @chengzuopeng, @dodoshell, @draarivpatel-ui, @Elifanny, @erikbjare, @four1er, @freedom2132, @harish-nair-ai, @hiroyukicortez06, @laotoutou, @MadhurBagdare, @manualmapped, @mengqing88, @mmy-001, @no-name-touse, @Noufalthecoder, @nytrek, @ompatil1906, @pcbeingused33, @PHLIH, @rome-xi, @spattnaik1998, @Sujalkathait, @TheCaptainUniverse, @TimeToBuildBob, @TimeToLearnAlice, @Vikin-A1l, @wangentong50-cmyk, @xenogamer0, @xyvara, @Yanyadua
+@AyazAI, @Coolbluea001, @erikbjare, @Gaoshou101, @he2542, @ilyautov, @JakkulaVeerababu, @lurui1997, @moksh-09, @OmarBelguith, @RobinALG87, @TimeToBuildBob, @TimeToLearnAlice, @Vladic20, @XMbht, @yunustopalogullari-sudo
 
 ## Changelog
 
-Changes since 8b11dfa27c7b791a7f5cefd747d138165c315859:
+Changes since aea75aabd0a9ddcfe304d236da312c1a9e8d9011:
 
 ## 📦 gptme
 
-### ✨ Features (5)
+### ✨ Features (8)
 
- - feat(config): record what a conversation was started for ([#7498](https://github.com/gptme/gptme/issues/7498)) ([`590d2d22e`](https://github.com/gptme/gptme/commit/590d2d22e11c751483464106fadf338881731077))
- - feat(openai): replay encrypted reasoning on plain OpenAI Responses API ([#7476](https://github.com/gptme/gptme/issues/7476)) ([`39b691f89`](https://github.com/gptme/gptme/commit/39b691f8969d593713a6897203d6fdbf15135e55))
- - feat(desktop): choose the folder a new chat works in ([#7454](https://github.com/gptme/gptme/issues/7454)) ([`94951724a`](https://github.com/gptme/gptme/commit/94951724abdc5e729d76d03fd5d13aaac2aa5a00))
- - feat(guards): guard check --only RULE keeps the scope of the hook it replaces ([#7453](https://github.com/gptme/gptme/issues/7453)) ([`2fc3e4d69`](https://github.com/gptme/gptme/commit/2fc3e4d69fc0470373bc3f34473f452c27421607))
- - feat(audio): use recorded page, pencil and shutter cues for Felt ([#6939](https://github.com/gptme/gptme/issues/6939)) ([`c067d03d8`](https://github.com/gptme/gptme/commit/c067d03d8608a06c685e8d21bb881e5c4ccbe054))
+ - feat(config): add per-provider tool_format override for custom providers ([#7887](https://github.com/gptme/gptme/issues/7887)) ([`45a167c04`](https://github.com/gptme/gptme/commit/45a167c0494fcdf8c1ae5af927d3cdedc790cd0e))
+ - feat(bench): report CPU and peak memory of the headless tool turn, fail above a memory limit ([#7809](https://github.com/gptme/gptme/issues/7809)) ([`3538839b9`](https://github.com/gptme/gptme/commit/3538839b9953e1bb700c8b37c3409b0a0bead5d7))
+ - feat(tui): show the events one watch delivers together as one row ([#7872](https://github.com/gptme/gptme/issues/7872)) ([`ae281ff1d`](https://github.com/gptme/gptme/commit/ae281ff1d6ad18ca10214e0aa2e9d5a60dbc9999))
+ - feat(bot): run bot:resolve on the isolated two-job resolver ([#7705](https://github.com/gptme/gptme/issues/7705)) ([`d61c23f09`](https://github.com/gptme/gptme/commit/d61c23f09e92cf28ee11dcad0f288021390abcc3))
+ - feat(context): read Windows-1252 and UTF-16 text in files and pipes ([#7714](https://github.com/gptme/gptme/issues/7714)) ([`f4594fd0c`](https://github.com/gptme/gptme/commit/f4594fd0ccd8a305b63d201f322990ecc06f8297))
+ - feat(webui): let a host hold sending while the server would refuse it ([#7381](https://github.com/gptme/gptme/issues/7381)) ([`cca3b2965`](https://github.com/gptme/gptme/commit/cca3b2965e12efd1cec2d3b71a2c6421297f1275))
+ - feat(webui): show what a save changes before you approve it ([#7482](https://github.com/gptme/gptme/issues/7482)) ([`b08a8785b`](https://github.com/gptme/gptme/commit/b08a8785baf723a357eafe4d0df6473d1c31eebf))
+ - feat(guards): share verification policy with agent registry plugins ([#7689](https://github.com/gptme/gptme/issues/7689)) ([`f2b50111b`](https://github.com/gptme/gptme/commit/f2b50111b29fccd47361f9bd833730747b43b103))
 
-### 🐛 Fixes (215)
+### 🐛 Fixes (147)
 <details><summary>Click to expand</summary>
 <p>
 
- - fix(shell): read ~user the way bash does before the sensitive-path check ([#7654](https://github.com/gptme/gptme/issues/7654)) ([`aea75aabd`](https://github.com/gptme/gptme/commit/aea75aabd0a9ddcfe304d236da312c1a9e8d9011))
- - fix(shell): ask before tree flags that take a value or write files ([#7653](https://github.com/gptme/gptme/issues/7653)) ([`7d33127f5`](https://github.com/gptme/gptme/commit/7d33127f54c02b133ec49e1cc39236dbd01f3cb6))
- - fix(server): log warning when failed fork cleanup leaves directory behind ([#7610](https://github.com/gptme/gptme/issues/7610)) ([`4dc5e5987`](https://github.com/gptme/gptme/commit/4dc5e5987292439a9d6594e4262690d8442f7e4b))
- - fix(shell): share one parsing budget across the self-kill check ([#7643](https://github.com/gptme/gptme/issues/7643)) ([`fcd5434d7`](https://github.com/gptme/gptme/commit/fcd5434d79b1c29cd61090dac5cd289486d1b1fd))
- - fix(storage): refuse a symlink in files/, and don't follow one swapped in after the check ([#7623](https://github.com/gptme/gptme/issues/7623)) ([`e770c5dda`](https://github.com/gptme/gptme/commit/e770c5dda9b52c16b77e26458f5f1b4c9b180703))
- - fix(server): an operator's own provider quota error is a 500, not a retryable 429 ([#7620](https://github.com/gptme/gptme/issues/7620)) ([`c3d0bbe30`](https://github.com/gptme/gptme/commit/c3d0bbe3001de62a03839ddb77d67463bc652f46))
- - fix(docker): the optional-deps check follows npm's negated os/cpu/libc entries ([#7626](https://github.com/gptme/gptme/issues/7626)) ([`ce378ae03`](https://github.com/gptme/gptme/commit/ce378ae03a042555ddd4cb0f54d1c7607ae2c07b))
- - fix(auth): wait between device-login polls when the server sends interval 0 ([#7642](https://github.com/gptme/gptme/issues/7642)) ([`d083ffbbf`](https://github.com/gptme/gptme/commit/d083ffbbf2fbdca56da4c26318379d42e70e5acb))
- - fix(webui): start a crashed server again when setup checks for a provider ([#7641](https://github.com/gptme/gptme/issues/7641)) ([`adf133c1c`](https://github.com/gptme/gptme/commit/adf133c1cdda75fe63bc44da850dbcc28b6ca68a))
- - fix(webui): open previews of a self-hosted server mounted on an instance path ([#7640](https://github.com/gptme/gptme/issues/7640)) ([`61d1a7517`](https://github.com/gptme/gptme/commit/61d1a751768f218af8382082d35e48316f461c4b))
- - fix(llm): don't send verbosity to Azure deployments of GPT-3.5 and GPT-4.1 ([#7638](https://github.com/gptme/gptme/issues/7638)) ([`43ec810f5`](https://github.com/gptme/gptme/commit/43ec810f5ab076c20c9ced8607cd6b150f15e5af))
- - fix(circuit_breaker): ignore late results after a trip or reset ([#7645](https://github.com/gptme/gptme/issues/7645)) ([`9e21ad8e7`](https://github.com/gptme/gptme/commit/9e21ad8e7d37438df6623885a326ff6ded1e5563))
- - fix(memory): keep chats apart when a folder above the logs is a git repo ([#7647](https://github.com/gptme/gptme/issues/7647)) ([`91518c14b`](https://github.com/gptme/gptme/commit/91518c14ba16190a8d729ebe8a47e19f7754338a))
- - fix(cli): chats --summarize names an unknown model instead of a traceback ([#7634](https://github.com/gptme/gptme/issues/7634)) ([`7e5ecbd9e`](https://github.com/gptme/gptme/commit/7e5ecbd9e41c7b0df5c531a7eb1fd6b18a4f6f32))
- - fix(webui): a permission refusal doesn't end the gptme.ai sign-in ([#7637](https://github.com/gptme/gptme/issues/7637)) ([`c7dd39555`](https://github.com/gptme/gptme/commit/c7dd3955520d6ca511775c78a7ea1b0a8e37bc8a))
- - fix(server): run gptme-sessions unwrapped when sys.executable is empty ([#7624](https://github.com/gptme/gptme/issues/7624)) ([`8feb5d495`](https://github.com/gptme/gptme/commit/8feb5d4956390d17797bd799b367b2f11fdcb136))
- - fix(prompts): clarify patch guidance for tabular/bulk data files ([#7629](https://github.com/gptme/gptme/issues/7629)) ([`615e6e511`](https://github.com/gptme/gptme/commit/615e6e511cd01da68d777b2f88385cd30649f755))
- - fix(llm): keep a listed limit sent as 32768.0 or "32768" ([#7636](https://github.com/gptme/gptme/issues/7636)) ([`77332bb7d`](https://github.com/gptme/gptme/commit/77332bb7d0b5e688170993d58a69089a593d318e))
- - fix(server): don't repeat a failed gptme-sessions help call on every request ([#7632](https://github.com/gptme/gptme/issues/7632)) ([`33258a955`](https://github.com/gptme/gptme/commit/33258a955ba3f918522fb4ff724dd3779999d7ae))
- - fix(webui): don't say the built-in server is starting when its status can't be read ([#7621](https://github.com/gptme/gptme/issues/7621)) ([`bc096b6ab`](https://github.com/gptme/gptme/commit/bc096b6abef8da52e34d68f1e414f473cd65299e))
- - fix(openrouter): keep openrouter/free when a proxy passes OpenRouter's list on ([#7617](https://github.com/gptme/gptme/issues/7617)) ([`f6e6b797a`](https://github.com/gptme/gptme/commit/f6e6b797aa42bd35a7a0a4b94c6c3603884326fa))
- - fix(install): clear CDPATH in resolve() so relative paths stay literal ([#7628](https://github.com/gptme/gptme/issues/7628)) ([`225b76140`](https://github.com/gptme/gptme/commit/225b7614080abd63891242316f41df989361a139))
- - fix(ci): accept any interpreter expression in starts_gptme f-strings ([#7630](https://github.com/gptme/gptme/issues/7630)) ([`6c2551bfb`](https://github.com/gptme/gptme/commit/6c2551bfbdf1edced51fecdfb2bfc07c8f19e792))
- - fix(server): resolve snapshot paths and require serve_root in serve_conversation_file ([#7615](https://github.com/gptme/gptme/issues/7615)) ([`1fec204d4`](https://github.com/gptme/gptme/commit/1fec204d4309022c945fb6baeace639e6459b113))
- - fix(context): remove three selector settings that did nothing ([#7614](https://github.com/gptme/gptme/issues/7614)) ([`00aa305c4`](https://github.com/gptme/gptme/commit/00aa305c42f6855361b61b4d9840dbd6e60138d4))
- - fix(server): a null interactive in a config PATCH keeps the interactive prompt ([#7609](https://github.com/gptme/gptme/issues/7609)) ([`8b43c82f4`](https://github.com/gptme/gptme/commit/8b43c82f49d8e388b0067906ff8e50c7393f3c1c))
- - fix(memory): what a project chat remembers is there in the next chat ([#7607](https://github.com/gptme/gptme/issues/7607)) ([`12b2a48ee`](https://github.com/gptme/gptme/commit/12b2a48ee1bf414713fc29acd36617c6acf2b272))
- - fix(persist): always yield pushback on first complete pushback ([#7612](https://github.com/gptme/gptme/issues/7612)) ([`1d2e2218b`](https://github.com/gptme/gptme/commit/1d2e2218b73e1ef6b1e9c0670f51a3d9bfe07ec1))
- - fix(plugins): do not blame repetition alone in scan-budget hints ([#7619](https://github.com/gptme/gptme/issues/7619)) ([`31862cc5f`](https://github.com/gptme/gptme/commit/31862cc5f4d2edeacb05b21b35520c885b4d47a7))
- - fix(server): keep informative numbers in 402 payment reasons ([#7613](https://github.com/gptme/gptme/issues/7613)) ([`174ab270e`](https://github.com/gptme/gptme/commit/174ab270e59e4fd4947e0af07b8a850ea9a8ba4e))
- - fix(llm): retry usage_limit_reached when resets_in_seconds is imminent ([#7611](https://github.com/gptme/gptme/issues/7611)) ([`0948802a3`](https://github.com/gptme/gptme/commit/0948802a3b1d28119e020d94a8b926f14cee2de5))
- - fix(todo): accept 'write' repeated on every line of a write call ([#7605](https://github.com/gptme/gptme/issues/7605)) ([`b83d8196f`](https://github.com/gptme/gptme/commit/b83d8196fd0afcc900dfd572bd1dd609d7ce64f3))
- - fix(doctor): say 'invalid frontmatter' instead of 'YAML errors' ([#7606](https://github.com/gptme/gptme/issues/7606)) ([`62387db3e`](https://github.com/gptme/gptme/commit/62387db3ebc1a417be6b412439601161208cc43b))
- - fix(webui): keep letters of every script in exported file names ([#7599](https://github.com/gptme/gptme/issues/7599)) ([`1ae9780aa`](https://github.com/gptme/gptme/commit/1ae9780aa59909752c72c350ecdd86c37dfcee72))
- - fix(doctor): handle non-dict YAML frontmatter in check_lessons ([#7494](https://github.com/gptme/gptme/issues/7494)) ([`134b7324b`](https://github.com/gptme/gptme/commit/134b7324b3ca46fa277eec2f80ce363f99e260cc))
- - fix(tools): /tools load takes a tool file, and keeps the ones loaded from files ([#7598](https://github.com/gptme/gptme/issues/7598)) ([`c622cff93`](https://github.com/gptme/gptme/commit/c622cff932487dcd6b50b38b8f58c7e31ccc05d7))
- - fix(server): slash commands in the web UI answer instead of blocking or staying silent ([#7594](https://github.com/gptme/gptme/issues/7594)) ([`daa7f81f7`](https://github.com/gptme/gptme/commit/daa7f81f71cd122f0a2dd6693125922d2e43311d))
- - fix(browser): read a PDF when the HEAD check is refused; local PDF/page tests ([#7588](https://github.com/gptme/gptme/issues/7588)) ([`c4a938852`](https://github.com/gptme/gptme/commit/c4a93885288aee30ffeb21422e7655b540772a67))
- - fix(tools): say how to add a package that a custom tool imports ([#7592](https://github.com/gptme/gptme/issues/7592)) ([`baf7c4b2a`](https://github.com/gptme/gptme/commit/baf7c4b2a6706acd99298f34af45c9622d29fa68))
- - fix(providers): testing a model or provider answers in seconds and names a wrong base URL ([#7597](https://github.com/gptme/gptme/issues/7597)) ([`33f91725b`](https://github.com/gptme/gptme/commit/33f91725bc55245c34f0b5406b26ec885f10c0c7))
- - fix(tui): show a command's output as text, and take a failed command back ([#7593](https://github.com/gptme/gptme/issues/7593)) ([`d9fc066ff`](https://github.com/gptme/gptme/commit/d9fc066ffebb7d756c9bc5fd9cc217e36e457281))
- - fix(server): --tools takes +name and -name like gptme does ([#7595](https://github.com/gptme/gptme/issues/7595)) ([`7c7bb0d85`](https://github.com/gptme/gptme/commit/7c7bb0d8527e8bad1d2471430b2a5663b5629ce4))
- - fix(undo): going back past the start keeps the system prompt ([#7590](https://github.com/gptme/gptme/issues/7590)) ([`05ff966c5`](https://github.com/gptme/gptme/commit/05ff966c574b763147b40ceb6b2f0ba11d1b3dd8))
- - fix(cli): Ctrl-D at a command's own question cancels the command, not the chat ([#7589](https://github.com/gptme/gptme/issues/7589)) ([`e6915c613`](https://github.com/gptme/gptme/commit/e6915c61393d20fa35991810e53e7cbe373c61c8))
- - fix(tools): a custom tool can return plain text, and one that returns nothing isn't run twice ([#7591](https://github.com/gptme/gptme/issues/7591)) ([`3ecf18ad8`](https://github.com/gptme/gptme/commit/3ecf18ad8dd5ec76326943eb7cfc708f225af3c9))
- - fix(llm): keep normalized and replaced keys out of the 401 message ([#7585](https://github.com/gptme/gptme/issues/7585)) ([`bc32849cb`](https://github.com/gptme/gptme/commit/bc32849cb09bdff433b85269ba0bbaa436cb43ce))
- - fix(documents): read the headers, footers and notes of Word and OpenDocument text ([#7578](https://github.com/gptme/gptme/issues/7578)) ([`cdf1a5491`](https://github.com/gptme/gptme/commit/cdf1a54915de87c6f865eec2db22803faed6f05e))
- - fix(context): reject quoted booleans in [context.selector] ([#7580](https://github.com/gptme/gptme/issues/7580)) ([`8196b873b`](https://github.com/gptme/gptme/commit/8196b873bef105a9684dc9458edf9ce8f6c31ad5))
- - fix(guards): read grep's long options the way grep does ([#7583](https://github.com/gptme/gptme/issues/7583)) ([`7a0263ff1`](https://github.com/gptme/gptme/commit/7a0263ff1b1a46d88618d6a618e8290900307a24))
- - fix(cli): show only the start and end of a long piped input ([#7584](https://github.com/gptme/gptme/issues/7584)) ([`27cc7b328`](https://github.com/gptme/gptme/commit/27cc7b32860cf22f3be7de8f92827de3f2df6834))
- - fix(llm): keep a key that the server repeats out of the 401 message ([#7576](https://github.com/gptme/gptme/issues/7576)) ([`29987c9d3`](https://github.com/gptme/gptme/commit/29987c9d35ac841c4b0a827cd3f1ae2f52db20bf))
- - fix(cli): a run without tools that stops on the answer prints the answer ([#7575](https://github.com/gptme/gptme/issues/7575)) ([`4a3d053cd`](https://github.com/gptme/gptme/commit/4a3d053cdd060218291e74defb205c5464d5a694))
- - fix(agent): create an agent when the temp folder is mounted noexec ([#7577](https://github.com/gptme/gptme/issues/7577)) ([`c71c39c85`](https://github.com/gptme/gptme/commit/c71c39c852575872437e1b5f99d36f4edbb6dedc))
- - fix(tokens): count text with a very long run of blanks instead of failing ([#7574](https://github.com/gptme/gptme/issues/7574)) ([`5844db707`](https://github.com/gptme/gptme/commit/5844db7077a46ac3835b2d952932a3b736715de3))
- - fix(openai-subscription): with a text tool format, tell the model its tools are in the prompt ([#7568](https://github.com/gptme/gptme/issues/7568)) ([`62fe37032`](https://github.com/gptme/gptme/commit/62fe37032ea29b12802b34d143a1276654827d98))
- - fix(cli): a log too big for the model can be piped in ([#7571](https://github.com/gptme/gptme/issues/7571)) ([`4c2714c35`](https://github.com/gptme/gptme/commit/4c2714c351d38104c957956f480161e49a39b65a))
- - fix(tui): stop asking before read-only commands the allowlist approves ([#7567](https://github.com/gptme/gptme/issues/7567)) ([`ce3b8c568`](https://github.com/gptme/gptme/commit/ce3b8c5684b0a0a86b7c3da71defb0bbe10fdc2c))
- - fix(ci): don't look up DeepSeek's own model name on OpenRouter ([#7572](https://github.com/gptme/gptme/issues/7572)) ([`3bed94076`](https://github.com/gptme/gptme/commit/3bed94076b1b27c9edf8752b7434eb424af5d3e7))
- - fix(server): ask again when the provider drops a reply halfway ([#7545](https://github.com/gptme/gptme/issues/7545)) ([`7612f3daa`](https://github.com/gptme/gptme/commit/7612f3daa1f60812a48e103317a6e11f4241748a))
- - fix(webui): the app stays signed in to gptme.ai, says when that ended, and can wake a sleeping instance ([#7550](https://github.com/gptme/gptme/issues/7550)) ([`d392eebd7`](https://github.com/gptme/gptme/commit/d392eebd79b540f432ffd90cc5cb18e570481cc9))
- - fix(ipython): show every picture of a cell, and what it printed ([#7546](https://github.com/gptme/gptme/issues/7546)) ([`667f90428`](https://github.com/gptme/gptme/commit/667f904289730f81c27e955ff405c8f631393e30))
- - fix(cli): wait for a slow pipe at a terminal, and keep asking before commands ([#7569](https://github.com/gptme/gptme/issues/7569)) ([`c967ea33e`](https://github.com/gptme/gptme/commit/c967ea33ec536ad86a4c90ea8a96726e307df8df))
- - fix(cli): exit with 77 when ChatGPT doesn't offer the model ([#7570](https://github.com/gptme/gptme/issues/7570)) ([`bf045007f`](https://github.com/gptme/gptme/commit/bf045007f2fd71e4b687d7b5431ee20418eb9c0b))
- - fix(mcp): say that the server refused your key, and keep the reason on screen ([#7563](https://github.com/gptme/gptme/issues/7563)) ([`3c43b3520`](https://github.com/gptme/gptme/commit/3c43b3520439880ad4c127080964ef9f6f702f39))
- - fix(eval): finish log-forwarding cleanup on repeated Ctrl-C and failed setup ([#7566](https://github.com/gptme/gptme/issues/7566)) ([`624cc2a2a`](https://github.com/gptme/gptme/commit/624cc2a2ac1b8b5ba11f176e619bbb575777e671))
- - fix(subagent): give the parent each result once, and end a child on its plain answer ([#7562](https://github.com/gptme/gptme/issues/7562)) ([`c789218ee`](https://github.com/gptme/gptme/commit/c789218ee178820cdd5099d02d8ea61c35e0593e))
- - fix(stats): don't count metadata without usage as an unknown model ([#7555](https://github.com/gptme/gptme/issues/7555)) ([`b2fc0f9ce`](https://github.com/gptme/gptme/commit/b2fc0f9ce4691ec08bb0897c040b91c0872095ce))
- - fix(tools): don't ask for a password in a form that throws it away ([#7564](https://github.com/gptme/gptme/issues/7564)) ([`6994f4557`](https://github.com/gptme/gptme/commit/6994f4557463ebdf99af74253fb5dfcb851ce520))
- - fix(batch): report the real error and tool calls, and stop a timed-out command ([#7553](https://github.com/gptme/gptme/issues/7553)) ([`9e7e2fd19`](https://github.com/gptme/gptme/commit/9e7e2fd191f89ca52a03568a5f547a28a6ef97ab))
- - fix(eval): keep interrupted results when log forwarding fails to close ([#7561](https://github.com/gptme/gptme/issues/7561)) ([`f35c398cb`](https://github.com/gptme/gptme/commit/f35c398cb48aa3eee3fce67036717c0b3e179930))
- - fix(autocompact): a trim keeps code, line breaks and the way back to the full text ([#7554](https://github.com/gptme/gptme/issues/7554)) ([`27d914fe8`](https://github.com/gptme/gptme/commit/27d914fe8db4f927650cd70987721e5d25279f8d))
- - fix(mcp): use the latest version of a registry server, and say when info shows another one ([#7556](https://github.com/gptme/gptme/issues/7556)) ([`3d0a6b670`](https://github.com/gptme/gptme/commit/3d0a6b670a8a91a6985173fd5b054e25e1ea6c35))
- - fix(message): colour code blocks when a conversation is printed ([#7552](https://github.com/gptme/gptme/issues/7552)) ([`8cde29f61`](https://github.com/gptme/gptme/commit/8cde29f613f0e019289699659569cd712d871ed7))
- - fix(tools): show example calls in the active format so XML runs can finish ([#7549](https://github.com/gptme/gptme/issues/7549)) ([`e08f85965`](https://github.com/gptme/gptme/commit/e08f85965d18100f46a860e0fb394c703ebb4e2f))
- - fix(cli): tell the model when a URL in the prompt could not be read ([#7548](https://github.com/gptme/gptme/issues/7548)) ([`8eaf5cea1`](https://github.com/gptme/gptme/commit/8eaf5cea1bba252fcf61853be4e4e1bce4c7c9fc))
- - fix(prompts): show the call syntax when the prompt leaves out the tool examples ([#7540](https://github.com/gptme/gptme/issues/7540)) ([`3a846941f`](https://github.com/gptme/gptme/commit/3a846941fddd0fc75e46c7150908d63b657497ee))
- - fix(desktop): keep the log folder private to the user ([#7544](https://github.com/gptme/gptme/issues/7544)) ([`1ac9e4932`](https://github.com/gptme/gptme/commit/1ac9e4932e7969b813241fac933e455849b95fa8))
- - fix(eval): forward worker logs through a QueueListener instead of multiprocessing-logging ([#6799](https://github.com/gptme/gptme/issues/6799)) ([`933a2e83d`](https://github.com/gptme/gptme/commit/933a2e83d390dfc82c68b21a022898aa01a87772))
- - fix(browser): ask the next search engine when Google refuses lynx ([#7541](https://github.com/gptme/gptme/issues/7541)) ([`9d5536bf1`](https://github.com/gptme/gptme/commit/9d5536bf1063d129050f5f4b62b2a6876a9c9c40))
- - fix(browser): read web pages without pandoc ([#6912](https://github.com/gptme/gptme/issues/6912)) ([`f86986e92`](https://github.com/gptme/gptme/commit/f86986e9257329933f637eca1810ee814e36a7e0))
- - fix(webui): a long error no longer runs out of its box ([#7539](https://github.com/gptme/gptme/issues/7539)) ([`9c562e96c`](https://github.com/gptme/gptme/commit/9c562e96c064255d313ab71cc9ca88288919842e))
- - fix(tools): treat a py call as the ipython call it is, in the approval and the guardrails ([#7538](https://github.com/gptme/gptme/issues/7538)) ([`2d5caf34d`](https://github.com/gptme/gptme/commit/2d5caf34dfe2c1150c204d5bd4852aa2b435a9be))
- - fix(tui): show the argument that runs while a tool call is still arriving ([#7536](https://github.com/gptme/gptme/issues/7536)) ([`f48dc5dbe`](https://github.com/gptme/gptme/commit/f48dc5dbed42e2fa50e64e516964a4cbee698c4c))
- - fix(webui): show the Python code that ran in a call's row, not an argument next to it ([#7537](https://github.com/gptme/gptme/issues/7537)) ([`9caa741db`](https://github.com/gptme/gptme/commit/9caa741dbe57222c7b31314ccac669d9882121f4))
- - fix(tools): show the Python code that runs where gptme asks to approve it ([#7532](https://github.com/gptme/gptme/issues/7532)) ([`e0e8a32ca`](https://github.com/gptme/gptme/commit/e0e8a32ca66897973d15db88afd21571270d7600))
- - fix(memory): escape newlines in frontmatter fields ([#7529](https://github.com/gptme/gptme/issues/7529)) ([`084a70636`](https://github.com/gptme/gptme/commit/084a706362e12ec7126399cb679cae019e434e48))
- - fix(acp): show the command, the file and the warning where an editor asks to approve a call ([#7533](https://github.com/gptme/gptme/issues/7533)) ([`a62781555`](https://github.com/gptme/gptme/commit/a627815557e5b24de8b6f6ce30f4ec01683c9af7))
- - fix(cli,tui): a broken config file is one error line again, not a traceback ([#7530](https://github.com/gptme/gptme/issues/7530)) ([`38b893ea5`](https://github.com/gptme/gptme/commit/38b893ea56053ad0cbbd52eae5daac82afa759c0))
- - fix(tui): say that a call is risky where gptme-tui asks to approve it ([#7528](https://github.com/gptme/gptme/issues/7528)) ([`655a55c92`](https://github.com/gptme/gptme/commit/655a55c922cb4e79aa4a694fcfcafb77bdd5a1aa))
- - fix(webui): don't colour ls output and dash lists as deleted lines ([#7525](https://github.com/gptme/gptme/issues/7525)) ([`00c0e3cdb`](https://github.com/gptme/gptme/commit/00c0e3cdbbbd0da4560607512fef08f4e0980ba0))
- - fix(tui): a long question no longer hides its answers ([#7527](https://github.com/gptme/gptme/issues/7527)) ([`67940c40d`](https://github.com/gptme/gptme/commit/67940c40dc44c33a0f2a4d7af0e9eef57b42dbdc))
- - fix: don't take the number of a list item as a printed value ([#7526](https://github.com/gptme/gptme/issues/7526)) ([`45e09582e`](https://github.com/gptme/gptme/commit/45e09582e415778d7d99344095e3ea9a48a43fd6))
- - fix(llm): find Ollama for local/ models without OPENAI_BASE_URL ([#7522](https://github.com/gptme/gptme/issues/7522)) ([`7f12310e4`](https://github.com/gptme/gptme/commit/7f12310e4d2b24868045184380872796e341f06a))
- - fix(shell): send ffmpeg, rsync, dd and open-ended tqdm progress once ([#7523](https://github.com/gptme/gptme/issues/7523)) ([`084856d7c`](https://github.com/gptme/gptme/commit/084856d7c4ff3d4b2e376c246099d5cc296dc8be))
- - fix(webui): Retry works after the provider refused, with the model picked since ([#7520](https://github.com/gptme/gptme/issues/7520)) ([`0d19fd4dc`](https://github.com/gptme/gptme/commit/0d19fd4dc2d75582a2eebc3ab17afc9bb8412f1d))
- - fix(llm): say that a local model needs more memory than there is, and stop reloading it ([#7521](https://github.com/gptme/gptme/issues/7521)) ([`e9b9e8a93`](https://github.com/gptme/gptme/commit/e9b9e8a9340df32290780f5383d8cff75e4f6337))
- - fix(server): the web chat goes on in a chat started with -m and no provider ([#7519](https://github.com/gptme/gptme/issues/7519)) ([`91a2c5fee`](https://github.com/gptme/gptme/commit/91a2c5feefd7880612d2f196a29425f20a2ba3ed))
- - fix: count a whole number before a sentence-ending period as printed ([#7509](https://github.com/gptme/gptme/issues/7509)) ([`2dcb7058c`](https://github.com/gptme/gptme/commit/2dcb7058ccec1074e9ec7bc573a8916d0211c47a))
- - fix(models): accept Anthropic keys when Haiku 4.5 is gone, and stop choosing it ([#7514](https://github.com/gptme/gptme/issues/7514)) ([`5eded2a3f`](https://github.com/gptme/gptme/commit/5eded2a3f111659292295b0b91cb9ab963530b0c))
- - fix(cli): a failed start with -m leaves the conversation on its old model ([#7516](https://github.com/gptme/gptme/issues/7516)) ([`01bf5d612`](https://github.com/gptme/gptme/commit/01bf5d612602b863f89dbb39f7fccb047ec3b59a))
- - fix(shell): don't kill commands for mapped program files in a gVisor sandbox ([#7512](https://github.com/gptme/gptme/issues/7512)) ([`6fa0e2278`](https://github.com/gptme/gptme/commit/6fa0e22782ee412bf30b5157ef425759fd41ea97))
- - fix(ipython): interrupt a timed-out cell again if it kept running ([#7496](https://github.com/gptme/gptme/issues/7496)) ([`be3b122d2`](https://github.com/gptme/gptme/commit/be3b122d2657af15c7c03433e44ed2a95e2e0d40))
- - fix(cli): say so when a pipe starts too late to be read ([#7517](https://github.com/gptme/gptme/issues/7517)) ([`a4b511985`](https://github.com/gptme/gptme/commit/a4b51198594ff03c9070e79c43e0db2019c7fc91))
- - fix(server): fall back to default on invalid GPTME_A2A_BLOCKING_TIMEOUT ([#7518](https://github.com/gptme/gptme/issues/7518)) ([`6918951a1`](https://github.com/gptme/gptme/commit/6918951a13439a27ced2bc74596a5736277e7c34))
- - fix(llm): reject non-numeric expires_in and interval in device-flow auth ([#7511](https://github.com/gptme/gptme/issues/7511)) ([`1cbbcc285`](https://github.com/gptme/gptme/commit/1cbbcc2853497c066441263eb2d3f48752e4ed2c))
- - fix(tui): a dialog says how many lines are still below ([#7513](https://github.com/gptme/gptme/issues/7513)) ([`9795d5702`](https://github.com/gptme/gptme/commit/9795d570247c8429286956b0ac80044bfde19f05))
- - fix(models): start with only a Requesty key ([#7515](https://github.com/gptme/gptme/issues/7515)) ([`f267bd62e`](https://github.com/gptme/gptme/commit/f267bd62e1e01dd3ea2617edaec45b6ae20e4644))
- - fix(util): question an answer that rests on a picture a text-only model never got ([#7506](https://github.com/gptme/gptme/issues/7506)) ([`f0c74c29c`](https://github.com/gptme/gptme/commit/f0c74c29c84e659df906c7aadaf44819e391d5dc))
- - fix(ipython): keep gptme's own packages ahead of the project venv ([#6706](https://github.com/gptme/gptme/issues/6706)) ([`542d4c13b`](https://github.com/gptme/gptme/commit/542d4c13b798f703357b1ef92509176908488375))
- - fix(webui): handle non-JSON error responses in workspaceApi ([#7508](https://github.com/gptme/gptme/issues/7508)) ([`9e56a6b60`](https://github.com/gptme/gptme/commit/9e56a6b602a21048fb30ef889bcf80b5077d79d4))
- - fix(browser): handle null repositoryTopics from gh repo view ([#7510](https://github.com/gptme/gptme/issues/7510)) ([`7f961300f`](https://github.com/gptme/gptme/commit/7f961300ff730596e38675623a58132153937a74))
- - fix(webui): retry a lost steer before sending the same text while idle ([#7474](https://github.com/gptme/gptme/issues/7474)) ([`713dc9468`](https://github.com/gptme/gptme/commit/713dc94688090b2c543a0fd513b2ad4d321645d8))
- - fix(commands): a model switch keeps the gptme prompt next to the chat's own ([#7501](https://github.com/gptme/gptme/issues/7501)) ([`8a5a3e435`](https://github.com/gptme/gptme/commit/8a5a3e435699f35db69fea308157eeaad392d56c))
- - fix(llm): guard non-dict JSON payloads in device-flow auth ([#7505](https://github.com/gptme/gptme/issues/7505)) ([`2ede93605`](https://github.com/gptme/gptme/commit/2ede93605163c5627a1fbf72842bf2dbeaaaf99c))
- - fix(tests): avoid Windows MAX_PATH failures in dir_to_listing bounds tests ([#7500](https://github.com/gptme/gptme/issues/7500)) ([`77113b840`](https://github.com/gptme/gptme/commit/77113b84054c547f408dcea4a3ea7ec52a0cd83f))
- - fix(context): do not attach @path inside a tilde-fenced block ([#7434](https://github.com/gptme/gptme/issues/7434)) ([`c722423e9`](https://github.com/gptme/gptme/commit/c722423e9bc2e2e345d66dff0e8a306e72331015))
- - fix(cli): escape dynamic values before rendering Rich markup ([#7503](https://github.com/gptme/gptme/issues/7503)) ([`f4f0c94a9`](https://github.com/gptme/gptme/commit/f4f0c94a9b4111310dd5e51368c108449c88aa54))
- - fix(llm): send DeepSeek reasoning back on every assistant turn, not only tool calls ([#7504](https://github.com/gptme/gptme/issues/7504)) ([`47ccfef37`](https://github.com/gptme/gptme/commit/47ccfef373285d2f715ae76db33e1fdee8d67c97))
- - fix: notice a JSON result that no tool returned when most of its lines are real ([#7481](https://github.com/gptme/gptme/issues/7481)) ([`322f53954`](https://github.com/gptme/gptme/commit/322f53954fc2e3b897a0ea206f92aad9c5223324))
- - fix(logmanager): deleting a conversation keeps the files of forks made before [#7424](https://github.com/gptme/gptme/issues/7424) ([#7472](https://github.com/gptme/gptme/issues/7472)) ([`f9c71d396`](https://github.com/gptme/gptme/commit/f9c71d3960351679e723e0c7e2a4d3cdf0956fe1))
- - fix(shell): show the timeout left when a command moves to the background ([#7490](https://github.com/gptme/gptme/issues/7490)) ([`388663685`](https://github.com/gptme/gptme/commit/388663685f2cef2ce511e86729e3377f87140195))
- - fix(cli): GPTME_AGENT_PROFILE instructions are sent on one resume only ([#7477](https://github.com/gptme/gptme/issues/7477)) ([`618138915`](https://github.com/gptme/gptme/commit/618138915f728105bc9bd8dad157de1d50db5d25))
- - fix(shell): harden substitution parsing in the self-kill check ([#7473](https://github.com/gptme/gptme/issues/7473)) ([`e82ec6ef0`](https://github.com/gptme/gptme/commit/e82ec6ef089335a91c758abc27dfa32cd3e6c399))
- - fix(gh): handle null JSON fields in get_github_pr_content ([#7491](https://github.com/gptme/gptme/issues/7491)) ([`fe0068257`](https://github.com/gptme/gptme/commit/fe0068257ee21901aefd1d4698900acc808c81c1))
- - fix(llm): guard non-dict JSON error payloads in API key validation ([#7495](https://github.com/gptme/gptme/issues/7495)) ([`ad24899fc`](https://github.com/gptme/gptme/commit/ad24899fc178efc833afb4d8d6c735aa9d511a14))
- - fix(tools): keep the content of XML tool calls as written ([#7488](https://github.com/gptme/gptme/issues/7488)) ([`02a0f6005`](https://github.com/gptme/gptme/commit/02a0f60059f77ec84b4de0d8eeed5a9db486b8c1))
- - fix(openai-subscription): stop a subagent's request at its max_time ([#7471](https://github.com/gptme/gptme/issues/7471)) ([`af6b9953a`](https://github.com/gptme/gptme/commit/af6b9953ae9a74fea361929056761ca9df8dfd73))
- - fix(mcp): handle null transport in registry package metadata ([#7492](https://github.com/gptme/gptme/issues/7492)) ([`94310e846`](https://github.com/gptme/gptme/commit/94310e846edaf1c14f19364c0dcc70ae85d55d9c))
- - fix(hooks): screen ipython output for prompt injection ([#7485](https://github.com/gptme/gptme/issues/7485)) ([`09649fa9c`](https://github.com/gptme/gptme/commit/09649fa9c3f5eefe4fb164c57ad4619bd0ab6d2d))
- - fix(llm): reject failed non-streaming Responses API results ([#6619](https://github.com/gptme/gptme/issues/6619)) ([`73f3a8ba4`](https://github.com/gptme/gptme/commit/73f3a8ba40b0ecacf0b5dcce048ecdd4f2c26225))
- - fix(shell): say which background jobs quitting stops ([#7487](https://github.com/gptme/gptme/issues/7487)) ([`48294c0b9`](https://github.com/gptme/gptme/commit/48294c0b9bfa4f6f82cefc3f728dfce70ed60279))
- - fix(mcp): decline field-less elicitation unless the user explicitly confirms ([#7211](https://github.com/gptme/gptme/issues/7211)) ([`ac644b2fa`](https://github.com/gptme/gptme/commit/ac644b2fa69557c58b0f956b64f7c70684692279))
- - fix(tauri): point latest.json at github.com download URLs, not api.github.com ([#7201](https://github.com/gptme/gptme/issues/7201)) ([`0885e48e9`](https://github.com/gptme/gptme/commit/0885e48e9d5b3543810524dfce7fc2aee57d6e01))
- - fix(mcp): start a project's server in the conversation's workspace ([#7475](https://github.com/gptme/gptme/issues/7475)) ([`7e42a21f9`](https://github.com/gptme/gptme/commit/7e42a21f9a86715a78cc6cf54527777030066386))
- - fix(acp): handle bare slash prompt without IndexError ([#7480](https://github.com/gptme/gptme/issues/7480)) ([`d31a317d9`](https://github.com/gptme/gptme/commit/d31a317d985030567d93370c3d47f6ff2c58d152))
- - fix(util): escape dynamic values in profile Rich markup ([#7479](https://github.com/gptme/gptme/issues/7479)) ([`dd4f3fc93`](https://github.com/gptme/gptme/commit/dd4f3fc933ff3fdec4782848a140c5c7c06ba4bd))
- - fix(guards): harden parsing of redirects ([#7436](https://github.com/gptme/gptme/issues/7436)) ([`1fe60c1a1`](https://github.com/gptme/gptme/commit/1fe60c1a11fd75f7f671affb89511d454e7d624e))
- - fix(cli): GPTME_TOOL_FORMAT and exported tools no longer change a resumed conversation for good ([#7466](https://github.com/gptme/gptme/issues/7466)) ([`095e4cee8`](https://github.com/gptme/gptme/commit/095e4cee8558829cd91b511f5567dff2044227e2))
- - fix(chats): include the requested start date in daily stats ([#7464](https://github.com/gptme/gptme/issues/7464)) ([`447007650`](https://github.com/gptme/gptme/commit/447007650285dfbd65e0e487bb5da56daa4804f9))
- - fix(release): count the wait from publishedAt, not the tagged commit's date ([#7465](https://github.com/gptme/gptme/issues/7465)) ([`80d065264`](https://github.com/gptme/gptme/commit/80d065264fe58a8ec31fa875824672a76b290412))
- - fix(subagent): Stop reaches a nested sub-agent that is running Python ([#7459](https://github.com/gptme/gptme/issues/7459)) ([`c1c0a6ba1`](https://github.com/gptme/gptme/commit/c1c0a6ba13db61693165cf1eaf876c705886bdd6))
- - fix(cli): preserve resume prompt state across config reloads during init ([#6978](https://github.com/gptme/gptme/issues/6978)) ([`79372032b`](https://github.com/gptme/gptme/commit/79372032bc149781bf1a0f437273ef481732e95c))
- - fix(webui): preserve the server when returning to Chat without URLSearchParams.size ([#7462](https://github.com/gptme/gptme/issues/7462)) ([`71365f2c3`](https://github.com/gptme/gptme/commit/71365f2c3e383e3a8bd642dbae3ff0b75cde1249))
- - fix(openai-subscription): send the model its own reasoning back between tool calls ([#7463](https://github.com/gptme/gptme/issues/7463)) ([`477d69af1`](https://github.com/gptme/gptme/commit/477d69af124257bb9dfc1c0b175f603ba164382f))
- - fix(server): say which background jobs a restart ended ([#7455](https://github.com/gptme/gptme/issues/7455)) ([`97d6826ca`](https://github.com/gptme/gptme/commit/97d6826ca59689ff3a8e0980a774e1186eed9824))
- - fix(cli): a resumed conversation uses its own workspace's gptme.toml ([#7448](https://github.com/gptme/gptme/issues/7448)) ([`2e8b05519`](https://github.com/gptme/gptme/commit/2e8b05519a61f7edf2906ec49ee2a1e54c79fb79))
- - fix(shell): one list of gptme's login files for every secret-path check ([#7458](https://github.com/gptme/gptme/issues/7458)) ([`fe345bf8b`](https://github.com/gptme/gptme/commit/fe345bf8b5bfc65296120ce963b37754ba228292))
- - fix(guardrails): decode ANSI-C and locale strings in word normalizer ([#6643](https://github.com/gptme/gptme/issues/6643)) ([`682497018`](https://github.com/gptme/gptme/commit/68249701826803ff389ae4b07d0e31a93ede0f4b))
- - fix(windows): use forward slashes in directory listings and fix 7 context tests ([#7444](https://github.com/gptme/gptme/issues/7444)) ([`6b0c4eda8`](https://github.com/gptme/gptme/commit/6b0c4eda83a089abb76048308d8f8882f8d3a05e))
- - fix(shell): refuse a brace command word inside $(...) in the self-kill check ([#6950](https://github.com/gptme/gptme/issues/6950)) ([`a0cae5fb8`](https://github.com/gptme/gptme/commit/a0cae5fb8a35dbacfecae8f0fe52aa5e0a730848))
- - fix(desktop): redact the sign-in code from deep-link log lines ([#7461](https://github.com/gptme/gptme/issues/7461)) ([`57f10c7a4`](https://github.com/gptme/gptme/commit/57f10c7a42cb8b15f4e2dec46785c0724c0a3a34))
- - fix(server): harden A2A peer isolation follow-ups ([#7341](https://github.com/gptme/gptme/issues/7341)) ([`007409ffc`](https://github.com/gptme/gptme/commit/007409ffc01d930150faccd0fe52decaa81d7c2f))
- - fix(webui): the chat list shows a new chat whose folder was typed with ~ or is a link ([#7460](https://github.com/gptme/gptme/issues/7460)) ([`b84f97296`](https://github.com/gptme/gptme/commit/b84f97296ed039f8e1eb9d9139a2485e4c4210c1))
- - fix(webui): say why nothing arrives: a stopped server in the extension, a proxy that holds replies back ([#7395](https://github.com/gptme/gptme/issues/7395)) ([`2b14e4899`](https://github.com/gptme/gptme/commit/2b14e489970bb26e8e6846d8245c85f7a85eb9ed))
- - fix(server): the web chat answers in Markdown, not in HTML source ([#7457](https://github.com/gptme/gptme/issues/7457)) ([`6a60d5564`](https://github.com/gptme/gptme/commit/6a60d5564f8245d1f9622d71bb68512364edabb4))
- - fix(service): keep every OnCalendar line on init --force ([#7451](https://github.com/gptme/gptme/issues/7451)) ([`66281473e`](https://github.com/gptme/gptme/commit/66281473e9714827bb13c9e8d94a13cdec238918))
- - fix(cli): GPTME_MODEL no longer replaces a resumed conversation's saved model ([#7446](https://github.com/gptme/gptme/issues/7446)) ([`c19daf329`](https://github.com/gptme/gptme/commit/c19daf32968044b2f7515cf9bd3a4014d2ebea18))
- - fix(llm): exclude Azure GPT-3.5 aliases from verbosity ([#7450](https://github.com/gptme/gptme/issues/7450)) ([`752f23e29`](https://github.com/gptme/gptme/commit/752f23e293acebdf7396e3ae84252187f662f43d))
- - fix(desktop): signing in works without a desktop environment ([#7456](https://github.com/gptme/gptme/issues/7456)) ([`b4c05c406`](https://github.com/gptme/gptme/commit/b4c05c40677cef2356da10778991d4ed947e2591))
- - fix(guards): refuse a secret file named behind key=, @ or < ([#7426](https://github.com/gptme/gptme/issues/7426)) ([`3e2cc06bc`](https://github.com/gptme/gptme/commit/3e2cc06bccad34531a92a722d01c84c1aa7642e3))
- - fix(context): read malformed selector metadata safely and escape spaced closing tags ([#7437](https://github.com/gptme/gptme/issues/7437)) ([`6b32f71f8`](https://github.com/gptme/gptme/commit/6b32f71f801e09271472cddcb3b26a2f9b5a52f4))
- - fix(server): deleting a conversation no longer deletes the files of its forks ([#7424](https://github.com/gptme/gptme/issues/7424)) ([`2596e166b`](https://github.com/gptme/gptme/commit/2596e166bf760d668c511d24246f6a459bd29cf0))
- - fix(subagent): enforce --allow-hosts in thread-mode subagents ([#6734](https://github.com/gptme/gptme/issues/6734)) ([`1ba162760`](https://github.com/gptme/gptme/commit/1ba1627603f24bddd22594aa63f2c33d2a51f065))
- - fix(webui): a held Enter key approves one tool, not every tool that follows ([#7447](https://github.com/gptme/gptme/issues/7447)) ([`9d9e98d5d`](https://github.com/gptme/gptme/commit/9d9e98d5d4b01183c5aa40374775fceb6eebef1b))
- - fix(release): sign the libraries inside the Mac app's server ([#7443](https://github.com/gptme/gptme/issues/7443)) ([`bcc653a4a`](https://github.com/gptme/gptme/commit/bcc653a4a515dbebc7f6d3231035fb4c244f6a85))
- - fix(onboard): do not treat configured model as provider credentials ([#7432](https://github.com/gptme/gptme/issues/7432)) ([`e6349df63`](https://github.com/gptme/gptme/commit/e6349df638f523771b39b8fca2d987de3b484f8c))
- - fix(watch): watch tmux reads only the session it was given ([#7435](https://github.com/gptme/gptme/issues/7435)) ([`b3fb2ab44`](https://github.com/gptme/gptme/commit/b3fb2ab444e54989b2b4310b2ede46d27c005a11))
- - fix(llm): preserve plugin model pricing in usage estimates ([#5629](https://github.com/gptme/gptme/issues/5629)) ([`635b2b1b2`](https://github.com/gptme/gptme/commit/635b2b1b2f00d2e18a8418f1ea7d849299b70e82))
- - fix: skip a .env file that cannot be read instead of failing to start ([#7441](https://github.com/gptme/gptme/issues/7441)) ([`5fb2bb7f7`](https://github.com/gptme/gptme/commit/5fb2bb7f7405842b8b2b7800f15be7e02353ff31))
- - fix(cli): refuse gptme-init options that --template would ignore ([#7440](https://github.com/gptme/gptme/issues/7440)) ([`3396774fa`](https://github.com/gptme/gptme/commit/3396774fa63ce02480443d76ec8f38e8aafe24e0))
- - fix(context): count application/* text attachments against the size budget ([#7428](https://github.com/gptme/gptme/issues/7428)) ([`19b14e91d`](https://github.com/gptme/gptme/commit/19b14e91dd30c185358d3c945517e62f33f9994d))
- - fix(llm): keep "@" in model ids outside OpenRouter ([#7427](https://github.com/gptme/gptme/issues/7427)) ([`80bc48e32`](https://github.com/gptme/gptme/commit/80bc48e3293b91d27d462d10b7a651c3bebf2bea))
- - fix(llm): recover terminal Responses messages after reasoning-only deltas ([#7330](https://github.com/gptme/gptme/issues/7330)) ([`ad3b15675`](https://github.com/gptme/gptme/commit/ad3b1567534b9d96d5fb679e0a9e5d2ca9071363))
- - fix(lessons): validate effectiveness arm counters before scoring ([#7297](https://github.com/gptme/gptme/issues/7297)) ([`74b12a0ba`](https://github.com/gptme/gptme/commit/74b12a0babbb0e131e5e5fb6447a3ee2c0473841))
- - fix(webui): the chat works without a mouse, and a screen reader hears the answer ([#7331](https://github.com/gptme/gptme/issues/7331)) ([`b4ebe78dd`](https://github.com/gptme/gptme/commit/b4ebe78dd5492fcd7b8dd29d5315b5a48e571b0c))
- - fix(config): the model reported as the new default is used by the next start ([#7433](https://github.com/gptme/gptme/issues/7433)) ([`f18400ce6`](https://github.com/gptme/gptme/commit/f18400ce6ecf5e521cd4cef0277f74bcbf1dedab))
- - fix(cli): let --[no-]prune-tool-output override PRUNE_TOOL_OUTPUT env var ([#7438](https://github.com/gptme/gptme/issues/7438)) ([`bd1fb9a94`](https://github.com/gptme/gptme/commit/bd1fb9a9425b01bac1437280b6543255740c48fc))
- - fix(guards): fewer false refusals for piped commands in unread shell syntax ([#7310](https://github.com/gptme/gptme/issues/7310)) ([`f0a57b626`](https://github.com/gptme/gptme/commit/f0a57b6268e3e6666491542ca61b5ef2ba044c84))
- - fix(server): use the chat's model after Confirm and record Skip as the call's result ([#7425](https://github.com/gptme/gptme/issues/7425)) ([`942b8c813`](https://github.com/gptme/gptme/commit/942b8c8139f5e71f8308ea22744b1a5dd6e368e8))
- - fix(llm): with a ChatGPT login, attached pictures reach the model ([#7391](https://github.com/gptme/gptme/issues/7391)) ([`b897b2b22`](https://github.com/gptme/gptme/commit/b897b2b22da854597d5b5aecd1dde8d21e6b97db))
- - fix(service): preserve schedule and work-dir on init --force ([#7430](https://github.com/gptme/gptme/issues/7430)) ([`720ca6bff`](https://github.com/gptme/gptme/commit/720ca6bff0848da820265a0d50204e6bdcc91eb5))
- - fix(llm): apply OPENAI_VERBOSITY to GPT-6+ models ([#7429](https://github.com/gptme/gptme/issues/7429)) ([`b3febd159`](https://github.com/gptme/gptme/commit/b3febd15982bbcc1c9ccc6737d4de13d2a497e5a))
- - fix(guards): scan operands hoisted into redirect and heredoc nodes ([#7408](https://github.com/gptme/gptme/issues/7408)) ([`13a994744`](https://github.com/gptme/gptme/commit/13a994744a29f7c5c48d78fbb14a727097ebeb8f))
- - fix(guards): do not read a wrapper's own options as script operands ([#7405](https://github.com/gptme/gptme/issues/7405)) ([`507ec1e59`](https://github.com/gptme/gptme/commit/507ec1e596b9887b1b2d349887960aabf8e04e3b))
- - fix(webui): open live_app previews through a ticket, and document a Vite setup that works ([#7407](https://github.com/gptme/gptme/issues/7407)) ([`e1e8ead70`](https://github.com/gptme/gptme/commit/e1e8ead707fc911614a91d00f2378d0370bb08b2))
- - fix: clear lost /step red row on reply, and file_history before init_tools / after pre-commit ([#7393](https://github.com/gptme/gptme/issues/7393)) ([`86b7cf986`](https://github.com/gptme/gptme/commit/86b7cf986acb770c71f61f3521bf56913836fa82))
- - fix(models): stop offering OpenAI models that are already switched off ([#7344](https://github.com/gptme/gptme/issues/7344)) ([`d7ca750d8`](https://github.com/gptme/gptme/commit/d7ca750d8105bb8c3067b29b12875467ace27386))
- - fix(guards): process and cgroup statistics are not secret access either ([#7373](https://github.com/gptme/gptme/issues/7373)) ([`4256acd85`](https://github.com/gptme/gptme/commit/4256acd85c72cb11d666217e322cf29682eb6a24))
- - fix(webui): "I configured a provider" restarts the app's server, and says so when there still is none ([#7402](https://github.com/gptme/gptme/issues/7402)) ([`89a9c4a0e`](https://github.com/gptme/gptme/commit/89a9c4a0e0876214e4dccaaad39670a889d13b5c))
- - fix(webui): tell a message from the same words sent by another window ([#7401](https://github.com/gptme/gptme/issues/7401)) ([`b210b8f3a`](https://github.com/gptme/gptme/commit/b210b8f3ae43d8dbe926596d598f092c4053261d))
- - fix: say when a restart ended a command, and don't send an added message twice ([#7338](https://github.com/gptme/gptme/issues/7338)) ([`52ae37e6c`](https://github.com/gptme/gptme/commit/52ae37e6c0d4980c3fde10b21b2f5fc63591de34))
- - fix(tui): the first letter of a message no longer answers an open dialog ([#7397](https://github.com/gptme/gptme/issues/7397)) ([`b8ef30e3d`](https://github.com/gptme/gptme/commit/b8ef30e3d2f8282cdcdb1d080b1ecbf2ccd071f5))
- - fix(webui): attached pictures and downloads fail on a server that needs a token ([#7394](https://github.com/gptme/gptme/issues/7394)) ([`9c7fc5523`](https://github.com/gptme/gptme/commit/9c7fc5523113221204fe5e9aba6cb17091b46f12))
- - fix(subagent): Stop and Ctrl+C also stop the turn's sub-agents ([#7320](https://github.com/gptme/gptme/issues/7320)) ([`a3520546f`](https://github.com/gptme/gptme/commit/a3520546fd467d321aa47233fe39ef67c12d1575))
- - fix(cli): say when an attached name matches no file ([#7392](https://github.com/gptme/gptme/issues/7392)) ([`2ee8d3a3c`](https://github.com/gptme/gptme/commit/2ee8d3a3c03cc2948f395511e9c48a0900e8ff68))
- - fix(webui): say what a malformed server address looks like instead of the browser's URL error ([#7135](https://github.com/gptme/gptme/issues/7135)) ([`5d8f330df`](https://github.com/gptme/gptme/commit/5d8f330df7904bc11f96a921b0b8932217c95ee2))
- - fix(tui): the approval dialog shows the whole command, or lets you scroll to its end ([#7362](https://github.com/gptme/gptme/issues/7362)) ([`0172196bd`](https://github.com/gptme/gptme/commit/0172196bdb9e7f4b11386424d9b59bddc9d9de9c))
- - fix(guardrails): scan sudo assignments in place ([#6621](https://github.com/gptme/gptme/issues/6621)) ([`2a0847148`](https://github.com/gptme/gptme/commit/2a0847148e127245207594bff59e14066ad5cda0))
- - fix(guardrails): truncate ANSI-C shell names at NUL; check compound stdin consumers ([#6559](https://github.com/gptme/gptme/issues/6559)) ([`44e58201c`](https://github.com/gptme/gptme/commit/44e58201c5183c3bfe873ed6476911189a7b4caa))
- - fix(context): fix compression and task classification bugs from [#5175](https://github.com/gptme/gptme/issues/5175) (items 12-14) ([#6779](https://github.com/gptme/gptme/issues/6779)) ([`a5d321a61`](https://github.com/gptme/gptme/commit/a5d321a6162e8b918c66df69a4648193b373f73b))
- - fix(cli): read piped stdin incrementally until EOF ([#5142](https://github.com/gptme/gptme/issues/5142)) ([`b53c74251`](https://github.com/gptme/gptme/commit/b53c742513e31903fb260d61871e982f543218f1))
- - fix(guardrails): share the secret-reach scan budget per glob match ([#6626](https://github.com/gptme/gptme/issues/6626)) ([`cda486e33`](https://github.com/gptme/gptme/commit/cda486e3366340971ac8489a44e7e6ef9dfc6590))
- - fix(server): reuse the guardrails secret census when auto-approving reads ([#6833](https://github.com/gptme/gptme/issues/6833)) ([`3ead5b34f`](https://github.com/gptme/gptme/commit/3ead5b34fc38a8d4c8b51746fde1cabe153e2ae0))
- - fix: validate chat.name is a string in ChatConfig.from_dict ([#6317](https://github.com/gptme/gptme/issues/6317)) ([`b31e6248c`](https://github.com/gptme/gptme/commit/b31e6248c834bb5a7e9872dc3fffd5a393403deb))
- - fix(context): apply incremental compression threshold in UTF-8 bytes ([#6343](https://github.com/gptme/gptme/issues/6343)) ([`f76ed6dd2`](https://github.com/gptme/gptme/commit/f76ed6dd2b05f18081ec7f26ad8ab20d9809b882))
- - fix(tmux): act only on the session that was named ([#7175](https://github.com/gptme/gptme/issues/7175)) ([`2f6c10bcc`](https://github.com/gptme/gptme/commit/2f6c10bccd7d9320eb41dacac3998f009536c45a))
- - fix(lessons): match every file type a Cursor rule names ([#7176](https://github.com/gptme/gptme/issues/7176)) ([`44d6bf517`](https://github.com/gptme/gptme/commit/44d6bf517f8763a7a48f16794cf0b6809fbb7c68))
- - fix(shell): stop auto-approving reads of .env and other secret file names ([#6742](https://github.com/gptme/gptme/issues/6742)) ([`abecef5a6`](https://github.com/gptme/gptme/commit/abecef5a634c5053789df3d907e5f3b6e8b44756))
- - fix(checkpoint,autocommit): read git output as UTF-8, not the machine locale ([#7371](https://github.com/gptme/gptme/issues/7371)) ([`02dd17e8f`](https://github.com/gptme/gptme/commit/02dd17e8f270e78fd420a7400f61cf5fc5e64e44))
- - fix(server,webui): a subscription sign-in can be cancelled ([#7234](https://github.com/gptme/gptme/issues/7234)) ([`8b5aad0d0`](https://github.com/gptme/gptme/commit/8b5aad0d0cfc0350aaf94df163b6677399c5cdd7))
- - fix(server): show noVNC in the computer panel when login is on ([#7295](https://github.com/gptme/gptme/issues/7295)) ([`13887088d`](https://github.com/gptme/gptme/commit/13887088df003981612a47cfceee5aeea8722a5f))
- - fix(hooks): screen tmux and watch outputs for prompt injection ([#6832](https://github.com/gptme/gptme/issues/6832)) ([`0d87aa651`](https://github.com/gptme/gptme/commit/0d87aa651dd79897c07560b4d8498cd10f9c6982))
- - fix(guards): refuse secrets read back through shell positional parameters ([#6812](https://github.com/gptme/gptme/issues/6812)) ([`3ef7d0d12`](https://github.com/gptme/gptme/commit/3ef7d0d1272a1e73b8d5e82c8b2001f7717a2f9d))
- - fix(cli): no empty menu or ghost conversation on the first start ([#7150](https://github.com/gptme/gptme/issues/7150)) ([`7c587f2f2`](https://github.com/gptme/gptme/commit/7c587f2f2c8d485f0915e92706cdccad757d7c15))
- - fix(hooks): a path named gptme on a command line is not a parallel agent ([#7324](https://github.com/gptme/gptme/issues/7324)) ([`cd4876024`](https://github.com/gptme/gptme/commit/cd4876024a51b47d883e2cd2aac3779fdb1d657f))
+ - fix: ask, show and run the right thing in a few everyday cases ([#8054](https://github.com/gptme/gptme/issues/8054)) ([`3afba07d0`](https://github.com/gptme/gptme/commit/3afba07d080732bfd80de821fd1efeace446940e))
+ - fix(webui): keep and answer a message sent while the chat is still loading ([#7912](https://github.com/gptme/gptme/issues/7912)) ([`c7d81d2b6`](https://github.com/gptme/gptme/commit/c7d81d2b62bb8c1ec8c23de897d5c15891a55323))
+ - fix(master_context): validate JSON object and string content on recovery ([#8007](https://github.com/gptme/gptme/issues/8007)) ([`5d5741e93`](https://github.com/gptme/gptme/commit/5d5741e93a8d51c56e2a6c67565d5ad3e5f8356e))
+ - fix(webui): open a long chat at its end where scrollbars take up room ([#7911](https://github.com/gptme/gptme/issues/7911)) ([`69b9914ea`](https://github.com/gptme/gptme/commit/69b9914ea1e749f43a8d45107cbecc5a01be3d38))
+ - fix(webui): a link to a file in an answer opens the file, not an empty chat ([#7909](https://github.com/gptme/gptme/issues/7909)) ([`85823d1c7`](https://github.com/gptme/gptme/commit/85823d1c795cf72e367aeb189893a6bc5d0cc130))
+ - fix(webui): a sign-in link pasted into the open tab signs in ([#7910](https://github.com/gptme/gptme/issues/7910)) ([`c5d47b6b7`](https://github.com/gptme/gptme/commit/c5d47b6b727f5d3fd48a773d11be28f985af74fb))
+ - fix(guards): harden the guard parsing ([#7908](https://github.com/gptme/gptme/issues/7908)) ([`574d64c6c`](https://github.com/gptme/gptme/commit/574d64c6cc4f70bb226e34092a1e8f3846a190d2))
+ - fix(guards): harden the guard parsing of grep's options ([#7881](https://github.com/gptme/gptme/issues/7881)) ([`eb07ae46b`](https://github.com/gptme/gptme/commit/eb07ae46bc1171b022a2e8ed9a772fc1c3694343))
+ - fix(llm): don't advise --max-tokens when a gptme.ai account has no credits left ([#7906](https://github.com/gptme/gptme/issues/7906)) ([`859267646`](https://github.com/gptme/gptme/commit/859267646e1b5395d13a5f222e9f3db713124c65))
+ - fix(llm): ask again when a reply has no usable call and no answer, instead of ending the turn ([#7905](https://github.com/gptme/gptme/issues/7905)) ([`21db3c2ec`](https://github.com/gptme/gptme/commit/21db3c2eccc3e6dd68106651850c1406be9f2773))
+ - fix(install): warn about a version limit only when it holds gptme back ([#7903](https://github.com/gptme/gptme/issues/7903)) ([`58f52e0a3`](https://github.com/gptme/gptme/commit/58f52e0a303a0b7495e6ff9698009fa70bc390fe))
+ - fix(shell): say when an Excel file is damaged or too large to check for lost pictures ([#7902](https://github.com/gptme/gptme/issues/7902)) ([`9a76485bf`](https://github.com/gptme/gptme/commit/9a76485bf9cb2469948dfe8fc968f931f164ad10))
+ - fix(form): don't turn a bracketed hint into the only answer ([#7899](https://github.com/gptme/gptme/issues/7899)) ([`9e00a689f`](https://github.com/gptme/gptme/commit/9e00a689feb6deeed5049d3d3b10287463385c65))
+ - fix(cli): print minted OpenRouter key if saving it to config fails ([#7752](https://github.com/gptme/gptme/issues/7752)) ([`e9981b2ff`](https://github.com/gptme/gptme/commit/e9981b2ff9da634b5bf61b6cf0b8d404f5eadcc2))
+ - fix(acp): /model switches the model of the chat it is typed in ([#7896](https://github.com/gptme/gptme/issues/7896)) ([`70d99497a`](https://github.com/gptme/gptme/commit/70d99497a1e289dfe7b74cec231d81fb596f2c31))
+ - fix(install): update a gptme from pipx, also after a system upgrade, and name a version limit ([#7894](https://github.com/gptme/gptme/issues/7894)) ([`73a0abd26`](https://github.com/gptme/gptme/commit/73a0abd267b69b4a2ccc733db81e1ee0de286141))
+ - fix(shell): put limits on the check for lost pictures in Excel files ([#7885](https://github.com/gptme/gptme/issues/7885)) ([`05625c52d`](https://github.com/gptme/gptme/commit/05625c52dad5d9673380f7167bad78551c0a02ed))
+ - fix(llm): name a chat with its own model when the credits don't cover the small one ([#7898](https://github.com/gptme/gptme/issues/7898)) ([`1890c2e65`](https://github.com/gptme/gptme/commit/1890c2e658f16c90c749a418c3532ab4ab3d4b2e))
+ - fix(guards): judge grep on a Mac by the rules of the grep that macOS ships ([#7871](https://github.com/gptme/gptme/issues/7871)) ([`8d7248e0e`](https://github.com/gptme/gptme/commit/8d7248e0eff980e33d8f960934645104f7db2452))
+ - fix(watch): don't refuse a sleep inside a here-document ([#7826](https://github.com/gptme/gptme/issues/7826)) ([`a77bbe3cf`](https://github.com/gptme/gptme/commit/a77bbe3cf32da73dd292dbb47f7ab45f6f208697))
+ - fix(tokens): serialize _token_cache reads and eviction across threads ([#7891](https://github.com/gptme/gptme/issues/7891)) ([`6faed71eb`](https://github.com/gptme/gptme/commit/6faed71eb0dca2628f021116b0aad2296ec73a48))
+ - fix(todo): accept 'done' and other common spellings of a state ([#7893](https://github.com/gptme/gptme/issues/7893)) ([`c6151528e`](https://github.com/gptme/gptme/commit/c6151528eb0675beaa31f1d835ac99e565e156b3))
+ - fix(choice): treat explicit None options as empty in parse_options_from_kwargs ([#7854](https://github.com/gptme/gptme/issues/7854)) ([`ebec7f0c5`](https://github.com/gptme/gptme/commit/ebec7f0c55e7c2c9a2b49dd00c3ea950e10d76c7))
+ - fix(swebench): skip non-object JSON lines in load_existing_predictions ([#7853](https://github.com/gptme/gptme/issues/7853)) ([`79cbf9729`](https://github.com/gptme/gptme/commit/79cbf97296148cfa8e2bc5dfe8595072b751d9e7))
+ - fix(tools): recognize NoneType and Literal[..., None] as nullable in _required_args ([#7851](https://github.com/gptme/gptme/issues/7851)) ([`e6a02a9f1`](https://github.com/gptme/gptme/commit/e6a02a9f1ae043a1ff8400f32504841320b64c06))
+ - fix(sound): match exact process names with pkill -x in stop_system_audio() ([#7841](https://github.com/gptme/gptme/issues/7841)) ([`3ddbd4c00`](https://github.com/gptme/gptme/commit/3ddbd4c00070e958e50f65e60a7f06012e3a31a7))
+ - fix(eval): raise ValueError for non-object JSON in load_pass_rate_data ([#7837](https://github.com/gptme/gptme/issues/7837)) ([`602278673`](https://github.com/gptme/gptme/commit/60227867374b1d8020972b55b64b95fc8f021e96))
+ - fix(recall): reject bool and handle TypeError in execute_recall integer parsing ([#7827](https://github.com/gptme/gptme/issues/7827)) ([`364b582c6`](https://github.com/gptme/gptme/commit/364b582c696f2f06706bc973c4fcbba22b5ed106))
+ - fix(tree): return None instead of empty string when no shallow paths fit budget ([#7822](https://github.com/gptme/gptme/issues/7822)) ([`793ab3e21`](https://github.com/gptme/gptme/commit/793ab3e2135a16a0a3c65f70efc367b8044c651f))
+ - fix(pruner): reject boolean values in _parse_ranges ([#7821](https://github.com/gptme/gptme/issues/7821)) ([`b75319eb5`](https://github.com/gptme/gptme/commit/b75319eb5ca439022b8a8206b8ba49e84a3f206a))
+ - fix(context_savings): skip boolean and non-finite saved_tokens rows ([#7819](https://github.com/gptme/gptme/issues/7819)) ([`55b764c64`](https://github.com/gptme/gptme/commit/55b764c64907cd07c9ec51c12efadbbf9850e2fe))
+ - fix(mcp): reject non-object official-registry search bodies ([#7797](https://github.com/gptme/gptme/issues/7797)) ([`1023782e8`](https://github.com/gptme/gptme/commit/1023782e8001bcedce5fe4aa8748f3518ab644c3))
+ - fix(guards): read grep's filters as grep does, and see options that come out of a glob ([#7798](https://github.com/gptme/gptme/issues/7798)) ([`f87ac5b13`](https://github.com/gptme/gptme/commit/f87ac5b137c92026a4097f171a703483a2159491))
+ - fix(complete): count patch_many and hashline_edit as code edits ([#7811](https://github.com/gptme/gptme/issues/7811)) ([`90f4f6a5a`](https://github.com/gptme/gptme/commit/90f4f6a5a18f6f572effe3e8d2d94d9e754a9b2c))
+ - fix(eval): remove temp workspaces on forced timeout and document what survives ([#7884](https://github.com/gptme/gptme/issues/7884)) ([`484e4c601`](https://github.com/gptme/gptme/commit/484e4c601c1ff377ecd7942cc4a87a4accc89f30))
+ - fix(useredit): fall back to nano when $EDITOR is empty or whitespace ([#7848](https://github.com/gptme/gptme/issues/7848)) ([`931b524cb`](https://github.com/gptme/gptme/commit/931b524cb2bcbd021e92155741d053ce4e9220ff))
+ - fix(guards/tmux): respect -- end-of-options marker in _killall_targets_tmux ([#7842](https://github.com/gptme/gptme/issues/7842)) ([`99806a34a`](https://github.com/gptme/gptme/commit/99806a34a46a3dddb9a0d5a7950a833945552e65))
+ - fix(elicit): reject malformed parameter types in elicitation specs ([#7795](https://github.com/gptme/gptme/issues/7795)) ([`6e7652a78`](https://github.com/gptme/gptme/commit/6e7652a78888ada530a269f0c0cedbae648a076f))
+ - fix(server): use the workspace name for unnamed agents ([#7777](https://github.com/gptme/gptme/issues/7777)) ([`1dceec599`](https://github.com/gptme/gptme/commit/1dceec599d0cafad4b953a272300bd052839e89e))
+ - fix(auth): exit cleanly when --auth-url is missing its scheme ([#7770](https://github.com/gptme/gptme/issues/7770)) ([`8b413afcb`](https://github.com/gptme/gptme/commit/8b413afcb463648ffd6e9f2036a8e5d742067f05))
+ - fix(todo): report the saved lines when a later line can't be read ([#7724](https://github.com/gptme/gptme/issues/7724)) ([`d42d51d05`](https://github.com/gptme/gptme/commit/d42d51d0532244a321f5a9e4dbc16d615d6b3812))
+ - fix(documents): skip quoted Excel units when detecting durations ([#7723](https://github.com/gptme/gptme/issues/7723)) ([`3fe175064`](https://github.com/gptme/gptme/commit/3fe17506490a31d6e8a8ef51f8da0f8b53794b0e))
+ - fix(hooks): do not swallow TypeError raised inside async generator hooks ([#7875](https://github.com/gptme/gptme/issues/7875)) ([`116952fa9`](https://github.com/gptme/gptme/commit/116952fa9750d820f26a5c9ff4224891bb3a4eca))
+ - fix(webui): keep the unsent message when the app signs in to gptme.ai again ([#7874](https://github.com/gptme/gptme/issues/7874)) ([`a22f4b8f1`](https://github.com/gptme/gptme/commit/a22f4b8f19c999aa598070b44814ee72ecf5fb7a))
+ - fix(llm): don't change a file in the reply that asked to see it first ([#7829](https://github.com/gptme/gptme/issues/7829)) ([`26b6f9286`](https://github.com/gptme/gptme/commit/26b6f928606f2c0e0bea997641190aaa42fa263e))
+ - fix(guards): harden the guard parsing for folders, ripgrep options and links ([#7652](https://github.com/gptme/gptme/issues/7652)) ([`ef4cb6db2`](https://github.com/gptme/gptme/commit/ef4cb6db20f0f53feee8b7a7518f42ce7ac1394f))
+ - fix(lessons): match keywords at the start of a word, not inside one ([#7828](https://github.com/gptme/gptme/issues/7828)) ([`6d38a548c`](https://github.com/gptme/gptme/commit/6d38a548c0f37ce885b463d449a9a9aa0a60ea2c))
+ - fix(eval): don't stall or self-SIGKILL act_process in _graceful_killpg ([#7754](https://github.com/gptme/gptme/issues/7754)) ([`4dee450b1`](https://github.com/gptme/gptme/commit/4dee450b100a6a5b315f653a7b90c01340e96a7e))
+ - fix(cli): gptme-eval and gptme-server say what is wrong instead of pretending it worked ([#7832](https://github.com/gptme/gptme/issues/7832)) ([`fb3fcd5b0`](https://github.com/gptme/gptme/commit/fb3fcd5b083f99d5170fabfdf64692e90189fd35))
+ - fix(python): show a helper's message once in the kernel, not again as namespace(...) ([#7869](https://github.com/gptme/gptme/issues/7869)) ([`bac0d4df7`](https://github.com/gptme/gptme/commit/bac0d4df7699b8ed4f915a733825ceb3009ed910))
+ - fix(tui): hide the outer `<system>` tag of a system message ([#7864](https://github.com/gptme/gptme/issues/7864)) ([`b168d6535`](https://github.com/gptme/gptme/commit/b168d6535d87837db297c31424e074c8390f3708))
+ - fix(shell): say when a command drops pictures or charts from an Excel file ([#7866](https://github.com/gptme/gptme/issues/7866)) ([`c4d3a5a74`](https://github.com/gptme/gptme/commit/c4d3a5a74412815089057f697f760370a52ff83e))
+ - fix(tui,webui): show a tool call's content argument as text, not JSON ([#7863](https://github.com/gptme/gptme/issues/7863)) ([`4c6ee6a5f`](https://github.com/gptme/gptme/commit/4c6ee6a5f3605c41acc525bfcf465ae9b5643d85))
+ - fix(install): update gptme with uv tool upgrade, which keeps extras and added packages ([#7807](https://github.com/gptme/gptme/issues/7807)) ([`fcfca33b1`](https://github.com/gptme/gptme/commit/fcfca33b1f614c78129aab7cc3b175bf833d9043))
+ - fix(watch): redirect subprocess stdin to DEVNULL so background commands cannot steal TUI keystrokes ([#7845](https://github.com/gptme/gptme/issues/7845)) ([`197282a21`](https://github.com/gptme/gptme/commit/197282a21eee5091fc31f5a8ac204454433ae72d))
+ - fix(auto-naming): name the user's goal, not the last tool step ([#7860](https://github.com/gptme/gptme/issues/7860)) ([`f4335c0b1`](https://github.com/gptme/gptme/commit/f4335c0b1757046e9a3f23ca457a79257625a10f))
+ - fix(service,acp): work when uv installed gptme with its own Python ([#7836](https://github.com/gptme/gptme/issues/7836)) ([`0eaee1e3f`](https://github.com/gptme/gptme/commit/0eaee1e3fa46f8febc4fcd466f34ec19199def61))
+ - fix(windows): let the command guard read files, and don't trust what it can't read ([#7850](https://github.com/gptme/gptme/issues/7850)) ([`f998ed9be`](https://github.com/gptme/gptme/commit/f998ed9becf4e18610005aea284072cd2ab7e80c))
+ - fix(acp): remember an "always" answer for the tool it was given for ([#7849](https://github.com/gptme/gptme/issues/7849)) ([`e1bb1abc7`](https://github.com/gptme/gptme/commit/e1bb1abc79bbafeb3d8b0b593f00ecabb5b2cfff))
+ - fix(jobs): print(job_output(1)) shows the output, not a 20-character stub ([#7820](https://github.com/gptme/gptme/issues/7820)) ([`b0498249c`](https://github.com/gptme/gptme/commit/b0498249c5bf7e40345166e7bd10ada1a3718d6f))
+ - fix(memory): keep keywords when the frontmatter is not valid YAML ([#7824](https://github.com/gptme/gptme/issues/7824)) ([`53462c23d`](https://github.com/gptme/gptme/commit/53462c23dca150afa835871cb81e185e3b8ffa18))
+ - fix(llm): put the advice first when a local model doesn't fit into memory ([#7806](https://github.com/gptme/gptme/issues/7806)) ([`325db4098`](https://github.com/gptme/gptme/commit/325db409892f170edef6ad21b7db7fb98acec84b))
+ - fix(cli): say why the provider refused once, and not as a crash ([#7796](https://github.com/gptme/gptme/issues/7796)) ([`70551d093`](https://github.com/gptme/gptme/commit/70551d093522330439d43c24f0a8eb3869a64770))
+ - fix(prompts): don't edit files when only asked to run or compare ([#7794](https://github.com/gptme/gptme/issues/7794)) ([`98dfa9518`](https://github.com/gptme/gptme/commit/98dfa9518d20d8c7b8578b7d0c00905beea35105))
+ - fix(auth): say once, and clearly, that the gptme.ai sign-in expired ([#7782](https://github.com/gptme/gptme/issues/7782)) ([`b8d59563c`](https://github.com/gptme/gptme/commit/b8d59563ca92d518dd1d27ae5d1ab21a22ccfe5b))
+ - fix(install): end the installer with commands that work in the same terminal ([#7792](https://github.com/gptme/gptme/issues/7792)) ([`42c63b805`](https://github.com/gptme/gptme/commit/42c63b8053271323d93f409d022dd1aeb1473593))
+ - fix(site): the terminal example is made up, don't promise a recorded run ([#7793](https://github.com/gptme/gptme/issues/7793)) ([`3ed093ba2`](https://github.com/gptme/gptme/commit/3ed093ba2b575a5f057cd3cee98acf522ad90a1c))
+ - fix(sandbox): make the wasmtime sandbox work with wasmtime 48 and later ([#7788](https://github.com/gptme/gptme/issues/7788)) ([`0264a94b1`](https://github.com/gptme/gptme/commit/0264a94b1098f1d371f999773a0f0534ad2ec35e))
+ - fix(guards): check the names a glob matched before `.` and `..` ([#7772](https://github.com/gptme/gptme/issues/7772)) ([`8ec750acf`](https://github.com/gptme/gptme/commit/8ec750acf081cb83aec833f6dddab995639b889e))
+ - fix(mcp): handle null official-registry lists and URL-encode server detail lookups ([#7745](https://github.com/gptme/gptme/issues/7745)) ([`faf799b39`](https://github.com/gptme/gptme/commit/faf799b398290165957fbe3f3b3faaa4ed6da83d))
+ - fix(setup): don't call a wrong OpenRouter, OpenCode Go or Requesty key fine ([#7783](https://github.com/gptme/gptme/issues/7783)) ([`7db50edab`](https://github.com/gptme/gptme/commit/7db50edabc95afd3ead5d1eec9944e8ada65ce33))
+ - fix(guards): limit how often a repeated .* is followed ([#7771](https://github.com/gptme/gptme/issues/7771)) ([`439a24702`](https://github.com/gptme/gptme/commit/439a24702fb2974d771b853db0ce53e14ca025ac))
+ - fix(types): pass the type check with mypy 2.5 ([#7780](https://github.com/gptme/gptme/issues/7780)) ([`d71f08386`](https://github.com/gptme/gptme/commit/d71f0838611c857a2865bd470b55a1572d8dbc7c))
+ - fix(auth): suggest the recommended model after signing in to gptme.ai ([#7776](https://github.com/gptme/gptme/issues/7776)) ([`f9ce3ddf8`](https://github.com/gptme/gptme/commit/f9ce3ddf82c36abbd7cb4f0e524da7f15c88ec65))
+ - fix(llm): say that a Gemini, xAI or Requesty key was refused ([#7775](https://github.com/gptme/gptme/issues/7775)) ([`046012a12`](https://github.com/gptme/gptme/commit/046012a12e415076fad02cd47cbe4e0453c632be))
+ - fix(autocompact): send Anthropic's compaction the same tools and settings as a normal turn ([#7648](https://github.com/gptme/gptme/issues/7648)) ([`093531cf1`](https://github.com/gptme/gptme/commit/093531cf153fc3416388ec9eb23aabfc65bc46e0))
+ - fix: show the right next step in Git Bash, short prompts and the wake-up notice ([#7644](https://github.com/gptme/gptme/issues/7644)) ([`97db1940c`](https://github.com/gptme/gptme/commit/97db1940c42e37fc454fc3f92a1249a1ffc7e0db))
+ - fix(guards): join continued lines before the denylist check ([#7627](https://github.com/gptme/gptme/issues/7627)) ([`fe51867ab`](https://github.com/gptme/gptme/commit/fe51867ab5f81a8ea08772e83b4734c404adfb91))
+ - fix: don't start ACP agents that would ignore --allow-hosts ([#7616](https://github.com/gptme/gptme/issues/7616)) ([`c518f0d94`](https://github.com/gptme/gptme/commit/c518f0d94f667acbc125801ef49fa2044f5a9cdd))
+ - fix(context): don't warn about settings that gptme itself wrote ([#7773](https://github.com/gptme/gptme/issues/7773)) ([`9a7fb1d60`](https://github.com/gptme/gptme/commit/9a7fb1d609fe25e1998025336ea06c12e40da1ec))
+ - fix: wait out short plan limits, cut long piped lines, name unreadable lessons ([#7767](https://github.com/gptme/gptme/issues/7767)) ([`10c8dd4c9`](https://github.com/gptme/gptme/commit/10c8dd4c9a1fd38bf8c43ed34688902d29ffce84))
+ - fix(lessons): match on numbers and yes/no words written without quotes ([#7764](https://github.com/gptme/gptme/issues/7764)) ([`42a43c972`](https://github.com/gptme/gptme/commit/42a43c97213a1ee84415f55e5c9043cd1144cdad))
+ - fix(cli): read argument types on Python 3.14 when a sibling type is unresolved ([#7765](https://github.com/gptme/gptme/issues/7765)) ([`96a4898c2`](https://github.com/gptme/gptme/commit/96a4898c218b523a19c6438947d1bbea64aa1d1e))
+ - fix(plugins): serialize discover_all_plugins() to prevent concurrent double-init ([#7751](https://github.com/gptme/gptme/issues/7751)) ([`f1b60b02c`](https://github.com/gptme/gptme/commit/f1b60b02cf0a9d32e2a91942015ee76a17818dd6))
+ - fix(append): always read the file again before the write ([#7760](https://github.com/gptme/gptme/issues/7760)) ([`4e7a7c215`](https://github.com/gptme/gptme/commit/4e7a7c2152bdf5e8e800617536ebf1fddc2ec032))
+ - fix(guards): keep searching the current folder when a glob can match more names ([#7769](https://github.com/gptme/gptme/issues/7769)) ([`6de1dc6fa`](https://github.com/gptme/gptme/commit/6de1dc6faea76b7233271f3ea1895b7d9d65a985))
+ - fix(webui): don't toast a credit refusal the host already explains ([#7762](https://github.com/gptme/gptme/issues/7762)) ([`60c59ac89`](https://github.com/gptme/gptme/commit/60c59ac893dcfa2cb12bd9f82fa14502dadcef33))
+ - fix(mcp): defer MCPClient teardown when close() times out waiting for _op_lock ([#7755](https://github.com/gptme/gptme/issues/7755)) ([`0f67fbf5a`](https://github.com/gptme/gptme/commit/0f67fbf5af8c9385016ed947de4e592236e9c601))
+ - fix(auth): open the browser without looking up the name of 127.0.0.1 ([#7763](https://github.com/gptme/gptme/issues/7763)) ([`abf0251bf`](https://github.com/gptme/gptme/commit/abf0251bfb65038f04f35400771cf06949bee568))
+ - fix(guards): count the other matches of a glob as files for ag, grep and rg ([#7703](https://github.com/gptme/gptme/issues/7703)) ([`9b00597b2`](https://github.com/gptme/gptme/commit/9b00597b2d316ee649b18bb4f47dcaeeadf7f8b4))
+ - fix(config): save to the config dir the environment names now, not at import ([#7761](https://github.com/gptme/gptme/issues/7761)) ([`8b19e4d3f`](https://github.com/gptme/gptme/commit/8b19e4d3f185c5d1be6ee47ecdabaa1d91628ed6))
+ - fix(context): name the encoding of large files, of the machine's own, and of a last letter ([#7720](https://github.com/gptme/gptme/issues/7720)) ([`91c178186`](https://github.com/gptme/gptme/commit/91c17818654d9f0925385f305de9edf00a6de758))
+ - fix(lessons): coerce non-string YAML description ([#7748](https://github.com/gptme/gptme/issues/7748)) ([`625a8ccdd`](https://github.com/gptme/gptme/commit/625a8ccddd6b123fb477a70da340338991bee879))
+ - fix(ci): switch apt mirror and allow more time after a failed try ([#7759](https://github.com/gptme/gptme/issues/7759)) ([`68b911719`](https://github.com/gptme/gptme/commit/68b9117197f71ee4a4d1345f6d44dace556e8304))
+ - fix(context): fetch confirmed URLs in fresh context mode ([#7750](https://github.com/gptme/gptme/issues/7750)) ([`26a7c5a65`](https://github.com/gptme/gptme/commit/26a7c5a65f86e91a5aab92aa957703ea937d0b49))
+ - fix(server): start without looking up the name of 127.0.0.1 ([#7758](https://github.com/gptme/gptme/issues/7758)) ([`1ab37da3f`](https://github.com/gptme/gptme/commit/1ab37da3f6d565a1be929eb961861fb41d256633))
+ - fix(read): a call without a path lists the working directory ([#7756](https://github.com/gptme/gptme/issues/7756)) ([`5c2db9b97`](https://github.com/gptme/gptme/commit/5c2db9b97d093bd60eb5db9cd9021750bf3f756b))
+ - fix(deps): update pyarrow to 26.0.1 for the Brotli decoder advisory ([#7725](https://github.com/gptme/gptme/issues/7725)) ([`7df2a3fde`](https://github.com/gptme/gptme/commit/7df2a3fde15a986e0b7a3c63e2844b6cc326db72))
+ - fix(swebench): isolate each instance's checkout and conversation ([#7757](https://github.com/gptme/gptme/issues/7757)) ([`a84a3db2d`](https://github.com/gptme/gptme/commit/a84a3db2d802b96023df1f9675d5f2280222cad0))
+ - fix(lessons): synchronize _LESSON_CACHE to prevent RuntimeError in _save_disk_cache ([#7743](https://github.com/gptme/gptme/issues/7743)) ([`065735ea7`](https://github.com/gptme/gptme/commit/065735ea780a92ab650859206b2baa5152a3fba0))
+ - fix(lessons): make SkillManifest.save() atomic ([#7742](https://github.com/gptme/gptme/issues/7742)) ([`2f352ba71`](https://github.com/gptme/gptme/commit/2f352ba716a7c1f2bd1a871d69891ad2c6ebc6ce))
+ - fix(guards): judge a search by the words its braces expand to ([#7715](https://github.com/gptme/gptme/issues/7715)) ([`cf8f4ed19`](https://github.com/gptme/gptme/commit/cf8f4ed19bda0be8a9acea816291790901ddb89a))
+ - fix(replay): skip oversized candidates instead of aborting evidence injection ([#7744](https://github.com/gptme/gptme/issues/7744)) ([`3fe4f04d5`](https://github.com/gptme/gptme/commit/3fe4f04d5de7fe1be48259d677a8c135ff74cc16))
+ - fix(documents): show the ticked boxes and chosen items of Word forms ([#7656](https://github.com/gptme/gptme/issues/7656)) ([`be1675ac4`](https://github.com/gptme/gptme/commit/be1675ac4a4de2644f03dba9f4c95b1c15fada97))
+ - fix(tui): show running background shell jobs in Work indicator and overview ([#7717](https://github.com/gptme/gptme/issues/7717)) ([`0be86ee47`](https://github.com/gptme/gptme/commit/0be86ee47709c394e03934185d10fcea24748931))
+ - fix(append): check the file once, and before asking or running hooks ([#7719](https://github.com/gptme/gptme/issues/7719)) ([`716afc6ab`](https://github.com/gptme/gptme/commit/716afc6abf71036e6a8f9fe051f0cb589319ffe5))
+ - fix(cli): catch body-file read/decode errors in gptme-util memory save ([#7746](https://github.com/gptme/gptme/issues/7746)) ([`f54bc0a1a`](https://github.com/gptme/gptme/commit/f54bc0a1a1527ac7ad42abb810ed23c1d39dde7c))
+ - fix(webui): send queued messages after a visit to another page ([#7721](https://github.com/gptme/gptme/issues/7721)) ([`8d4dd05ab`](https://github.com/gptme/gptme/commit/8d4dd05abac282b374704294b38728f22ae3127c))
+ - fix(precommit): stop the hooks too when a check times out or is interrupted ([#7586](https://github.com/gptme/gptme/issues/7586)) ([`a9424771d`](https://github.com/gptme/gptme/commit/a9424771def86c11d839502e95a220639f9d0a6f))
+ - fix(guards): allow gh api reads with a variable in a quoted endpoint ([#7706](https://github.com/gptme/gptme/issues/7706)) ([`5004265db`](https://github.com/gptme/gptme/commit/5004265db1b3f7514f880d917934713b43c22d6f))
+ - fix(confirm): 'no' to a follow-up question returns to the prompt too ([#7710](https://github.com/gptme/gptme/issues/7710)) ([`2d4699453`](https://github.com/gptme/gptme/commit/2d46994537ddfafdecd0bdaf1102a18a13c2199f))
+ - fix(guards): env NAME=$(command) program no longer counts as printing variables ([#7704](https://github.com/gptme/gptme/issues/7704)) ([`2505f32bd`](https://github.com/gptme/gptme/commit/2505f32bdd99f45db05c3bb7b5b5e123e8109717))
+ - fix(tauri): notarize and staple the macOS .dmg before upload ([#7699](https://github.com/gptme/gptme/issues/7699)) ([`89adfe241`](https://github.com/gptme/gptme/commit/89adfe241f824be8724682c2f64f420185ff9c26))
+ - fix(cli): clean server error text in models test and providers test ([#7687](https://github.com/gptme/gptme/issues/7687)) ([`10ce8127c`](https://github.com/gptme/gptme/commit/10ce8127cff3d9671d22838a5104022df32c3286))
+ - fix(skills): do not pick up skills and lessons from node_modules ([#7702](https://github.com/gptme/gptme/issues/7702)) ([`6aad15595`](https://github.com/gptme/gptme/commit/6aad15595c30f175cacf248950dbbc2d10acb5cf))
+ - fix(documents): read the text of SmartArt in PowerPoint slides ([#7708](https://github.com/gptme/gptme/issues/7708)) ([`8a532e02c`](https://github.com/gptme/gptme/commit/8a532e02c5643addfb674646bc8f9dabe716025e))
+ - fix(documents): decode the escaped characters of Excel texts ([#7709](https://github.com/gptme/gptme/issues/7709)) ([`66d85dc25`](https://github.com/gptme/gptme/commit/66d85dc25bbb43557b3e881e2abbfd0e22ef1855))
+ - fix(append): don't add UTF-8 text to a file in another encoding ([#7713](https://github.com/gptme/gptme/issues/7713)) ([`51010a7f4`](https://github.com/gptme/gptme/commit/51010a7f40393d0155587184e0d302cd904fbdb9))
+ - fix(memory): name the scope a memory came from, so a correction reaches it ([#7696](https://github.com/gptme/gptme/issues/7696)) ([`b2f811f56`](https://github.com/gptme/gptme/commit/b2f811f56fa7be54e1ac5c02e825e1195ead8b93))
+ - fix(llm): an empty last message from ChatGPT ends the turn instead of failing it ([#7690](https://github.com/gptme/gptme/issues/7690)) ([`ff2cf2ab9`](https://github.com/gptme/gptme/commit/ff2cf2ab9c57df13de67b41eed6af0cbffc9023e))
+ - fix(guards): let gptme read and edit its own memory, lessons and skills ([#7608](https://github.com/gptme/gptme/issues/7608)) ([`283f88ade`](https://github.com/gptme/gptme/commit/283f88aded779dac9361027f194b4754237240f8))
+ - fix(confirm): 'no' to a shell or file call returns to the prompt, in every tool format ([#7686](https://github.com/gptme/gptme/issues/7686)) ([`4d6306901`](https://github.com/gptme/gptme/commit/4d630690197cb07afe3bf15e63722c71eedaaa85))
+ - fix(guards): check which files ag searches, as for grep and rg ([#7581](https://github.com/gptme/gptme/issues/7581)) ([`01d9cf666`](https://github.com/gptme/gptme/commit/01d9cf6664118017db85bc6c8c29c4e67c7c117a))
+ - fix(guards): extend the secret-file name list to login files in any folder ([#7579](https://github.com/gptme/gptme/issues/7579)) ([`8e31b7077`](https://github.com/gptme/gptme/commit/8e31b707707ac6670d599f8adf374b65dccda061))
+ - fix(shell): treat grep filename selectors as filters ([#7694](https://github.com/gptme/gptme/issues/7694)) ([`dec3cd443`](https://github.com/gptme/gptme/commit/dec3cd443a7412fc504a18972287f14268eba704))
+ - fix(documents): tell dates and amounts apart in Excel files of other countries ([#7657](https://github.com/gptme/gptme/issues/7657)) ([`974ccd509`](https://github.com/gptme/gptme/commit/974ccd509a416521fc86eaf414e3870424c1c030))
+ - fix(webui): keep :dir(rtl) rules in the built CSS ([#7682](https://github.com/gptme/gptme/issues/7682)) ([`5ec4f36d1`](https://github.com/gptme/gptme/commit/5ec4f36d1d0add7f290543b5b6a8430c2020a0fd))
+ - fix(util): tools call can pass numbers and yes/no values, and other faults found by use ([#7596](https://github.com/gptme/gptme/issues/7596)) ([`7ec14fce5`](https://github.com/gptme/gptme/commit/7ec14fce5fa320fce3fd37a3dccdd67250834922))
+ - fix(onboard,doctor): load the user's .env files before looking for keys ([#7679](https://github.com/gptme/gptme/issues/7679)) ([`c9e9c2bc4`](https://github.com/gptme/gptme/commit/c9e9c2bc4534090b66abd695b0f14774649ed634))
+ - fix(logmanager): show the argument that runs in the chat list preview ([#7678](https://github.com/gptme/gptme/issues/7678)) ([`6968ebdd3`](https://github.com/gptme/gptme/commit/6968ebdd377052f45b178575c7f778fb0a34b4c0))
+ - fix(todo): accept a leading write/read in a bare todo block, error on other text ([#7677](https://github.com/gptme/gptme/issues/7677)) ([`14919cbd8`](https://github.com/gptme/gptme/commit/14919cbd8e8286357d6af4fc5ea3d1998776bb1b))
+ - fix: Ctrl-D at a tool's question means no; a gone tmux session is an error, not an empty pane ([#7685](https://github.com/gptme/gptme/issues/7685)) ([`31105b6b7`](https://github.com/gptme/gptme/commit/31105b6b72f4e9dd2b8d97dfa848e09981c30c8c))
+ - fix(subagent): let a server sub-agent work in the directory it was given ([#7668](https://github.com/gptme/gptme/issues/7668)) ([`2db2786e1`](https://github.com/gptme/gptme/commit/2db2786e1ece31628324ae531c110b76ece7cd40))
+ - fix(llm): name the address for local 401s and recognise a web page reply ([#7683](https://github.com/gptme/gptme/issues/7683)) ([`f64ab2867`](https://github.com/gptme/gptme/commit/f64ab28677e8c5bebe7f015dadb28bd705097dc4))
+ - fix(guards): read >| as a redirection, not a pipe, in verify-pipe ([#7681](https://github.com/gptme/gptme/issues/7681)) ([`6602a8d70`](https://github.com/gptme/gptme/commit/6602a8d70f8cf06b2bd05e27400bb60db4484e44))
+ - fix(tui): /exit names the background jobs it stops ([#7680](https://github.com/gptme/gptme/issues/7680)) ([`12bd3a5cf`](https://github.com/gptme/gptme/commit/12bd3a5cfe1fa0f9cdf87d5bff4b5970f87fadef))
+ - fix(autocompact): end a list item at a line that is not indented ([#7676](https://github.com/gptme/gptme/issues/7676)) ([`990a70c5d`](https://github.com/gptme/gptme/commit/990a70c5d4cfa8e7b22f1005140cd93ec5a4bd9b))
+ - fix(memory): say how to take one fact out of a memory ([#7674](https://github.com/gptme/gptme/issues/7674)) ([`81ec81ce0`](https://github.com/gptme/gptme/commit/81ec81ce07fa2cb473222600971ae04914db898e))
+ - fix(server): an exhausted provider quota is a 500 on the step route, too ([#7673](https://github.com/gptme/gptme/issues/7673)) ([`eebe7fe68`](https://github.com/gptme/gptme/commit/eebe7fe68e771bda0ecab7fb2a84d60f0031594c))
+ - fix: close three review findings that were left open after merge ([#7660](https://github.com/gptme/gptme/issues/7660)) ([`ba3977122`](https://github.com/gptme/gptme/commit/ba3977122ccb4f39d15aa680f178831d646c0770))
+ - fix(server,webui): message times are right in another time zone ([#7646](https://github.com/gptme/gptme/issues/7646)) ([`ef1899714`](https://github.com/gptme/gptme/commit/ef18997140665e3309e30b4d5b5dfecead0487d0))
+ - fix(shell): check bare-glob command words in self-kill guard ([#6973](https://github.com/gptme/gptme/issues/6973)) ([`f2df36073`](https://github.com/gptme/gptme/commit/f2df3607385dd0942bd618f6bc49fb656db244b1))
+ - fix(documents): read the speaker notes of PowerPoint slides ([#7655](https://github.com/gptme/gptme/issues/7655)) ([`b8ebdef6b`](https://github.com/gptme/gptme/commit/b8ebdef6b1854059c20e075bb9405e13a8de1ed5))
+ - fix(dataset): match session IDs literally in Git history ([#7649](https://github.com/gptme/gptme/issues/7649)) ([`24f3d2087`](https://github.com/gptme/gptme/commit/24f3d2087937c638321cc576654240e2f71f751c))
+ - fix(browser): read a public GitHub PR's code without gh or a login ([#7664](https://github.com/gptme/gptme/issues/7664)) ([`57065ba73`](https://github.com/gptme/gptme/commit/57065ba73ed546027082c726ced621b099d4bf34))
+ - fix(tools): keep the indentation of the first line of an XML tool call ([#7659](https://github.com/gptme/gptme/issues/7659)) ([`23e9e8b33`](https://github.com/gptme/gptme/commit/23e9e8b33897797f258a7ef075b74aefa3ddd7c5))
+ - fix(shell): say which commands did not run after one fails ([#7658](https://github.com/gptme/gptme/issues/7658)) ([`ba05f33d7`](https://github.com/gptme/gptme/commit/ba05f33d73463afcc070e302a764f71b30466b2f))
 
 </p>
 </details>
 
-### 🔨 Misc (24)
+### 🔨 Misc (16)
 <details><summary>Click to expand</summary>
 <p>
 
- - chore: bump version to 0.41.2 ([`v0.41.2`](https://github.com/gptme/gptme/tree/v0.41.2))
- - docs(cloud): private repositories work with your own token; only the managed connection is missing ([#7625](https://github.com/gptme/gptme/issues/7625)) ([`1811d8a7a`](https://github.com/gptme/gptme/commit/1811d8a7a672d3ac6e6f00470bd4a72715eb2fca))
- - docs(server): document exact editable-tool allowlist in ToolConfirmRequest ([#7631](https://github.com/gptme/gptme/issues/7631)) ([`16230e605`](https://github.com/gptme/gptme/commit/16230e605e9a972b51bb2fde5ffc40444645efcb))
- - test(agent): keep the GitHub template clone out of required checks ([#7604](https://github.com/gptme/gptme/issues/7604)) ([`650ac050c`](https://github.com/gptme/gptme/commit/650ac050c69b49bfc249fdc29bea771a505fca31))
- - test(browser): cover the PDF-from-page-load path without a browser ([#7602](https://github.com/gptme/gptme/issues/7602)) ([`1c52b1900`](https://github.com/gptme/gptme/commit/1c52b19006caf7a6988b5bcb97855a9992a58b5c))
- - test: server config and uv kernel tests pass without a network ([#7603](https://github.com/gptme/gptme/issues/7603)) ([`7ddd56fa6`](https://github.com/gptme/gptme/commit/7ddd56fa679a928cdbae663104e9ce5b4fdba36e))
- - perf(redact): don't stall on a long word that repeats a secret keyword ([#7601](https://github.com/gptme/gptme/issues/7601)) ([`2c28ee306`](https://github.com/gptme/gptme/commit/2c28ee306aae1f49b2b42f45f1c92284f64e06eb))
- - docs(changelog): add the release notes for v0.40.0 to v0.41.1 ([#7059](https://github.com/gptme/gptme/issues/7059)) ([`cdecd05e0`](https://github.com/gptme/gptme/commit/cdecd05e030832ef60d39c8aec7a872ab23c5b5c))
- - test(server): wait for a correction's continuation step before the test ends ([#7543](https://github.com/gptme/gptme/issues/7543)) ([`cbaacadb6`](https://github.com/gptme/gptme/commit/cbaacadb61810f3b6dc421cc49cc2ef9a5a27bbc))
- - test(tui): wait for the contents of the approval dialog ([#7531](https://github.com/gptme/gptme/issues/7531)) ([`37eb5f1f4`](https://github.com/gptme/gptme/commit/37eb5f1f4a408eb3ec037cbec34e8334c3ab8bc1))
- - perf(chats): read the workspace links once per clean-up run, not once per deleted chat ([#7507](https://github.com/gptme/gptme/issues/7507)) ([`d9bae6f0a`](https://github.com/gptme/gptme/commit/d9bae6f0a432a8881d13a0cb7dbbe07c151e845f))
- - docs(tools): use tools in the --tools examples that a normal install has ([#7524](https://github.com/gptme/gptme/issues/7524)) ([`205c6076d`](https://github.com/gptme/gptme/commit/205c6076de122724a119c8347785b286058ebcef))
- - test(doctor): let the validator mock return a tuple like the real one ([#7497](https://github.com/gptme/gptme/issues/7497)) ([`980190626`](https://github.com/gptme/gptme/commit/980190626c788586fa6415bef889d2df0e38899d))
- - test(context): pin the accepted zip MIME types and the Type line ([#7499](https://github.com/gptme/gptme/issues/7499)) ([`1fa011630`](https://github.com/gptme/gptme/commit/1fa011630bf4cab45a6ac5ff0462c3655f6d88b7))
- - test(subagent): pin Stop reaching a child that holds the in-process cwd lock ([#7483](https://github.com/gptme/gptme/issues/7483)) ([`9b6a66ffe`](https://github.com/gptme/gptme/commit/9b6a66ffe197d3f369eb41a9084f17cb23d6b728))
- - test(interrupt): use real Ctrl+C in main-thread stop tests ([#7489](https://github.com/gptme/gptme/issues/7489)) ([`74a9f8a27`](https://github.com/gptme/gptme/commit/74a9f8a27e5ab541c74f0b76c44c72467be0fb1f))
- - perf(guards): harden the guard parsing for long commands ([#7478](https://github.com/gptme/gptme/issues/7478)) ([`b02de613b`](https://github.com/gptme/gptme/commit/b02de613b0f358fa33289983e061bf0fa538c44e))
- - docs: say that MCP hints are the server's claim and that guards only warn by default ([#7469](https://github.com/gptme/gptme/issues/7469)) ([`be49a3c18`](https://github.com/gptme/gptme/commit/be49a3c186bcfea16f4be8cd6976d6708566cf97))
- - docs(server): say that A2A always needs the bearer token ([#7468](https://github.com/gptme/gptme/issues/7468)) ([`57441dede`](https://github.com/gptme/gptme/commit/57441dedef0abcd9643c0949c6496a6b65dc6007))
- - perf(guards): find guard plugins without reading every installed distribution ([#7452](https://github.com/gptme/gptme/issues/7452)) ([`c7c04dc0f`](https://github.com/gptme/gptme/commit/c7c04dc0f723816f727bba76fc01b75f1c38deca))
- - refactor(webui): move paging of older messages out of useConversation ([#7449](https://github.com/gptme/gptme/issues/7449)) ([`56f29f178`](https://github.com/gptme/gptme/commit/56f29f17865797e51d6ca3e2f192023a2e5dfc3f))
- - Docs: explain hosted Chromium endpoints and HTML conversion ([#5971](https://github.com/gptme/gptme/issues/5971)) ([`c74593534`](https://github.com/gptme/gptme/commit/c74593534531a5accf643d84322f708f4e966ae9))
- - perf(logmanager): parse sibling branches, archives and views on first use ([#7043](https://github.com/gptme/gptme/issues/7043)) ([`22b9838c2`](https://github.com/gptme/gptme/commit/22b9838c2c6045318b7a4be297af2de98028ec79))
- - Partial fix for [#5233](https://github.com/gptme/gptme/issues/5233), row 4 ([#5668](https://github.com/gptme/gptme/issues/5668)) ([`c4ea0d349`](https://github.com/gptme/gptme/commit/c4ea0d34915d400cf6486cdadb3fc68f4b8fcf9e))
+ - chore: bump version to 0.41.3 ([`v0.41.3`](https://github.com/gptme/gptme/tree/v0.41.3))
+ - test(eval): cover a failed setpgid during worker process-group cleanup ([#7883](https://github.com/gptme/gptme/issues/7883)) ([`09eec1bd9`](https://github.com/gptme/gptme/commit/09eec1bd9eb4110886744cf93fa0dfa997b63e7b))
+ - docs(eval): state that group cleanup takes over child exit status ([#7882](https://github.com/gptme/gptme/issues/7882)) ([`8413819f6`](https://github.com/gptme/gptme/commit/8413819f6821ea705c39009d96708863a50791f1))
+ - test(eval): make process-group cleanup tests independent of worker start and ignored SIGINT ([#7895](https://github.com/gptme/gptme/issues/7895)) ([`3a7029a1b`](https://github.com/gptme/gptme/commit/3a7029a1b0d8ae338455be02f5b2a07ba3b99123))
+ - test(server): remove unnecessary mkdir from workspace byte-length test ([#7803](https://github.com/gptme/gptme/issues/7803)) ([`a3fa4106b`](https://github.com/gptme/gptme/commit/a3fa4106b00243f819aa25b503379c9282533827))
+ - docs: ask bug fixes to say how someone runs into the bug ([#7838](https://github.com/gptme/gptme/issues/7838)) ([`4c1b6f615`](https://github.com/gptme/gptme/commit/4c1b6f6152c7fdbba7716cf0d85f0fed26e99be2))
+ - refactor(mcp): remove a registry lookup that can only return 404 ([#7799](https://github.com/gptme/gptme/issues/7799)) ([`4f8326e43`](https://github.com/gptme/gptme/commit/4f8326e432c0b5b3badb03b153ba5dbb4a8da00e))
+ - test(jobs): pin the in-process backend for the printed job result ([#7867](https://github.com/gptme/gptme/issues/7867)) ([`27be4f7c7`](https://github.com/gptme/gptme/commit/27be4f7c709e21dc661f22fcdad2fd46dc23329a))
+ - test(webui): let the built-app tests build in parallel with Vite 8.4 ([#7790](https://github.com/gptme/gptme/issues/7790)) ([`87c0663be`](https://github.com/gptme/gptme/commit/87c0663be8cd390b47b9300fbbdd495e3800ce1f))
+ - docs(changelog): add the release notes for v0.41.2 ([#7768](https://github.com/gptme/gptme/issues/7768)) ([`9a6aa54a7`](https://github.com/gptme/gptme/commit/9a6aa54a76bf4727b18227fb82d78104f35cb28f))
+ - perf(lessons): write the lesson cache once when several skills are opened ([#7701](https://github.com/gptme/gptme/issues/7701)) ([`a791f4ef3`](https://github.com/gptme/gptme/commit/a791f4ef31e20896dfd4d20dbbbc5eebab4903bb))
+ - perf(memory): make memory recall about 40% faster and guard what the hook commands import ([#7700](https://github.com/gptme/gptme/issues/7700)) ([`8e5e4033b`](https://github.com/gptme/gptme/commit/8e5e4033b496081606348b6af8a23ad8f2dee7a8))
+ - perf(guards): avoid importing unselected built-in rules ([#7692](https://github.com/gptme/gptme/issues/7692)) ([`c547c2bcc`](https://github.com/gptme/gptme/commit/c547c2bcc25cd30a865e2affdad30faeb8678e58))
+ - perf(memory,lessons): match memories and lessons faster on every prompt ([#5941](https://github.com/gptme/gptme/issues/5941)) ([`8e5cc94e9`](https://github.com/gptme/gptme/commit/8e5cc94e945695ea6c08c624d199a0a063cccbf1))
+ - perf(server): stop reading transcripts once the external session list is full ([#7651](https://github.com/gptme/gptme/issues/7651)) ([`de2985d19`](https://github.com/gptme/gptme/commit/de2985d1951d65fb55a4e92e87ae7fdaff52ef57))
+ - docs(shell): say that a call stops at the first line that exits nonzero ([#7688](https://github.com/gptme/gptme/issues/7688)) ([`6ddf19838`](https://github.com/gptme/gptme/commit/6ddf19838cf9190faafc2cec126ef32a8a793700))
 
 </p>
 </details>
 
-**Full Changelog**: https://github.com/gptme/gptme/compare/8b11dfa27c7b791a7f5cefd747d138165c315859...v0.41.2
+*(excluded 16 less relevant [commits](https://github.com/gptme/gptme/compare/aea75aabd0a9ddcfe304d236da312c1a9e8d9011...v0.41.3))*
+
+**Full Changelog**: https://github.com/gptme/gptme/compare/aea75aabd0a9ddcfe304d236da312c1a9e8d9011...v0.41.3
 
 
 # v0.1.1
@@ -33597,6 +33518,374 @@ Changes since 819e998ca8bb7af5b2023803ca0f4b44376c19e5:
  - test(webui): start the follow-tail test with following on ([#7332](https://github.com/gptme/gptme/issues/7332)) ([`bb559d39c`](https://github.com/gptme/gptme/commit/bb559d39c9ffbb310b9783c3b983807f1a7ad7df))
 
 **Full Changelog**: https://github.com/gptme/gptme/compare/819e998ca8bb7af5b2023803ca0f4b44376c19e5...v0.41.1
+
+
+---
+audience: user
+---
+
+# v0.41.2
+
+These are the release notes for gptme version v0.41.2.
+
+## Summary
+
+Signed in with ChatGPT, you can now attach pictures and scanned documents: until now they never reached the model, and gptme didn't say so. What you pipe into gptme is no longer cut off at a pause, and in `gptme-tui` the message you are writing no longer answers an open question. `uv tool upgrade gptme` or `pipx upgrade gptme` gets it.
+
+**What behaves differently**
+
+ - gptme reads a pipe until the other command ends. Before, `make test | gptme "fix the failing tests"` stopped at the first short pause, or after about a second, and said nothing. With a command that never ends, such as `tail -f`, it now waits; use `tail -n 100` instead. Write `2>&1` before the `|` if error messages should go along: `make test 2>&1 | gptme "fix the failing tests"`.
+ - A long log can go through the pipe too. If it is too big for the model, the model gets the start and the end, and the whole log is saved where it can look things up. Before, gptme stopped with an error. On the screen, anything longer than 40 lines is shown with only its first and last ten; the model still gets all of it if it fits.
+ - At a terminal, gptme keeps asking before it runs a command, also when the other command is slow or prints nothing. Before, it then ran everything without asking. With `-n` it still waits only one second for the first output and doesn't ask. Always use `-n` in scripts, and when gptme's own output goes to a file or another command: without it, gptme may run commands unasked, or stop at a question nobody can answer.
+ - In `gptme-tui`, `y`, `n` or `a` answers an open question after half a second, or at once with Enter. Go on typing, and it becomes your message. This repairs the known problem in 0.41.1, where the first letter of "also…" approved everything from then on. Enter alone still runs the command.
+ - `gptme-tui` no longer asks before harmless commands that only read, such as `ls` or `cat README.md`. `git status` still asks. `gptme` in the terminal already worked that way.
+ - gptme now asks before a shell command such as `cat` or `grep` reads `.env`, `server.pem`, `id_rsa` or a file called `credentials`. Before, it asked only for places such as `~/.ssh`, not for such files in your project. It doesn't know every name, for example not `secrets.yaml`, `credentials.json` or `.npmrc`.
+ - A chat you resume keeps its own model and project settings, even if `GPTME_MODEL` or `GPTME_TOOL_FORMAT` is set or you start it from another folder. `GPTME_TOOL_ALLOWLIST` limits the tools for that run only; before, it changed the chat for good. Options you type, such as `-m`, still change it.
+ - What you ask gptme to remember about a project is now known in all its subfolders, if the project is a git repository without a `memory/` folder of its own. Before, a chat started in `src/` didn't know it. Notes from web chats for which you had chosen a subfolder are no longer found by themselves. They are still on your disk, and [the memory page](https://gptme.org/docs/memory.html) says how to read them.
+ - In a web chat for which you chose no folder, "remember …" was saved where no other chat looks. Now the model is told to keep it with the notes about you, together with the project's name.
+
+**Models**
+
+ - With a ChatGPT sign-in, gptme sends the model its own reasoning back after each step. Ten small bug fixes took about a quarter less time in all (tried with GPT-6.1 Sol).
+ - Chats with DeepSeek's thinking models no longer stop with "The `reasoning_content` in the thinking mode must be passed back to the API" when gptme uses a tool after a plain answer.
+ - OpenAI models that are already switched off (`gpt-5`, `gpt-5-nano`, `o1`, `o3`, `o3-mini`, `o4-mini`) are no longer offered.
+ - With only a Requesty key, `gptme` now starts, with Claude Haiku 5.5. The 0.41.1 page said so already, but it stopped with an error.
+ - `/account setup` with an Anthropic key saves Claude Haiku 5.5 instead of 4.5.
+ - `gptme -m local/MODEL` finds a running Ollama without `OPENAI_BASE_URL`. If Ollama can't load the model because there is too little memory, gptme says so and stops trying.
+ - Local model names with an `@`, such as `local/qwen@q4_k_m`, now work.
+ - If `gptme -r -m MODEL` can't start, the chat keeps its old model. Before, a plain `gptme -r` then failed too.
+ - If you choose a new default model, the next start uses it. Before, an older default in your config could win. `GPTME_MODEL` or a project's own setting still goes first.
+
+**In the terminal**
+
+ - If a name such as `@invioce.pdf` matches no file, `gptme` says so (`gptme-tui` doesn't yet). If a web address in your question can't be read, the model is told, so it doesn't answer as if it had read the page.
+ - Reading web pages no longer needs pandoc, and PDFs open from more websites.
+ - If gptme reads the web with `lynx` (installed, and Playwright isn't) and you have no Perplexity or OpenRouter key, searching now works: when Google refuses, it asks DuckDuckGo. Before, a search brought back only Google's "Update your browser". After several searches in a row, DuckDuckGo can refuse for a while too.
+ - From Word and OpenDocument files, gptme now also reads headers and footers, and from Word files the footnotes. Before, it left them out and didn't say so.
+ - `gptme-tui` lets you see the whole command before you approve it, warns you if it touches a secret, and lets you scroll a long question with PageUp and PageDown.
+ - When gptme asks before it runs Python, the preview always shows the code that will run.
+ - If a model that can view images opens several in one piece of Python, one per line, it now sees all of them. Before, it saw only the last. Pictures opened inside a loop are still not shown to it.
+ - Ctrl+C also stops the sub-agents of the current turn. Sub-agents started earlier go on.
+ - When gptme shortens a long older answer to save space, it still leaves out sentences and list items, but no longer breaks nested code blocks or runs a list together. Only if the chat still doesn't fit does it cut long code.
+ - The first `gptme` no longer opens an empty menu, and a start that fails for want of a provider leaves no empty chat behind, unless you gave it a name with `--name`.
+ - `/undo 20` in a short chat takes you back to the start. Before, it also deleted gptme's own instructions, and the model no longer knew its tools.
+ - Ctrl+D at a question from a command such as `/rename` cancels the command, not the chat.
+ - In `gptme-tui`, `/tokens`, `/cost` and `/context` are now readable.
+ - When you quit, gptme names the background jobs that end with it.
+ - If your own `~/.env` or `~/.config/gptme/.env` can't be read, gptme warns and starts anyway.
+ - If you have turned on the `elicit` tool and an agent needs a user name and a password, it asks for the password separately. The model gets the password, and it is saved in the chat. Before, gptme threw away a password typed into a form with other fields.
+
+**In the web UI and the desktop app**
+
+ - In the desktop app's setup, "I configured a provider" now works after you edited `config.toml` yourself: the app restarts its server, and says so if it still finds no provider.
+ - After a provider refused, for example because a model is gone, you can pick another model and press Retry. (If the very first message of a new chat is refused, there is no Retry button yet; send it again.)
+ - If you open the web UI at one address and connect it to a gptme server at another that needs a token, the pictures you attach are now shown in the chat, and you can download other attached files. Before, you saw "Failed to load image", and Download opened an error page.
+ - If an answer breaks off halfway because the connection to the provider is lost, gptme asks again. Before, the text was gone and the turn ended with an error.
+ - Commands such as `/tokens` and `/undo` show their result in the chat. `/rename` without a name tells you to add one; before, it could block the chat.
+ - Exported chats keep their names in every language: `Отчёт-за-декабрь.md` instead of `-.md`.
+ - If you add an MCP server and it refuses the connection, the reason stays on the screen. If you entered a key in a header, it says to check that.
+ - A chat started in the terminal with `-m openai-subscription`, or with a model name without its provider, can be continued in the web chat. Before, every message there failed.
+ - Deleting a chat no longer deletes the files of its forks.
+ - Stop also stops the sub-agents of the current turn.
+ - Holding Enter approves one tool, not every one that follows.
+ - You can use the chat without a mouse, and a screen reader reads out the answer when it is complete.
+ - Answers come as text and tables more often, not as HTML source.
+ - A sign-in with a subscription can be cancelled.
+ - In the desktop app you can choose the folder a chat works in ("Choose a folder…" below a new chat), and signing in to gptme.ai works on Linux without a desktop environment, such as i3 or Sway.
+
+**If you write your own tools**
+
+ - A [custom tool](https://gptme.org/docs/custom_tool.html) can simply return text. Before, that was an error. If it returns nothing, the model is told that it ran.
+ - If your tool needs a package that gptme doesn't have, the error shows the command that adds it.
+ - `gptme-server serve --tools +./my_tool.py` gives the web UI the usual tools and yours. Tools from MCP servers must then be named too, such as `+github.*`.
+ - `/tools load ./my_tool.py` works in a running chat.
+
+**In Zed and with sub-agents**
+
+ - When gptme asks in Zed before it saves a file, you see which file, what goes into it, and a warning if it may hold secrets. Before, the question said only "Executing save".
+ - Sub-agents keep to the websites that `--allow-hosts` names.
+ - An MCP server that a project starts with a relative path starts in the folder of the chat.
+
+Coming from 0.40.2 or older? [0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0) made Stop really stop, and [0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1) changed what `gptme-tui` does with your keys while a question opens.
+
+Thanks to @four1er for the pipes, @harish-nair-ai for DeepSeek, @xenogamer0 for local model names, @dodoshell for resumed chats, @rome-xi for `--allow-hosts`, @Arbab1308 for the `.env` file, @Elifanny for the names of exported chats, @mmy-001 for messages sent twice in the web chat, @Noufalthecoder for `/commit` and `/checkpoint` with accented letters on Windows, @wangentong50-cmyk for a "no" to an MCP server that arrived as a yes, @arturict for tmux commands that hit the wrong session, @Yanyadua for answers lost after the model's reasoning, @pcbeingused33 for a crash in `gptme agent doctor`, and @Sujalkathait for an error message when a context setting says `"false"` in quotes.
+
+## Contributors
+
+Thanks to everyone who contributed to this release:
+
+@4evour, @Abhiram-745, @alialrikabi313, @ano543, @Arbab1308, @arturict, @chengzuopeng, @dodoshell, @draarivpatel-ui, @Elifanny, @erikbjare, @four1er, @freedom2132, @harish-nair-ai, @hiroyukicortez06, @laotoutou, @MadhurBagdare, @manualmapped, @mengqing88, @mmy-001, @no-name-touse, @Noufalthecoder, @nytrek, @ompatil1906, @pcbeingused33, @PHLIH, @rome-xi, @spattnaik1998, @Sujalkathait, @TheCaptainUniverse, @TimeToBuildBob, @TimeToLearnAlice, @Vikin-A1l, @wangentong50-cmyk, @xenogamer0, @xyvara, @Yanyadua
+
+## Changelog
+
+Changes since 8b11dfa27c7b791a7f5cefd747d138165c315859:
+
+## 📦 gptme
+
+### ✨ Features (5)
+
+ - feat(config): record what a conversation was started for ([#7498](https://github.com/gptme/gptme/issues/7498)) ([`590d2d22e`](https://github.com/gptme/gptme/commit/590d2d22e11c751483464106fadf338881731077))
+ - feat(openai): replay encrypted reasoning on plain OpenAI Responses API ([#7476](https://github.com/gptme/gptme/issues/7476)) ([`39b691f89`](https://github.com/gptme/gptme/commit/39b691f8969d593713a6897203d6fdbf15135e55))
+ - feat(desktop): choose the folder a new chat works in ([#7454](https://github.com/gptme/gptme/issues/7454)) ([`94951724a`](https://github.com/gptme/gptme/commit/94951724abdc5e729d76d03fd5d13aaac2aa5a00))
+ - feat(guards): guard check --only RULE keeps the scope of the hook it replaces ([#7453](https://github.com/gptme/gptme/issues/7453)) ([`2fc3e4d69`](https://github.com/gptme/gptme/commit/2fc3e4d69fc0470373bc3f34473f452c27421607))
+ - feat(audio): use recorded page, pencil and shutter cues for Felt ([#6939](https://github.com/gptme/gptme/issues/6939)) ([`c067d03d8`](https://github.com/gptme/gptme/commit/c067d03d8608a06c685e8d21bb881e5c4ccbe054))
+
+### 🐛 Fixes (215)
+<details><summary>Click to expand</summary>
+<p>
+
+ - fix(shell): read ~user the way bash does before the sensitive-path check ([#7654](https://github.com/gptme/gptme/issues/7654)) ([`aea75aabd`](https://github.com/gptme/gptme/commit/aea75aabd0a9ddcfe304d236da312c1a9e8d9011))
+ - fix(shell): ask before tree flags that take a value or write files ([#7653](https://github.com/gptme/gptme/issues/7653)) ([`7d33127f5`](https://github.com/gptme/gptme/commit/7d33127f54c02b133ec49e1cc39236dbd01f3cb6))
+ - fix(server): log warning when failed fork cleanup leaves directory behind ([#7610](https://github.com/gptme/gptme/issues/7610)) ([`4dc5e5987`](https://github.com/gptme/gptme/commit/4dc5e5987292439a9d6594e4262690d8442f7e4b))
+ - fix(shell): share one parsing budget across the self-kill check ([#7643](https://github.com/gptme/gptme/issues/7643)) ([`fcd5434d7`](https://github.com/gptme/gptme/commit/fcd5434d79b1c29cd61090dac5cd289486d1b1fd))
+ - fix(storage): refuse a symlink in files/, and don't follow one swapped in after the check ([#7623](https://github.com/gptme/gptme/issues/7623)) ([`e770c5dda`](https://github.com/gptme/gptme/commit/e770c5dda9b52c16b77e26458f5f1b4c9b180703))
+ - fix(server): an operator's own provider quota error is a 500, not a retryable 429 ([#7620](https://github.com/gptme/gptme/issues/7620)) ([`c3d0bbe30`](https://github.com/gptme/gptme/commit/c3d0bbe3001de62a03839ddb77d67463bc652f46))
+ - fix(docker): the optional-deps check follows npm's negated os/cpu/libc entries ([#7626](https://github.com/gptme/gptme/issues/7626)) ([`ce378ae03`](https://github.com/gptme/gptme/commit/ce378ae03a042555ddd4cb0f54d1c7607ae2c07b))
+ - fix(auth): wait between device-login polls when the server sends interval 0 ([#7642](https://github.com/gptme/gptme/issues/7642)) ([`d083ffbbf`](https://github.com/gptme/gptme/commit/d083ffbbf2fbdca56da4c26318379d42e70e5acb))
+ - fix(webui): start a crashed server again when setup checks for a provider ([#7641](https://github.com/gptme/gptme/issues/7641)) ([`adf133c1c`](https://github.com/gptme/gptme/commit/adf133c1cdda75fe63bc44da850dbcc28b6ca68a))
+ - fix(webui): open previews of a self-hosted server mounted on an instance path ([#7640](https://github.com/gptme/gptme/issues/7640)) ([`61d1a7517`](https://github.com/gptme/gptme/commit/61d1a751768f218af8382082d35e48316f461c4b))
+ - fix(llm): don't send verbosity to Azure deployments of GPT-3.5 and GPT-4.1 ([#7638](https://github.com/gptme/gptme/issues/7638)) ([`43ec810f5`](https://github.com/gptme/gptme/commit/43ec810f5ab076c20c9ced8607cd6b150f15e5af))
+ - fix(circuit_breaker): ignore late results after a trip or reset ([#7645](https://github.com/gptme/gptme/issues/7645)) ([`9e21ad8e7`](https://github.com/gptme/gptme/commit/9e21ad8e7d37438df6623885a326ff6ded1e5563))
+ - fix(memory): keep chats apart when a folder above the logs is a git repo ([#7647](https://github.com/gptme/gptme/issues/7647)) ([`91518c14b`](https://github.com/gptme/gptme/commit/91518c14ba16190a8d729ebe8a47e19f7754338a))
+ - fix(cli): chats --summarize names an unknown model instead of a traceback ([#7634](https://github.com/gptme/gptme/issues/7634)) ([`7e5ecbd9e`](https://github.com/gptme/gptme/commit/7e5ecbd9e41c7b0df5c531a7eb1fd6b18a4f6f32))
+ - fix(webui): a permission refusal doesn't end the gptme.ai sign-in ([#7637](https://github.com/gptme/gptme/issues/7637)) ([`c7dd39555`](https://github.com/gptme/gptme/commit/c7dd3955520d6ca511775c78a7ea1b0a8e37bc8a))
+ - fix(server): run gptme-sessions unwrapped when sys.executable is empty ([#7624](https://github.com/gptme/gptme/issues/7624)) ([`8feb5d495`](https://github.com/gptme/gptme/commit/8feb5d4956390d17797bd799b367b2f11fdcb136))
+ - fix(prompts): clarify patch guidance for tabular/bulk data files ([#7629](https://github.com/gptme/gptme/issues/7629)) ([`615e6e511`](https://github.com/gptme/gptme/commit/615e6e511cd01da68d777b2f88385cd30649f755))
+ - fix(llm): keep a listed limit sent as 32768.0 or "32768" ([#7636](https://github.com/gptme/gptme/issues/7636)) ([`77332bb7d`](https://github.com/gptme/gptme/commit/77332bb7d0b5e688170993d58a69089a593d318e))
+ - fix(server): don't repeat a failed gptme-sessions help call on every request ([#7632](https://github.com/gptme/gptme/issues/7632)) ([`33258a955`](https://github.com/gptme/gptme/commit/33258a955ba3f918522fb4ff724dd3779999d7ae))
+ - fix(webui): don't say the built-in server is starting when its status can't be read ([#7621](https://github.com/gptme/gptme/issues/7621)) ([`bc096b6ab`](https://github.com/gptme/gptme/commit/bc096b6abef8da52e34d68f1e414f473cd65299e))
+ - fix(openrouter): keep openrouter/free when a proxy passes OpenRouter's list on ([#7617](https://github.com/gptme/gptme/issues/7617)) ([`f6e6b797a`](https://github.com/gptme/gptme/commit/f6e6b797aa42bd35a7a0a4b94c6c3603884326fa))
+ - fix(install): clear CDPATH in resolve() so relative paths stay literal ([#7628](https://github.com/gptme/gptme/issues/7628)) ([`225b76140`](https://github.com/gptme/gptme/commit/225b7614080abd63891242316f41df989361a139))
+ - fix(ci): accept any interpreter expression in starts_gptme f-strings ([#7630](https://github.com/gptme/gptme/issues/7630)) ([`6c2551bfb`](https://github.com/gptme/gptme/commit/6c2551bfbdf1edced51fecdfb2bfc07c8f19e792))
+ - fix(server): resolve snapshot paths and require serve_root in serve_conversation_file ([#7615](https://github.com/gptme/gptme/issues/7615)) ([`1fec204d4`](https://github.com/gptme/gptme/commit/1fec204d4309022c945fb6baeace639e6459b113))
+ - fix(context): remove three selector settings that did nothing ([#7614](https://github.com/gptme/gptme/issues/7614)) ([`00aa305c4`](https://github.com/gptme/gptme/commit/00aa305c42f6855361b61b4d9840dbd6e60138d4))
+ - fix(server): a null interactive in a config PATCH keeps the interactive prompt ([#7609](https://github.com/gptme/gptme/issues/7609)) ([`8b43c82f4`](https://github.com/gptme/gptme/commit/8b43c82f49d8e388b0067906ff8e50c7393f3c1c))
+ - fix(memory): what a project chat remembers is there in the next chat ([#7607](https://github.com/gptme/gptme/issues/7607)) ([`12b2a48ee`](https://github.com/gptme/gptme/commit/12b2a48ee1bf414713fc29acd36617c6acf2b272))
+ - fix(persist): always yield pushback on first complete pushback ([#7612](https://github.com/gptme/gptme/issues/7612)) ([`1d2e2218b`](https://github.com/gptme/gptme/commit/1d2e2218b73e1ef6b1e9c0670f51a3d9bfe07ec1))
+ - fix(plugins): do not blame repetition alone in scan-budget hints ([#7619](https://github.com/gptme/gptme/issues/7619)) ([`31862cc5f`](https://github.com/gptme/gptme/commit/31862cc5f4d2edeacb05b21b35520c885b4d47a7))
+ - fix(server): keep informative numbers in 402 payment reasons ([#7613](https://github.com/gptme/gptme/issues/7613)) ([`174ab270e`](https://github.com/gptme/gptme/commit/174ab270e59e4fd4947e0af07b8a850ea9a8ba4e))
+ - fix(llm): retry usage_limit_reached when resets_in_seconds is imminent ([#7611](https://github.com/gptme/gptme/issues/7611)) ([`0948802a3`](https://github.com/gptme/gptme/commit/0948802a3b1d28119e020d94a8b926f14cee2de5))
+ - fix(todo): accept 'write' repeated on every line of a write call ([#7605](https://github.com/gptme/gptme/issues/7605)) ([`b83d8196f`](https://github.com/gptme/gptme/commit/b83d8196fd0afcc900dfd572bd1dd609d7ce64f3))
+ - fix(doctor): say 'invalid frontmatter' instead of 'YAML errors' ([#7606](https://github.com/gptme/gptme/issues/7606)) ([`62387db3e`](https://github.com/gptme/gptme/commit/62387db3ebc1a417be6b412439601161208cc43b))
+ - fix(webui): keep letters of every script in exported file names ([#7599](https://github.com/gptme/gptme/issues/7599)) ([`1ae9780aa`](https://github.com/gptme/gptme/commit/1ae9780aa59909752c72c350ecdd86c37dfcee72))
+ - fix(doctor): handle non-dict YAML frontmatter in check_lessons ([#7494](https://github.com/gptme/gptme/issues/7494)) ([`134b7324b`](https://github.com/gptme/gptme/commit/134b7324b3ca46fa277eec2f80ce363f99e260cc))
+ - fix(tools): /tools load takes a tool file, and keeps the ones loaded from files ([#7598](https://github.com/gptme/gptme/issues/7598)) ([`c622cff93`](https://github.com/gptme/gptme/commit/c622cff932487dcd6b50b38b8f58c7e31ccc05d7))
+ - fix(server): slash commands in the web UI answer instead of blocking or staying silent ([#7594](https://github.com/gptme/gptme/issues/7594)) ([`daa7f81f7`](https://github.com/gptme/gptme/commit/daa7f81f71cd122f0a2dd6693125922d2e43311d))
+ - fix(browser): read a PDF when the HEAD check is refused; local PDF/page tests ([#7588](https://github.com/gptme/gptme/issues/7588)) ([`c4a938852`](https://github.com/gptme/gptme/commit/c4a93885288aee30ffeb21422e7655b540772a67))
+ - fix(tools): say how to add a package that a custom tool imports ([#7592](https://github.com/gptme/gptme/issues/7592)) ([`baf7c4b2a`](https://github.com/gptme/gptme/commit/baf7c4b2a6706acd99298f34af45c9622d29fa68))
+ - fix(providers): testing a model or provider answers in seconds and names a wrong base URL ([#7597](https://github.com/gptme/gptme/issues/7597)) ([`33f91725b`](https://github.com/gptme/gptme/commit/33f91725bc55245c34f0b5406b26ec885f10c0c7))
+ - fix(tui): show a command's output as text, and take a failed command back ([#7593](https://github.com/gptme/gptme/issues/7593)) ([`d9fc066ff`](https://github.com/gptme/gptme/commit/d9fc066ffebb7d756c9bc5fd9cc217e36e457281))
+ - fix(server): --tools takes +name and -name like gptme does ([#7595](https://github.com/gptme/gptme/issues/7595)) ([`7c7bb0d85`](https://github.com/gptme/gptme/commit/7c7bb0d8527e8bad1d2471430b2a5663b5629ce4))
+ - fix(undo): going back past the start keeps the system prompt ([#7590](https://github.com/gptme/gptme/issues/7590)) ([`05ff966c5`](https://github.com/gptme/gptme/commit/05ff966c574b763147b40ceb6b2f0ba11d1b3dd8))
+ - fix(cli): Ctrl-D at a command's own question cancels the command, not the chat ([#7589](https://github.com/gptme/gptme/issues/7589)) ([`e6915c613`](https://github.com/gptme/gptme/commit/e6915c61393d20fa35991810e53e7cbe373c61c8))
+ - fix(tools): a custom tool can return plain text, and one that returns nothing isn't run twice ([#7591](https://github.com/gptme/gptme/issues/7591)) ([`3ecf18ad8`](https://github.com/gptme/gptme/commit/3ecf18ad8dd5ec76326943eb7cfc708f225af3c9))
+ - fix(llm): keep normalized and replaced keys out of the 401 message ([#7585](https://github.com/gptme/gptme/issues/7585)) ([`bc32849cb`](https://github.com/gptme/gptme/commit/bc32849cb09bdff433b85269ba0bbaa436cb43ce))
+ - fix(documents): read the headers, footers and notes of Word and OpenDocument text ([#7578](https://github.com/gptme/gptme/issues/7578)) ([`cdf1a5491`](https://github.com/gptme/gptme/commit/cdf1a54915de87c6f865eec2db22803faed6f05e))
+ - fix(context): reject quoted booleans in [context.selector] ([#7580](https://github.com/gptme/gptme/issues/7580)) ([`8196b873b`](https://github.com/gptme/gptme/commit/8196b873bef105a9684dc9458edf9ce8f6c31ad5))
+ - fix(guards): read grep's long options the way grep does ([#7583](https://github.com/gptme/gptme/issues/7583)) ([`7a0263ff1`](https://github.com/gptme/gptme/commit/7a0263ff1b1a46d88618d6a618e8290900307a24))
+ - fix(cli): show only the start and end of a long piped input ([#7584](https://github.com/gptme/gptme/issues/7584)) ([`27cc7b328`](https://github.com/gptme/gptme/commit/27cc7b32860cf22f3be7de8f92827de3f2df6834))
+ - fix(llm): keep a key that the server repeats out of the 401 message ([#7576](https://github.com/gptme/gptme/issues/7576)) ([`29987c9d3`](https://github.com/gptme/gptme/commit/29987c9d35ac841c4b0a827cd3f1ae2f52db20bf))
+ - fix(cli): a run without tools that stops on the answer prints the answer ([#7575](https://github.com/gptme/gptme/issues/7575)) ([`4a3d053cd`](https://github.com/gptme/gptme/commit/4a3d053cdd060218291e74defb205c5464d5a694))
+ - fix(agent): create an agent when the temp folder is mounted noexec ([#7577](https://github.com/gptme/gptme/issues/7577)) ([`c71c39c85`](https://github.com/gptme/gptme/commit/c71c39c852575872437e1b5f99d36f4edbb6dedc))
+ - fix(tokens): count text with a very long run of blanks instead of failing ([#7574](https://github.com/gptme/gptme/issues/7574)) ([`5844db707`](https://github.com/gptme/gptme/commit/5844db7077a46ac3835b2d952932a3b736715de3))
+ - fix(openai-subscription): with a text tool format, tell the model its tools are in the prompt ([#7568](https://github.com/gptme/gptme/issues/7568)) ([`62fe37032`](https://github.com/gptme/gptme/commit/62fe37032ea29b12802b34d143a1276654827d98))
+ - fix(cli): a log too big for the model can be piped in ([#7571](https://github.com/gptme/gptme/issues/7571)) ([`4c2714c35`](https://github.com/gptme/gptme/commit/4c2714c351d38104c957956f480161e49a39b65a))
+ - fix(tui): stop asking before read-only commands the allowlist approves ([#7567](https://github.com/gptme/gptme/issues/7567)) ([`ce3b8c568`](https://github.com/gptme/gptme/commit/ce3b8c5684b0a0a86b7c3da71defb0bbe10fdc2c))
+ - fix(ci): don't look up DeepSeek's own model name on OpenRouter ([#7572](https://github.com/gptme/gptme/issues/7572)) ([`3bed94076`](https://github.com/gptme/gptme/commit/3bed94076b1b27c9edf8752b7434eb424af5d3e7))
+ - fix(server): ask again when the provider drops a reply halfway ([#7545](https://github.com/gptme/gptme/issues/7545)) ([`7612f3daa`](https://github.com/gptme/gptme/commit/7612f3daa1f60812a48e103317a6e11f4241748a))
+ - fix(webui): the app stays signed in to gptme.ai, says when that ended, and can wake a sleeping instance ([#7550](https://github.com/gptme/gptme/issues/7550)) ([`d392eebd7`](https://github.com/gptme/gptme/commit/d392eebd79b540f432ffd90cc5cb18e570481cc9))
+ - fix(ipython): show every picture of a cell, and what it printed ([#7546](https://github.com/gptme/gptme/issues/7546)) ([`667f90428`](https://github.com/gptme/gptme/commit/667f904289730f81c27e955ff405c8f631393e30))
+ - fix(cli): wait for a slow pipe at a terminal, and keep asking before commands ([#7569](https://github.com/gptme/gptme/issues/7569)) ([`c967ea33e`](https://github.com/gptme/gptme/commit/c967ea33ec536ad86a4c90ea8a96726e307df8df))
+ - fix(cli): exit with 77 when ChatGPT doesn't offer the model ([#7570](https://github.com/gptme/gptme/issues/7570)) ([`bf045007f`](https://github.com/gptme/gptme/commit/bf045007f2fd71e4b687d7b5431ee20418eb9c0b))
+ - fix(mcp): say that the server refused your key, and keep the reason on screen ([#7563](https://github.com/gptme/gptme/issues/7563)) ([`3c43b3520`](https://github.com/gptme/gptme/commit/3c43b3520439880ad4c127080964ef9f6f702f39))
+ - fix(eval): finish log-forwarding cleanup on repeated Ctrl-C and failed setup ([#7566](https://github.com/gptme/gptme/issues/7566)) ([`624cc2a2a`](https://github.com/gptme/gptme/commit/624cc2a2ac1b8b5ba11f176e619bbb575777e671))
+ - fix(subagent): give the parent each result once, and end a child on its plain answer ([#7562](https://github.com/gptme/gptme/issues/7562)) ([`c789218ee`](https://github.com/gptme/gptme/commit/c789218ee178820cdd5099d02d8ea61c35e0593e))
+ - fix(stats): don't count metadata without usage as an unknown model ([#7555](https://github.com/gptme/gptme/issues/7555)) ([`b2fc0f9ce`](https://github.com/gptme/gptme/commit/b2fc0f9ce4691ec08bb0897c040b91c0872095ce))
+ - fix(tools): don't ask for a password in a form that throws it away ([#7564](https://github.com/gptme/gptme/issues/7564)) ([`6994f4557`](https://github.com/gptme/gptme/commit/6994f4557463ebdf99af74253fb5dfcb851ce520))
+ - fix(batch): report the real error and tool calls, and stop a timed-out command ([#7553](https://github.com/gptme/gptme/issues/7553)) ([`9e7e2fd19`](https://github.com/gptme/gptme/commit/9e7e2fd191f89ca52a03568a5f547a28a6ef97ab))
+ - fix(eval): keep interrupted results when log forwarding fails to close ([#7561](https://github.com/gptme/gptme/issues/7561)) ([`f35c398cb`](https://github.com/gptme/gptme/commit/f35c398cb48aa3eee3fce67036717c0b3e179930))
+ - fix(autocompact): a trim keeps code, line breaks and the way back to the full text ([#7554](https://github.com/gptme/gptme/issues/7554)) ([`27d914fe8`](https://github.com/gptme/gptme/commit/27d914fe8db4f927650cd70987721e5d25279f8d))
+ - fix(mcp): use the latest version of a registry server, and say when info shows another one ([#7556](https://github.com/gptme/gptme/issues/7556)) ([`3d0a6b670`](https://github.com/gptme/gptme/commit/3d0a6b670a8a91a6985173fd5b054e25e1ea6c35))
+ - fix(message): colour code blocks when a conversation is printed ([#7552](https://github.com/gptme/gptme/issues/7552)) ([`8cde29f61`](https://github.com/gptme/gptme/commit/8cde29f613f0e019289699659569cd712d871ed7))
+ - fix(tools): show example calls in the active format so XML runs can finish ([#7549](https://github.com/gptme/gptme/issues/7549)) ([`e08f85965`](https://github.com/gptme/gptme/commit/e08f85965d18100f46a860e0fb394c703ebb4e2f))
+ - fix(cli): tell the model when a URL in the prompt could not be read ([#7548](https://github.com/gptme/gptme/issues/7548)) ([`8eaf5cea1`](https://github.com/gptme/gptme/commit/8eaf5cea1bba252fcf61853be4e4e1bce4c7c9fc))
+ - fix(prompts): show the call syntax when the prompt leaves out the tool examples ([#7540](https://github.com/gptme/gptme/issues/7540)) ([`3a846941f`](https://github.com/gptme/gptme/commit/3a846941fddd0fc75e46c7150908d63b657497ee))
+ - fix(desktop): keep the log folder private to the user ([#7544](https://github.com/gptme/gptme/issues/7544)) ([`1ac9e4932`](https://github.com/gptme/gptme/commit/1ac9e4932e7969b813241fac933e455849b95fa8))
+ - fix(eval): forward worker logs through a QueueListener instead of multiprocessing-logging ([#6799](https://github.com/gptme/gptme/issues/6799)) ([`933a2e83d`](https://github.com/gptme/gptme/commit/933a2e83d390dfc82c68b21a022898aa01a87772))
+ - fix(browser): ask the next search engine when Google refuses lynx ([#7541](https://github.com/gptme/gptme/issues/7541)) ([`9d5536bf1`](https://github.com/gptme/gptme/commit/9d5536bf1063d129050f5f4b62b2a6876a9c9c40))
+ - fix(browser): read web pages without pandoc ([#6912](https://github.com/gptme/gptme/issues/6912)) ([`f86986e92`](https://github.com/gptme/gptme/commit/f86986e9257329933f637eca1810ee814e36a7e0))
+ - fix(webui): a long error no longer runs out of its box ([#7539](https://github.com/gptme/gptme/issues/7539)) ([`9c562e96c`](https://github.com/gptme/gptme/commit/9c562e96c064255d313ab71cc9ca88288919842e))
+ - fix(tools): treat a py call as the ipython call it is, in the approval and the guardrails ([#7538](https://github.com/gptme/gptme/issues/7538)) ([`2d5caf34d`](https://github.com/gptme/gptme/commit/2d5caf34dfe2c1150c204d5bd4852aa2b435a9be))
+ - fix(tui): show the argument that runs while a tool call is still arriving ([#7536](https://github.com/gptme/gptme/issues/7536)) ([`f48dc5dbe`](https://github.com/gptme/gptme/commit/f48dc5dbed42e2fa50e64e516964a4cbee698c4c))
+ - fix(webui): show the Python code that ran in a call's row, not an argument next to it ([#7537](https://github.com/gptme/gptme/issues/7537)) ([`9caa741db`](https://github.com/gptme/gptme/commit/9caa741dbe57222c7b31314ccac669d9882121f4))
+ - fix(tools): show the Python code that runs where gptme asks to approve it ([#7532](https://github.com/gptme/gptme/issues/7532)) ([`e0e8a32ca`](https://github.com/gptme/gptme/commit/e0e8a32ca66897973d15db88afd21571270d7600))
+ - fix(memory): escape newlines in frontmatter fields ([#7529](https://github.com/gptme/gptme/issues/7529)) ([`084a70636`](https://github.com/gptme/gptme/commit/084a706362e12ec7126399cb679cae019e434e48))
+ - fix(acp): show the command, the file and the warning where an editor asks to approve a call ([#7533](https://github.com/gptme/gptme/issues/7533)) ([`a62781555`](https://github.com/gptme/gptme/commit/a627815557e5b24de8b6f6ce30f4ec01683c9af7))
+ - fix(cli,tui): a broken config file is one error line again, not a traceback ([#7530](https://github.com/gptme/gptme/issues/7530)) ([`38b893ea5`](https://github.com/gptme/gptme/commit/38b893ea56053ad0cbbd52eae5daac82afa759c0))
+ - fix(tui): say that a call is risky where gptme-tui asks to approve it ([#7528](https://github.com/gptme/gptme/issues/7528)) ([`655a55c92`](https://github.com/gptme/gptme/commit/655a55c922cb4e79aa4a694fcfcafb77bdd5a1aa))
+ - fix(webui): don't colour ls output and dash lists as deleted lines ([#7525](https://github.com/gptme/gptme/issues/7525)) ([`00c0e3cdb`](https://github.com/gptme/gptme/commit/00c0e3cdbbbd0da4560607512fef08f4e0980ba0))
+ - fix(tui): a long question no longer hides its answers ([#7527](https://github.com/gptme/gptme/issues/7527)) ([`67940c40d`](https://github.com/gptme/gptme/commit/67940c40dc44c33a0f2a4d7af0e9eef57b42dbdc))
+ - fix: don't take the number of a list item as a printed value ([#7526](https://github.com/gptme/gptme/issues/7526)) ([`45e09582e`](https://github.com/gptme/gptme/commit/45e09582e415778d7d99344095e3ea9a48a43fd6))
+ - fix(llm): find Ollama for local/ models without OPENAI_BASE_URL ([#7522](https://github.com/gptme/gptme/issues/7522)) ([`7f12310e4`](https://github.com/gptme/gptme/commit/7f12310e4d2b24868045184380872796e341f06a))
+ - fix(shell): send ffmpeg, rsync, dd and open-ended tqdm progress once ([#7523](https://github.com/gptme/gptme/issues/7523)) ([`084856d7c`](https://github.com/gptme/gptme/commit/084856d7c4ff3d4b2e376c246099d5cc296dc8be))
+ - fix(webui): Retry works after the provider refused, with the model picked since ([#7520](https://github.com/gptme/gptme/issues/7520)) ([`0d19fd4dc`](https://github.com/gptme/gptme/commit/0d19fd4dc2d75582a2eebc3ab17afc9bb8412f1d))
+ - fix(llm): say that a local model needs more memory than there is, and stop reloading it ([#7521](https://github.com/gptme/gptme/issues/7521)) ([`e9b9e8a93`](https://github.com/gptme/gptme/commit/e9b9e8a9340df32290780f5383d8cff75e4f6337))
+ - fix(server): the web chat goes on in a chat started with -m and no provider ([#7519](https://github.com/gptme/gptme/issues/7519)) ([`91a2c5fee`](https://github.com/gptme/gptme/commit/91a2c5feefd7880612d2f196a29425f20a2ba3ed))
+ - fix: count a whole number before a sentence-ending period as printed ([#7509](https://github.com/gptme/gptme/issues/7509)) ([`2dcb7058c`](https://github.com/gptme/gptme/commit/2dcb7058ccec1074e9ec7bc573a8916d0211c47a))
+ - fix(models): accept Anthropic keys when Haiku 4.5 is gone, and stop choosing it ([#7514](https://github.com/gptme/gptme/issues/7514)) ([`5eded2a3f`](https://github.com/gptme/gptme/commit/5eded2a3f111659292295b0b91cb9ab963530b0c))
+ - fix(cli): a failed start with -m leaves the conversation on its old model ([#7516](https://github.com/gptme/gptme/issues/7516)) ([`01bf5d612`](https://github.com/gptme/gptme/commit/01bf5d612602b863f89dbb39f7fccb047ec3b59a))
+ - fix(shell): don't kill commands for mapped program files in a gVisor sandbox ([#7512](https://github.com/gptme/gptme/issues/7512)) ([`6fa0e2278`](https://github.com/gptme/gptme/commit/6fa0e22782ee412bf30b5157ef425759fd41ea97))
+ - fix(ipython): interrupt a timed-out cell again if it kept running ([#7496](https://github.com/gptme/gptme/issues/7496)) ([`be3b122d2`](https://github.com/gptme/gptme/commit/be3b122d2657af15c7c03433e44ed2a95e2e0d40))
+ - fix(cli): say so when a pipe starts too late to be read ([#7517](https://github.com/gptme/gptme/issues/7517)) ([`a4b511985`](https://github.com/gptme/gptme/commit/a4b51198594ff03c9070e79c43e0db2019c7fc91))
+ - fix(server): fall back to default on invalid GPTME_A2A_BLOCKING_TIMEOUT ([#7518](https://github.com/gptme/gptme/issues/7518)) ([`6918951a1`](https://github.com/gptme/gptme/commit/6918951a13439a27ced2bc74596a5736277e7c34))
+ - fix(llm): reject non-numeric expires_in and interval in device-flow auth ([#7511](https://github.com/gptme/gptme/issues/7511)) ([`1cbbcc285`](https://github.com/gptme/gptme/commit/1cbbcc2853497c066441263eb2d3f48752e4ed2c))
+ - fix(tui): a dialog says how many lines are still below ([#7513](https://github.com/gptme/gptme/issues/7513)) ([`9795d5702`](https://github.com/gptme/gptme/commit/9795d570247c8429286956b0ac80044bfde19f05))
+ - fix(models): start with only a Requesty key ([#7515](https://github.com/gptme/gptme/issues/7515)) ([`f267bd62e`](https://github.com/gptme/gptme/commit/f267bd62e1e01dd3ea2617edaec45b6ae20e4644))
+ - fix(util): question an answer that rests on a picture a text-only model never got ([#7506](https://github.com/gptme/gptme/issues/7506)) ([`f0c74c29c`](https://github.com/gptme/gptme/commit/f0c74c29c84e659df906c7aadaf44819e391d5dc))
+ - fix(ipython): keep gptme's own packages ahead of the project venv ([#6706](https://github.com/gptme/gptme/issues/6706)) ([`542d4c13b`](https://github.com/gptme/gptme/commit/542d4c13b798f703357b1ef92509176908488375))
+ - fix(webui): handle non-JSON error responses in workspaceApi ([#7508](https://github.com/gptme/gptme/issues/7508)) ([`9e56a6b60`](https://github.com/gptme/gptme/commit/9e56a6b602a21048fb30ef889bcf80b5077d79d4))
+ - fix(browser): handle null repositoryTopics from gh repo view ([#7510](https://github.com/gptme/gptme/issues/7510)) ([`7f961300f`](https://github.com/gptme/gptme/commit/7f961300ff730596e38675623a58132153937a74))
+ - fix(webui): retry a lost steer before sending the same text while idle ([#7474](https://github.com/gptme/gptme/issues/7474)) ([`713dc9468`](https://github.com/gptme/gptme/commit/713dc94688090b2c543a0fd513b2ad4d321645d8))
+ - fix(commands): a model switch keeps the gptme prompt next to the chat's own ([#7501](https://github.com/gptme/gptme/issues/7501)) ([`8a5a3e435`](https://github.com/gptme/gptme/commit/8a5a3e435699f35db69fea308157eeaad392d56c))
+ - fix(llm): guard non-dict JSON payloads in device-flow auth ([#7505](https://github.com/gptme/gptme/issues/7505)) ([`2ede93605`](https://github.com/gptme/gptme/commit/2ede93605163c5627a1fbf72842bf2dbeaaaf99c))
+ - fix(tests): avoid Windows MAX_PATH failures in dir_to_listing bounds tests ([#7500](https://github.com/gptme/gptme/issues/7500)) ([`77113b840`](https://github.com/gptme/gptme/commit/77113b84054c547f408dcea4a3ea7ec52a0cd83f))
+ - fix(context): do not attach @path inside a tilde-fenced block ([#7434](https://github.com/gptme/gptme/issues/7434)) ([`c722423e9`](https://github.com/gptme/gptme/commit/c722423e9bc2e2e345d66dff0e8a306e72331015))
+ - fix(cli): escape dynamic values before rendering Rich markup ([#7503](https://github.com/gptme/gptme/issues/7503)) ([`f4f0c94a9`](https://github.com/gptme/gptme/commit/f4f0c94a9b4111310dd5e51368c108449c88aa54))
+ - fix(llm): send DeepSeek reasoning back on every assistant turn, not only tool calls ([#7504](https://github.com/gptme/gptme/issues/7504)) ([`47ccfef37`](https://github.com/gptme/gptme/commit/47ccfef373285d2f715ae76db33e1fdee8d67c97))
+ - fix: notice a JSON result that no tool returned when most of its lines are real ([#7481](https://github.com/gptme/gptme/issues/7481)) ([`322f53954`](https://github.com/gptme/gptme/commit/322f53954fc2e3b897a0ea206f92aad9c5223324))
+ - fix(logmanager): deleting a conversation keeps the files of forks made before [#7424](https://github.com/gptme/gptme/issues/7424) ([#7472](https://github.com/gptme/gptme/issues/7472)) ([`f9c71d396`](https://github.com/gptme/gptme/commit/f9c71d3960351679e723e0c7e2a4d3cdf0956fe1))
+ - fix(shell): show the timeout left when a command moves to the background ([#7490](https://github.com/gptme/gptme/issues/7490)) ([`388663685`](https://github.com/gptme/gptme/commit/388663685f2cef2ce511e86729e3377f87140195))
+ - fix(cli): GPTME_AGENT_PROFILE instructions are sent on one resume only ([#7477](https://github.com/gptme/gptme/issues/7477)) ([`618138915`](https://github.com/gptme/gptme/commit/618138915f728105bc9bd8dad157de1d50db5d25))
+ - fix(shell): harden substitution parsing in the self-kill check ([#7473](https://github.com/gptme/gptme/issues/7473)) ([`e82ec6ef0`](https://github.com/gptme/gptme/commit/e82ec6ef089335a91c758abc27dfa32cd3e6c399))
+ - fix(gh): handle null JSON fields in get_github_pr_content ([#7491](https://github.com/gptme/gptme/issues/7491)) ([`fe0068257`](https://github.com/gptme/gptme/commit/fe0068257ee21901aefd1d4698900acc808c81c1))
+ - fix(llm): guard non-dict JSON error payloads in API key validation ([#7495](https://github.com/gptme/gptme/issues/7495)) ([`ad24899fc`](https://github.com/gptme/gptme/commit/ad24899fc178efc833afb4d8d6c735aa9d511a14))
+ - fix(tools): keep the content of XML tool calls as written ([#7488](https://github.com/gptme/gptme/issues/7488)) ([`02a0f6005`](https://github.com/gptme/gptme/commit/02a0f60059f77ec84b4de0d8eeed5a9db486b8c1))
+ - fix(openai-subscription): stop a subagent's request at its max_time ([#7471](https://github.com/gptme/gptme/issues/7471)) ([`af6b9953a`](https://github.com/gptme/gptme/commit/af6b9953ae9a74fea361929056761ca9df8dfd73))
+ - fix(mcp): handle null transport in registry package metadata ([#7492](https://github.com/gptme/gptme/issues/7492)) ([`94310e846`](https://github.com/gptme/gptme/commit/94310e846edaf1c14f19364c0dcc70ae85d55d9c))
+ - fix(hooks): screen ipython output for prompt injection ([#7485](https://github.com/gptme/gptme/issues/7485)) ([`09649fa9c`](https://github.com/gptme/gptme/commit/09649fa9c3f5eefe4fb164c57ad4619bd0ab6d2d))
+ - fix(llm): reject failed non-streaming Responses API results ([#6619](https://github.com/gptme/gptme/issues/6619)) ([`73f3a8ba4`](https://github.com/gptme/gptme/commit/73f3a8ba40b0ecacf0b5dcce048ecdd4f2c26225))
+ - fix(shell): say which background jobs quitting stops ([#7487](https://github.com/gptme/gptme/issues/7487)) ([`48294c0b9`](https://github.com/gptme/gptme/commit/48294c0b9bfa4f6f82cefc3f728dfce70ed60279))
+ - fix(mcp): decline field-less elicitation unless the user explicitly confirms ([#7211](https://github.com/gptme/gptme/issues/7211)) ([`ac644b2fa`](https://github.com/gptme/gptme/commit/ac644b2fa69557c58b0f956b64f7c70684692279))
+ - fix(tauri): point latest.json at github.com download URLs, not api.github.com ([#7201](https://github.com/gptme/gptme/issues/7201)) ([`0885e48e9`](https://github.com/gptme/gptme/commit/0885e48e9d5b3543810524dfce7fc2aee57d6e01))
+ - fix(mcp): start a project's server in the conversation's workspace ([#7475](https://github.com/gptme/gptme/issues/7475)) ([`7e42a21f9`](https://github.com/gptme/gptme/commit/7e42a21f9a86715a78cc6cf54527777030066386))
+ - fix(acp): handle bare slash prompt without IndexError ([#7480](https://github.com/gptme/gptme/issues/7480)) ([`d31a317d9`](https://github.com/gptme/gptme/commit/d31a317d985030567d93370c3d47f6ff2c58d152))
+ - fix(util): escape dynamic values in profile Rich markup ([#7479](https://github.com/gptme/gptme/issues/7479)) ([`dd4f3fc93`](https://github.com/gptme/gptme/commit/dd4f3fc933ff3fdec4782848a140c5c7c06ba4bd))
+ - fix(guards): harden parsing of redirects ([#7436](https://github.com/gptme/gptme/issues/7436)) ([`1fe60c1a1`](https://github.com/gptme/gptme/commit/1fe60c1a11fd75f7f671affb89511d454e7d624e))
+ - fix(cli): GPTME_TOOL_FORMAT and exported tools no longer change a resumed conversation for good ([#7466](https://github.com/gptme/gptme/issues/7466)) ([`095e4cee8`](https://github.com/gptme/gptme/commit/095e4cee8558829cd91b511f5567dff2044227e2))
+ - fix(chats): include the requested start date in daily stats ([#7464](https://github.com/gptme/gptme/issues/7464)) ([`447007650`](https://github.com/gptme/gptme/commit/447007650285dfbd65e0e487bb5da56daa4804f9))
+ - fix(release): count the wait from publishedAt, not the tagged commit's date ([#7465](https://github.com/gptme/gptme/issues/7465)) ([`80d065264`](https://github.com/gptme/gptme/commit/80d065264fe58a8ec31fa875824672a76b290412))
+ - fix(subagent): Stop reaches a nested sub-agent that is running Python ([#7459](https://github.com/gptme/gptme/issues/7459)) ([`c1c0a6ba1`](https://github.com/gptme/gptme/commit/c1c0a6ba13db61693165cf1eaf876c705886bdd6))
+ - fix(cli): preserve resume prompt state across config reloads during init ([#6978](https://github.com/gptme/gptme/issues/6978)) ([`79372032b`](https://github.com/gptme/gptme/commit/79372032bc149781bf1a0f437273ef481732e95c))
+ - fix(webui): preserve the server when returning to Chat without URLSearchParams.size ([#7462](https://github.com/gptme/gptme/issues/7462)) ([`71365f2c3`](https://github.com/gptme/gptme/commit/71365f2c3e383e3a8bd642dbae3ff0b75cde1249))
+ - fix(openai-subscription): send the model its own reasoning back between tool calls ([#7463](https://github.com/gptme/gptme/issues/7463)) ([`477d69af1`](https://github.com/gptme/gptme/commit/477d69af124257bb9dfc1c0b175f603ba164382f))
+ - fix(server): say which background jobs a restart ended ([#7455](https://github.com/gptme/gptme/issues/7455)) ([`97d6826ca`](https://github.com/gptme/gptme/commit/97d6826ca59689ff3a8e0980a774e1186eed9824))
+ - fix(cli): a resumed conversation uses its own workspace's gptme.toml ([#7448](https://github.com/gptme/gptme/issues/7448)) ([`2e8b05519`](https://github.com/gptme/gptme/commit/2e8b05519a61f7edf2906ec49ee2a1e54c79fb79))
+ - fix(shell): one list of gptme's login files for every secret-path check ([#7458](https://github.com/gptme/gptme/issues/7458)) ([`fe345bf8b`](https://github.com/gptme/gptme/commit/fe345bf8b5bfc65296120ce963b37754ba228292))
+ - fix(guardrails): decode ANSI-C and locale strings in word normalizer ([#6643](https://github.com/gptme/gptme/issues/6643)) ([`682497018`](https://github.com/gptme/gptme/commit/68249701826803ff389ae4b07d0e31a93ede0f4b))
+ - fix(windows): use forward slashes in directory listings and fix 7 context tests ([#7444](https://github.com/gptme/gptme/issues/7444)) ([`6b0c4eda8`](https://github.com/gptme/gptme/commit/6b0c4eda83a089abb76048308d8f8882f8d3a05e))
+ - fix(shell): refuse a brace command word inside $(...) in the self-kill check ([#6950](https://github.com/gptme/gptme/issues/6950)) ([`a0cae5fb8`](https://github.com/gptme/gptme/commit/a0cae5fb8a35dbacfecae8f0fe52aa5e0a730848))
+ - fix(desktop): redact the sign-in code from deep-link log lines ([#7461](https://github.com/gptme/gptme/issues/7461)) ([`57f10c7a4`](https://github.com/gptme/gptme/commit/57f10c7a42cb8b15f4e2dec46785c0724c0a3a34))
+ - fix(server): harden A2A peer isolation follow-ups ([#7341](https://github.com/gptme/gptme/issues/7341)) ([`007409ffc`](https://github.com/gptme/gptme/commit/007409ffc01d930150faccd0fe52decaa81d7c2f))
+ - fix(webui): the chat list shows a new chat whose folder was typed with ~ or is a link ([#7460](https://github.com/gptme/gptme/issues/7460)) ([`b84f97296`](https://github.com/gptme/gptme/commit/b84f97296ed039f8e1eb9d9139a2485e4c4210c1))
+ - fix(webui): say why nothing arrives: a stopped server in the extension, a proxy that holds replies back ([#7395](https://github.com/gptme/gptme/issues/7395)) ([`2b14e4899`](https://github.com/gptme/gptme/commit/2b14e489970bb26e8e6846d8245c85f7a85eb9ed))
+ - fix(server): the web chat answers in Markdown, not in HTML source ([#7457](https://github.com/gptme/gptme/issues/7457)) ([`6a60d5564`](https://github.com/gptme/gptme/commit/6a60d5564f8245d1f9622d71bb68512364edabb4))
+ - fix(service): keep every OnCalendar line on init --force ([#7451](https://github.com/gptme/gptme/issues/7451)) ([`66281473e`](https://github.com/gptme/gptme/commit/66281473e9714827bb13c9e8d94a13cdec238918))
+ - fix(cli): GPTME_MODEL no longer replaces a resumed conversation's saved model ([#7446](https://github.com/gptme/gptme/issues/7446)) ([`c19daf329`](https://github.com/gptme/gptme/commit/c19daf32968044b2f7515cf9bd3a4014d2ebea18))
+ - fix(llm): exclude Azure GPT-3.5 aliases from verbosity ([#7450](https://github.com/gptme/gptme/issues/7450)) ([`752f23e29`](https://github.com/gptme/gptme/commit/752f23e293acebdf7396e3ae84252187f662f43d))
+ - fix(desktop): signing in works without a desktop environment ([#7456](https://github.com/gptme/gptme/issues/7456)) ([`b4c05c406`](https://github.com/gptme/gptme/commit/b4c05c40677cef2356da10778991d4ed947e2591))
+ - fix(guards): refuse a secret file named behind key=, @ or < ([#7426](https://github.com/gptme/gptme/issues/7426)) ([`3e2cc06bc`](https://github.com/gptme/gptme/commit/3e2cc06bccad34531a92a722d01c84c1aa7642e3))
+ - fix(context): read malformed selector metadata safely and escape spaced closing tags ([#7437](https://github.com/gptme/gptme/issues/7437)) ([`6b32f71f8`](https://github.com/gptme/gptme/commit/6b32f71f801e09271472cddcb3b26a2f9b5a52f4))
+ - fix(server): deleting a conversation no longer deletes the files of its forks ([#7424](https://github.com/gptme/gptme/issues/7424)) ([`2596e166b`](https://github.com/gptme/gptme/commit/2596e166bf760d668c511d24246f6a459bd29cf0))
+ - fix(subagent): enforce --allow-hosts in thread-mode subagents ([#6734](https://github.com/gptme/gptme/issues/6734)) ([`1ba162760`](https://github.com/gptme/gptme/commit/1ba1627603f24bddd22594aa63f2c33d2a51f065))
+ - fix(webui): a held Enter key approves one tool, not every tool that follows ([#7447](https://github.com/gptme/gptme/issues/7447)) ([`9d9e98d5d`](https://github.com/gptme/gptme/commit/9d9e98d5d4b01183c5aa40374775fceb6eebef1b))
+ - fix(release): sign the libraries inside the Mac app's server ([#7443](https://github.com/gptme/gptme/issues/7443)) ([`bcc653a4a`](https://github.com/gptme/gptme/commit/bcc653a4a515dbebc7f6d3231035fb4c244f6a85))
+ - fix(onboard): do not treat configured model as provider credentials ([#7432](https://github.com/gptme/gptme/issues/7432)) ([`e6349df63`](https://github.com/gptme/gptme/commit/e6349df638f523771b39b8fca2d987de3b484f8c))
+ - fix(watch): watch tmux reads only the session it was given ([#7435](https://github.com/gptme/gptme/issues/7435)) ([`b3fb2ab44`](https://github.com/gptme/gptme/commit/b3fb2ab444e54989b2b4310b2ede46d27c005a11))
+ - fix(llm): preserve plugin model pricing in usage estimates ([#5629](https://github.com/gptme/gptme/issues/5629)) ([`635b2b1b2`](https://github.com/gptme/gptme/commit/635b2b1b2f00d2e18a8418f1ea7d849299b70e82))
+ - fix: skip a .env file that cannot be read instead of failing to start ([#7441](https://github.com/gptme/gptme/issues/7441)) ([`5fb2bb7f7`](https://github.com/gptme/gptme/commit/5fb2bb7f7405842b8b2b7800f15be7e02353ff31))
+ - fix(cli): refuse gptme-init options that --template would ignore ([#7440](https://github.com/gptme/gptme/issues/7440)) ([`3396774fa`](https://github.com/gptme/gptme/commit/3396774fa63ce02480443d76ec8f38e8aafe24e0))
+ - fix(context): count application/* text attachments against the size budget ([#7428](https://github.com/gptme/gptme/issues/7428)) ([`19b14e91d`](https://github.com/gptme/gptme/commit/19b14e91dd30c185358d3c945517e62f33f9994d))
+ - fix(llm): keep "@" in model ids outside OpenRouter ([#7427](https://github.com/gptme/gptme/issues/7427)) ([`80bc48e32`](https://github.com/gptme/gptme/commit/80bc48e3293b91d27d462d10b7a651c3bebf2bea))
+ - fix(llm): recover terminal Responses messages after reasoning-only deltas ([#7330](https://github.com/gptme/gptme/issues/7330)) ([`ad3b15675`](https://github.com/gptme/gptme/commit/ad3b1567534b9d96d5fb679e0a9e5d2ca9071363))
+ - fix(lessons): validate effectiveness arm counters before scoring ([#7297](https://github.com/gptme/gptme/issues/7297)) ([`74b12a0ba`](https://github.com/gptme/gptme/commit/74b12a0babbb0e131e5e5fb6447a3ee2c0473841))
+ - fix(webui): the chat works without a mouse, and a screen reader hears the answer ([#7331](https://github.com/gptme/gptme/issues/7331)) ([`b4ebe78dd`](https://github.com/gptme/gptme/commit/b4ebe78dd5492fcd7b8dd29d5315b5a48e571b0c))
+ - fix(config): the model reported as the new default is used by the next start ([#7433](https://github.com/gptme/gptme/issues/7433)) ([`f18400ce6`](https://github.com/gptme/gptme/commit/f18400ce6ecf5e521cd4cef0277f74bcbf1dedab))
+ - fix(cli): let --[no-]prune-tool-output override PRUNE_TOOL_OUTPUT env var ([#7438](https://github.com/gptme/gptme/issues/7438)) ([`bd1fb9a94`](https://github.com/gptme/gptme/commit/bd1fb9a9425b01bac1437280b6543255740c48fc))
+ - fix(guards): fewer false refusals for piped commands in unread shell syntax ([#7310](https://github.com/gptme/gptme/issues/7310)) ([`f0a57b626`](https://github.com/gptme/gptme/commit/f0a57b6268e3e6666491542ca61b5ef2ba044c84))
+ - fix(server): use the chat's model after Confirm and record Skip as the call's result ([#7425](https://github.com/gptme/gptme/issues/7425)) ([`942b8c813`](https://github.com/gptme/gptme/commit/942b8c8139f5e71f8308ea22744b1a5dd6e368e8))
+ - fix(llm): with a ChatGPT login, attached pictures reach the model ([#7391](https://github.com/gptme/gptme/issues/7391)) ([`b897b2b22`](https://github.com/gptme/gptme/commit/b897b2b22da854597d5b5aecd1dde8d21e6b97db))
+ - fix(service): preserve schedule and work-dir on init --force ([#7430](https://github.com/gptme/gptme/issues/7430)) ([`720ca6bff`](https://github.com/gptme/gptme/commit/720ca6bff0848da820265a0d50204e6bdcc91eb5))
+ - fix(llm): apply OPENAI_VERBOSITY to GPT-6+ models ([#7429](https://github.com/gptme/gptme/issues/7429)) ([`b3febd159`](https://github.com/gptme/gptme/commit/b3febd15982bbcc1c9ccc6737d4de13d2a497e5a))
+ - fix(guards): scan operands hoisted into redirect and heredoc nodes ([#7408](https://github.com/gptme/gptme/issues/7408)) ([`13a994744`](https://github.com/gptme/gptme/commit/13a994744a29f7c5c48d78fbb14a727097ebeb8f))
+ - fix(guards): do not read a wrapper's own options as script operands ([#7405](https://github.com/gptme/gptme/issues/7405)) ([`507ec1e59`](https://github.com/gptme/gptme/commit/507ec1e596b9887b1b2d349887960aabf8e04e3b))
+ - fix(webui): open live_app previews through a ticket, and document a Vite setup that works ([#7407](https://github.com/gptme/gptme/issues/7407)) ([`e1e8ead70`](https://github.com/gptme/gptme/commit/e1e8ead707fc911614a91d00f2378d0370bb08b2))
+ - fix: clear lost /step red row on reply, and file_history before init_tools / after pre-commit ([#7393](https://github.com/gptme/gptme/issues/7393)) ([`86b7cf986`](https://github.com/gptme/gptme/commit/86b7cf986acb770c71f61f3521bf56913836fa82))
+ - fix(models): stop offering OpenAI models that are already switched off ([#7344](https://github.com/gptme/gptme/issues/7344)) ([`d7ca750d8`](https://github.com/gptme/gptme/commit/d7ca750d8105bb8c3067b29b12875467ace27386))
+ - fix(guards): process and cgroup statistics are not secret access either ([#7373](https://github.com/gptme/gptme/issues/7373)) ([`4256acd85`](https://github.com/gptme/gptme/commit/4256acd85c72cb11d666217e322cf29682eb6a24))
+ - fix(webui): "I configured a provider" restarts the app's server, and says so when there still is none ([#7402](https://github.com/gptme/gptme/issues/7402)) ([`89a9c4a0e`](https://github.com/gptme/gptme/commit/89a9c4a0e0876214e4dccaaad39670a889d13b5c))
+ - fix(webui): tell a message from the same words sent by another window ([#7401](https://github.com/gptme/gptme/issues/7401)) ([`b210b8f3a`](https://github.com/gptme/gptme/commit/b210b8f3ae43d8dbe926596d598f092c4053261d))
+ - fix: say when a restart ended a command, and don't send an added message twice ([#7338](https://github.com/gptme/gptme/issues/7338)) ([`52ae37e6c`](https://github.com/gptme/gptme/commit/52ae37e6c0d4980c3fde10b21b2f5fc63591de34))
+ - fix(tui): the first letter of a message no longer answers an open dialog ([#7397](https://github.com/gptme/gptme/issues/7397)) ([`b8ef30e3d`](https://github.com/gptme/gptme/commit/b8ef30e3d2f8282cdcdb1d080b1ecbf2ccd071f5))
+ - fix(webui): attached pictures and downloads fail on a server that needs a token ([#7394](https://github.com/gptme/gptme/issues/7394)) ([`9c7fc5523`](https://github.com/gptme/gptme/commit/9c7fc5523113221204fe5e9aba6cb17091b46f12))
+ - fix(subagent): Stop and Ctrl+C also stop the turn's sub-agents ([#7320](https://github.com/gptme/gptme/issues/7320)) ([`a3520546f`](https://github.com/gptme/gptme/commit/a3520546fd467d321aa47233fe39ef67c12d1575))
+ - fix(cli): say when an attached name matches no file ([#7392](https://github.com/gptme/gptme/issues/7392)) ([`2ee8d3a3c`](https://github.com/gptme/gptme/commit/2ee8d3a3c03cc2948f395511e9c48a0900e8ff68))
+ - fix(webui): say what a malformed server address looks like instead of the browser's URL error ([#7135](https://github.com/gptme/gptme/issues/7135)) ([`5d8f330df`](https://github.com/gptme/gptme/commit/5d8f330df7904bc11f96a921b0b8932217c95ee2))
+ - fix(tui): the approval dialog shows the whole command, or lets you scroll to its end ([#7362](https://github.com/gptme/gptme/issues/7362)) ([`0172196bd`](https://github.com/gptme/gptme/commit/0172196bdb9e7f4b11386424d9b59bddc9d9de9c))
+ - fix(guardrails): scan sudo assignments in place ([#6621](https://github.com/gptme/gptme/issues/6621)) ([`2a0847148`](https://github.com/gptme/gptme/commit/2a0847148e127245207594bff59e14066ad5cda0))
+ - fix(guardrails): truncate ANSI-C shell names at NUL; check compound stdin consumers ([#6559](https://github.com/gptme/gptme/issues/6559)) ([`44e58201c`](https://github.com/gptme/gptme/commit/44e58201c5183c3bfe873ed6476911189a7b4caa))
+ - fix(context): fix compression and task classification bugs from [#5175](https://github.com/gptme/gptme/issues/5175) (items 12-14) ([#6779](https://github.com/gptme/gptme/issues/6779)) ([`a5d321a61`](https://github.com/gptme/gptme/commit/a5d321a6162e8b918c66df69a4648193b373f73b))
+ - fix(cli): read piped stdin incrementally until EOF ([#5142](https://github.com/gptme/gptme/issues/5142)) ([`b53c74251`](https://github.com/gptme/gptme/commit/b53c742513e31903fb260d61871e982f543218f1))
+ - fix(guardrails): share the secret-reach scan budget per glob match ([#6626](https://github.com/gptme/gptme/issues/6626)) ([`cda486e33`](https://github.com/gptme/gptme/commit/cda486e3366340971ac8489a44e7e6ef9dfc6590))
+ - fix(server): reuse the guardrails secret census when auto-approving reads ([#6833](https://github.com/gptme/gptme/issues/6833)) ([`3ead5b34f`](https://github.com/gptme/gptme/commit/3ead5b34fc38a8d4c8b51746fde1cabe153e2ae0))
+ - fix: validate chat.name is a string in ChatConfig.from_dict ([#6317](https://github.com/gptme/gptme/issues/6317)) ([`b31e6248c`](https://github.com/gptme/gptme/commit/b31e6248c834bb5a7e9872dc3fffd5a393403deb))
+ - fix(context): apply incremental compression threshold in UTF-8 bytes ([#6343](https://github.com/gptme/gptme/issues/6343)) ([`f76ed6dd2`](https://github.com/gptme/gptme/commit/f76ed6dd2b05f18081ec7f26ad8ab20d9809b882))
+ - fix(tmux): act only on the session that was named ([#7175](https://github.com/gptme/gptme/issues/7175)) ([`2f6c10bcc`](https://github.com/gptme/gptme/commit/2f6c10bccd7d9320eb41dacac3998f009536c45a))
+ - fix(lessons): match every file type a Cursor rule names ([#7176](https://github.com/gptme/gptme/issues/7176)) ([`44d6bf517`](https://github.com/gptme/gptme/commit/44d6bf517f8763a7a48f16794cf0b6809fbb7c68))
+ - fix(shell): stop auto-approving reads of .env and other secret file names ([#6742](https://github.com/gptme/gptme/issues/6742)) ([`abecef5a6`](https://github.com/gptme/gptme/commit/abecef5a634c5053789df3d907e5f3b6e8b44756))
+ - fix(checkpoint,autocommit): read git output as UTF-8, not the machine locale ([#7371](https://github.com/gptme/gptme/issues/7371)) ([`02dd17e8f`](https://github.com/gptme/gptme/commit/02dd17e8f270e78fd420a7400f61cf5fc5e64e44))
+ - fix(server,webui): a subscription sign-in can be cancelled ([#7234](https://github.com/gptme/gptme/issues/7234)) ([`8b5aad0d0`](https://github.com/gptme/gptme/commit/8b5aad0d0cfc0350aaf94df163b6677399c5cdd7))
+ - fix(server): show noVNC in the computer panel when login is on ([#7295](https://github.com/gptme/gptme/issues/7295)) ([`13887088d`](https://github.com/gptme/gptme/commit/13887088df003981612a47cfceee5aeea8722a5f))
+ - fix(hooks): screen tmux and watch outputs for prompt injection ([#6832](https://github.com/gptme/gptme/issues/6832)) ([`0d87aa651`](https://github.com/gptme/gptme/commit/0d87aa651dd79897c07560b4d8498cd10f9c6982))
+ - fix(guards): refuse secrets read back through shell positional parameters ([#6812](https://github.com/gptme/gptme/issues/6812)) ([`3ef7d0d12`](https://github.com/gptme/gptme/commit/3ef7d0d1272a1e73b8d5e82c8b2001f7717a2f9d))
+ - fix(cli): no empty menu or ghost conversation on the first start ([#7150](https://github.com/gptme/gptme/issues/7150)) ([`7c587f2f2`](https://github.com/gptme/gptme/commit/7c587f2f2c8d485f0915e92706cdccad757d7c15))
+ - fix(hooks): a path named gptme on a command line is not a parallel agent ([#7324](https://github.com/gptme/gptme/issues/7324)) ([`cd4876024`](https://github.com/gptme/gptme/commit/cd4876024a51b47d883e2cd2aac3779fdb1d657f))
+
+</p>
+</details>
+
+### 🔨 Misc (24)
+<details><summary>Click to expand</summary>
+<p>
+
+ - chore: bump version to 0.41.2 ([`v0.41.2`](https://github.com/gptme/gptme/tree/v0.41.2))
+ - docs(cloud): private repositories work with your own token; only the managed connection is missing ([#7625](https://github.com/gptme/gptme/issues/7625)) ([`1811d8a7a`](https://github.com/gptme/gptme/commit/1811d8a7a672d3ac6e6f00470bd4a72715eb2fca))
+ - docs(server): document exact editable-tool allowlist in ToolConfirmRequest ([#7631](https://github.com/gptme/gptme/issues/7631)) ([`16230e605`](https://github.com/gptme/gptme/commit/16230e605e9a972b51bb2fde5ffc40444645efcb))
+ - test(agent): keep the GitHub template clone out of required checks ([#7604](https://github.com/gptme/gptme/issues/7604)) ([`650ac050c`](https://github.com/gptme/gptme/commit/650ac050c69b49bfc249fdc29bea771a505fca31))
+ - test(browser): cover the PDF-from-page-load path without a browser ([#7602](https://github.com/gptme/gptme/issues/7602)) ([`1c52b1900`](https://github.com/gptme/gptme/commit/1c52b19006caf7a6988b5bcb97855a9992a58b5c))
+ - test: server config and uv kernel tests pass without a network ([#7603](https://github.com/gptme/gptme/issues/7603)) ([`7ddd56fa6`](https://github.com/gptme/gptme/commit/7ddd56fa679a928cdbae663104e9ce5b4fdba36e))
+ - perf(redact): don't stall on a long word that repeats a secret keyword ([#7601](https://github.com/gptme/gptme/issues/7601)) ([`2c28ee306`](https://github.com/gptme/gptme/commit/2c28ee306aae1f49b2b42f45f1c92284f64e06eb))
+ - docs(changelog): add the release notes for v0.40.0 to v0.41.1 ([#7059](https://github.com/gptme/gptme/issues/7059)) ([`cdecd05e0`](https://github.com/gptme/gptme/commit/cdecd05e030832ef60d39c8aec7a872ab23c5b5c))
+ - test(server): wait for a correction's continuation step before the test ends ([#7543](https://github.com/gptme/gptme/issues/7543)) ([`cbaacadb6`](https://github.com/gptme/gptme/commit/cbaacadb61810f3b6dc421cc49cc2ef9a5a27bbc))
+ - test(tui): wait for the contents of the approval dialog ([#7531](https://github.com/gptme/gptme/issues/7531)) ([`37eb5f1f4`](https://github.com/gptme/gptme/commit/37eb5f1f4a408eb3ec037cbec34e8334c3ab8bc1))
+ - perf(chats): read the workspace links once per clean-up run, not once per deleted chat ([#7507](https://github.com/gptme/gptme/issues/7507)) ([`d9bae6f0a`](https://github.com/gptme/gptme/commit/d9bae6f0a432a8881d13a0cb7dbbe07c151e845f))
+ - docs(tools): use tools in the --tools examples that a normal install has ([#7524](https://github.com/gptme/gptme/issues/7524)) ([`205c6076d`](https://github.com/gptme/gptme/commit/205c6076de122724a119c8347785b286058ebcef))
+ - test(doctor): let the validator mock return a tuple like the real one ([#7497](https://github.com/gptme/gptme/issues/7497)) ([`980190626`](https://github.com/gptme/gptme/commit/980190626c788586fa6415bef889d2df0e38899d))
+ - test(context): pin the accepted zip MIME types and the Type line ([#7499](https://github.com/gptme/gptme/issues/7499)) ([`1fa011630`](https://github.com/gptme/gptme/commit/1fa011630bf4cab45a6ac5ff0462c3655f6d88b7))
+ - test(subagent): pin Stop reaching a child that holds the in-process cwd lock ([#7483](https://github.com/gptme/gptme/issues/7483)) ([`9b6a66ffe`](https://github.com/gptme/gptme/commit/9b6a66ffe197d3f369eb41a9084f17cb23d6b728))
+ - test(interrupt): use real Ctrl+C in main-thread stop tests ([#7489](https://github.com/gptme/gptme/issues/7489)) ([`74a9f8a27`](https://github.com/gptme/gptme/commit/74a9f8a27e5ab541c74f0b76c44c72467be0fb1f))
+ - perf(guards): harden the guard parsing for long commands ([#7478](https://github.com/gptme/gptme/issues/7478)) ([`b02de613b`](https://github.com/gptme/gptme/commit/b02de613b0f358fa33289983e061bf0fa538c44e))
+ - docs: say that MCP hints are the server's claim and that guards only warn by default ([#7469](https://github.com/gptme/gptme/issues/7469)) ([`be49a3c18`](https://github.com/gptme/gptme/commit/be49a3c186bcfea16f4be8cd6976d6708566cf97))
+ - docs(server): say that A2A always needs the bearer token ([#7468](https://github.com/gptme/gptme/issues/7468)) ([`57441dede`](https://github.com/gptme/gptme/commit/57441dedef0abcd9643c0949c6496a6b65dc6007))
+ - perf(guards): find guard plugins without reading every installed distribution ([#7452](https://github.com/gptme/gptme/issues/7452)) ([`c7c04dc0f`](https://github.com/gptme/gptme/commit/c7c04dc0f723816f727bba76fc01b75f1c38deca))
+ - refactor(webui): move paging of older messages out of useConversation ([#7449](https://github.com/gptme/gptme/issues/7449)) ([`56f29f178`](https://github.com/gptme/gptme/commit/56f29f17865797e51d6ca3e2f192023a2e5dfc3f))
+ - Docs: explain hosted Chromium endpoints and HTML conversion ([#5971](https://github.com/gptme/gptme/issues/5971)) ([`c74593534`](https://github.com/gptme/gptme/commit/c74593534531a5accf643d84322f708f4e966ae9))
+ - perf(logmanager): parse sibling branches, archives and views on first use ([#7043](https://github.com/gptme/gptme/issues/7043)) ([`22b9838c2`](https://github.com/gptme/gptme/commit/22b9838c2c6045318b7a4be297af2de98028ec79))
+ - Partial fix for [#5233](https://github.com/gptme/gptme/issues/5233), row 4 ([#5668](https://github.com/gptme/gptme/issues/5668)) ([`c4ea0d349`](https://github.com/gptme/gptme/commit/c4ea0d34915d400cf6486cdadb3fc68f4b8fcf9e))
+
+</p>
+</details>
+
+**Full Changelog**: https://github.com/gptme/gptme/compare/8b11dfa27c7b791a7f5cefd747d138165c315859...v0.41.2
 
 
 # v0.5.0
