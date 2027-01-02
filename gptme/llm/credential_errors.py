@@ -236,6 +236,9 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 # The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
 
+# Shorter keys are only taken out where they stand alone.
+_SHORT_KEY = 8
+
 
 def _spellings(key: str) -> set[str]:
     """The ways a server or an SDK can write *key* back into a message.
@@ -266,7 +269,11 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
     spellings = {spelling for key in secrets for spelling in _spellings(key)}
     for key in sorted(spellings, key=len, reverse=True):
-        text = text.replace(key, "[REDACTED]")
+        if len(key) < _SHORT_KEY:
+            # A made-up key for a local server ("x") is part of ordinary words.
+            text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
+        else:
+            text = text.replace(key, "[REDACTED]")
         # ``_reason_in_body`` cuts a long text, which can leave the start of the key
         for length in range(len(key) - 1, 0, -1):
             if text.endswith(f"{key[:length]}…"):
@@ -292,6 +299,15 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     )
     return redact_keys(
         text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
+    )
+
+
+def _provider_text(error: BaseException) -> str:
+    """What the provider said, without the key: some servers repeat it."""
+    return without_sent_key(
+        _describe_serialized_body(error) or str(error),
+        getattr(error, PROVIDER_ATTR, ""),
+        error,
     )
 
 
@@ -440,7 +456,7 @@ def describe_missing_model(error: BaseException) -> str | None:
     advice = (
         f"{provider} may have retired {name}, or your account can't use it. "
         f"Choose another model, {example} (/model in a chat, -m at the start).\n"
-        f"{_describe_serialized_body(error) or text}"
+        f"{_provider_text(error)}"
     )
     config = get_config()
     saved = config.user.models.default or config.get_env("MODEL")
@@ -465,7 +481,7 @@ def describe_out_of_memory(error: BaseException) -> str | None:
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
         "own instructions need about 11000 tokens of it.\n"
-        f"{_describe_serialized_body(error) or error}"
+        f"{_provider_text(error)}"
     )
 
 
@@ -477,6 +493,5 @@ def describe_provider_failure(error: BaseException) -> str:
         or describe_rejected_credentials(error)
         or describe_missing_model(error)
         or describe_out_of_memory(error)
-        or _describe_serialized_body(error)
-        or str(error)
+        or _provider_text(error)
     )

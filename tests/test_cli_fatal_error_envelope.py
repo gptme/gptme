@@ -1275,6 +1275,38 @@ def test_retired_model_with_a_config_broken_since_the_start(saved_model: Path) -
     assert text in message
 
 
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (400, "Bad request from key {key}: messages is empty"),
+        (500, "Internal error ({key})"),
+        (404, "The model `gpt-4o-mini` does not exist for {key}"),
+        (500, "requires more system memory than is available, key {key}"),
+    ],
+)
+def test_provider_text_is_shown_without_the_key(
+    saved_model: Path, status: int, text: str
+) -> None:
+    """A server can repeat the key in any error, not only when it refuses it."""
+    from gptme.llm.credential_errors import describe_provider_failure
+    from gptme.llm.sent_keys import SENT_KEYS_ATTR
+
+    key = "sk-test-0123456789abcdef"
+    error = _refused("openai/gpt-4o-mini", text.format(key=key), status)
+    setattr(error, SENT_KEYS_ATTR, [key])
+    message = describe_provider_failure(error)
+    assert key not in message
+    assert text.format(key="[REDACTED]") in message
+
+
+def test_a_made_up_short_key_does_not_garble_the_error() -> None:
+    """Local servers often get a dummy key, which ordinary words contain."""
+    from gptme.llm.credential_errors import redact_keys
+
+    assert redact_keys("context exceeded", ["x"]) == "context exceeded"
+    assert redact_keys("bad key: x.", ["x"]) == "bad key: [REDACTED]."
+
+
 @pytest.mark.parametrize("verbose", [False, True])
 def test_fatal_error_log_names_another_model(
     saved_model: Path, caplog: pytest.LogCaptureFixture, verbose: bool
