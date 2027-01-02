@@ -82,7 +82,7 @@ def get_request_input_limit(model: "ModelMeta") -> int:
 def get_context_budget(
     model_context: int,
     *,
-    max_output: int = _DEFAULT_MAX_OUTPUT,
+    max_output: int | None = None,
     headroom: int = _DEFAULT_HEADROOM,
     model_id: str | None = None,
     model_context_budget: float | int | None = None,
@@ -91,7 +91,8 @@ def get_context_budget(
 
     Args:
         model_context: The model's declared context window in tokens.
-        max_output: Model output allowance (default 8192). Without model_id,
+        max_output: Output allowance from the model's metadata; None if it names
+            none (reserves 8192, less on a small window). Without model_id,
             treated as a reservation and never reduced.
         headroom: Additional safety margin (default 1000).
         model_id: Fully-qualified model ID used for per-model config lookup.
@@ -102,6 +103,8 @@ def get_context_budget(
     """
     from ..config import get_config  # fmt: skip
 
+    declared_output = max_output or None
+    max_output = declared_output or _DEFAULT_MAX_OUTPUT
     cfg = get_config()
     request_output = cfg.chat.max_tokens if cfg.chat is not None else None
     if model_id is not None:
@@ -126,6 +129,13 @@ def get_context_budget(
             request_output is not None or leaves_no_input
         ) and max_output > model_context // 2:
             max_output = min(max_output, max(_DEFAULT_MAX_OUTPUT, model_context // 8))
+        # The default reserve is half of a 16k window. With no request cap to
+        # honour, reserve at most a quarter, as get_request_input_limit does:
+        # a budget below gptme's own instructions compacts after every answer.
+        # An allowance from the model's metadata is kept: the provider may use
+        # it in full.
+        if request_output is None and declared_output is None:
+            max_output = min(max_output, model_context // 4)
     if request_output is not None:
         max_output = max(max_output, request_output)
     safe_ceiling = model_context - max_output - headroom

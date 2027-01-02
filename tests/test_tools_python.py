@@ -99,6 +99,32 @@ def test_execute_python_exit_works_after_a_reset(inprocess):
     assert "AttributeError" not in output
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("start_method", ["spawn", "forkserver"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_process_pool_still_works_after_a_python_reset(
+    inprocess, monkeypatch, start_method, reset
+):
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    if start_method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{start_method} is unavailable")
+    # IPython installs its namespace as __main__; restore the host's on exit.
+    monkeypatch.setitem(sys.modules, "__main__", sys.modules["__main__"])
+    shell = _new_ipython()
+    monkeypatch.setattr("gptme.tools.python._ipython", shell)
+    try:
+        run("%reset -f" if reset else "1 + 1")
+        # Same real spawn path as eval's worker pool, after executing a cell.
+        with ProcessPoolExecutor(
+            1, mp_context=multiprocessing.get_context(start_method)
+        ) as executor:
+            assert executor.submit(os.getpid).result(timeout=30) != os.getpid()
+    finally:
+        close_conversation_ipython(shell)
+
+
 def test_execute_python_result_only():
     """When a cell only returns a value (no print), result should appear."""
     output = run("42")

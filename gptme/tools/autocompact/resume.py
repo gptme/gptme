@@ -4,6 +4,7 @@ Creates structured summaries of conversations using LLM, extracts
 context files, and manages conversation resumption.
 """
 
+import codecs
 import errno
 import logging
 import os
@@ -396,7 +397,18 @@ def _load_context_files(
 
         try:
             if full_path.exists() and full_path.is_file():
-                content = full_path.read_text(encoding="utf-8", errors="replace")
+                with full_path.open("rb") as f:
+                    start = f.read(8192)
+                encoding = "utf-8"
+                # UTF-32 first: its little-endian mark starts with UTF-16's.
+                if start.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+                    encoding = "utf-32"
+                elif start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                    encoding = "utf-16"
+                elif b"\0" in start:
+                    logger.info("Skipping binary context file: %s", file_path)
+                    continue
+                content = full_path.read_text(encoding=encoding, errors="replace")
 
                 # Truncate if too long
                 tokens = len_tokens(content, "gpt-4")
@@ -408,6 +420,16 @@ def _load_context_files(
                     for line in lines:
                         line_tokens = len_tokens(line, "gpt-4")
                         if current_tokens + line_tokens > max_tokens_per_file - 50:
+                            if line_tokens > max_tokens_per_file - 50:
+                                # No limit would fit this line whole (minified
+                                # code, one-line JSON): keep its beginning.
+                                line = _fit_prefix(
+                                    line,
+                                    max_tokens_per_file - 50 - current_tokens,
+                                    "gpt-4",
+                                )
+                                truncated_lines.append(line)
+                                current_tokens += len_tokens(line, "gpt-4")
                             truncated_lines.append(
                                 f"\n... (truncated, {tokens - current_tokens} tokens remaining)"
                             )
@@ -865,6 +887,7 @@ def _summarize_in_chunks(
     model: str,
     context_window: int,
     max_tokens: int,
+    compact_instructions: str | None = None,
 ) -> str | None:
     """Summarize ``msgs`` in fresh-context chunks that each fit the window.
 
@@ -874,7 +897,10 @@ def _summarize_in_chunks(
     summary. Returns None on any failure or empty chunk so the caller keeps the
     plain omission marker.
     """
-    request = Message("user", _CHUNK_SUMMARY_PROMPT)
+    prompt = _CHUNK_SUMMARY_PROMPT
+    if compact_instructions:
+        prompt += f"\n\nAdditional instructions:\n{compact_instructions}"
+    request = Message("user", prompt)
     chunk_budget = (
         context_window
         - SUMMARY_MAX_OUTPUT_TOKENS
@@ -1227,10 +1253,9 @@ def _apply_native_compaction(
     budget = None
     context = model_meta.context
     if isinstance(context, int) and context > 0:
-        output_reserve = model_meta.max_output or 8192
         budget = get_context_budget(
             context,
-            max_output=output_reserve,
+            max_output=model_meta.max_output,
             model_id=model_meta.full,
             model_context_budget=model_meta.context_budget,
         )
@@ -1519,6 +1544,7 @@ def _resume_via_llm(
                 summary_model.model,
                 context_window,
                 max_tokens,
+                compact_instructions,
             )
             if result is not None:
                 _chunks_used[0] = True
@@ -1740,7 +1766,7 @@ def _resume_via_llm(
     if model_meta and isinstance(model_meta.context, int) and model_meta.context > 0:
         budget = get_context_budget(
             model_meta.context,
-            max_output=model_meta.max_output or 8192,
+            max_output=model_meta.max_output,
             model_id=model_meta.full,
             model_context_budget=model_meta.context_budget,
         )
@@ -1866,7 +1892,7 @@ def _resume_via_llm(
         if len(loaded_files) > 5:
             files_loaded_str += f"  ... and {len(loaded_files) - 5} more\n"
     elif suggested_files:
-        files_loaded_str = f"• Suggested files not found: {len(suggested_files)}\n"
+        files_loaded_str = f"• Suggested files not loaded (missing, binary or not allowed): {len(suggested_files)}\n"
 
     view_note = ""
     if use_view_branch:
