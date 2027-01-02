@@ -2172,6 +2172,18 @@ def running_job_since(conversation_id: str) -> float | None:
     return max((job.start_time for job in jobs if job.is_running()), default=None)
 
 
+def conversations_with_running_jobs(started_after: float) -> set[str]:
+    """Conversations with a running job that was started after this time."""
+    with _job_lock:
+        groups = {cid: list(jobs.values()) for cid, jobs in _background_jobs.items()}
+    return {
+        cid
+        for cid, jobs in groups.items()
+        if cid is not None
+        and any(job.start_time > started_after and job.is_running() for job in jobs)
+    }
+
+
 def cleanup_finished_jobs() -> None:
     """Compatibility no-op: completed jobs remain available until session end."""
     return
@@ -2250,8 +2262,10 @@ def running_jobs(conversation_id: str) -> list[BackgroundJob]:
     return [job for job in jobs if job.is_running()]
 
 
-def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
-    """Say that quitting stopped these jobs.
+def jobs_ended_with_session(
+    jobs: list[BackgroundJob], *, idle_cleanup: bool = False
+) -> Message:
+    """Say that quitting, or a server closing an idle conversation, stopped these jobs.
 
     Whoever was told that an app "is running in the background" otherwise finds it
     gone, and neither they nor the model of the resumed conversation know why.
@@ -2262,11 +2276,17 @@ def jobs_ended_with_session(jobs: list[BackgroundJob]) -> Message:
         if len(command) > 200:
             command = command[:200] + " …"
         lines.append(f"- #{job.id}: {command}")
+    if idle_cleanup:
+        intro = "The server closed this idle conversation, which stopped"
+        hint = "Start them again if they are still needed."
+    else:
+        intro = "The gptme session ended, which stopped"
+        hint = (
+            "To keep something running after gptme exits, start it in another terminal."
+        )
     return Message(
         "system",
-        "The gptme session ended, which stopped these background shell jobs:\n\n"
-        + "\n".join(lines)
-        + "\n\nTo keep something running after gptme exits, start it in another terminal.",
+        f"{intro} these background shell jobs:\n\n" + "\n".join(lines) + f"\n\n{hint}",
         # Resuming the conversation waits for the user instead of answering this.
         metadata={"idle_notification": True},
     )
