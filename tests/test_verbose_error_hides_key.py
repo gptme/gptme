@@ -206,7 +206,7 @@ def test_message_is_left_out_when_the_check_for_the_key_fails(
     def broken(*args: object) -> str:
         raise ImportError("no such module")
 
-    monkeypatch.setattr("gptme.llm.credential_errors._keys_for", broken)
+    monkeypatch.setattr("gptme.llm.credential_errors.keys_for", broken)
     error = _server_answer()
 
     with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
@@ -255,19 +255,41 @@ def test_checking_a_key_hides_it_only_in_the_words_of_the_provider(monkeypatch):
     assert message == "no project for [REDACTED]"
 
 
-def test_listing_models_does_not_show_the_key(caplog, monkeypatch):
+@pytest.fixture
+def unsendable_openrouter_key(monkeypatch):
+    """A line break in the key: requests quotes the whole header."""
     monkeypatch.setenv("OPENROUTER_API_KEY", f"{KEY}\n{KEY}")
     monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     llm_openai.get_available_models.cache_clear()
     llm_openai.forget_catalog_failure()
-    try:
-        # Both times: the second one is the remembered error.
-        for _ in range(2):
-            with pytest.raises(requests.RequestException) as caught:
-                llm_openai.get_available_models("openrouter")
-            _logged(caught.value, caplog)
-    finally:
-        llm_openai.forget_catalog_failure()
+    yield
+    llm_openai.forget_catalog_failure()
+
+
+def test_listing_models_does_not_show_the_key(caplog, unsendable_openrouter_key):
+    # Both times: the second one is the remembered error.
+    for _ in range(2):
+        with pytest.raises(requests.RequestException) as caught:
+            llm_openai.get_available_models("openrouter")
+        _logged(caught.value, caplog)
 
     assert "Failed to retrieve models" in caplog.text
+    assert KEY not in caplog.text
+
+
+def test_health_check_and_model_list_do_not_show_the_key(
+    caplog, unsendable_openrouter_key
+):
+    pytest.importorskip("flask", reason="needs the server extra")
+    from gptme.llm.models.listing import _get_models_for_provider
+    from gptme.server.api_v2 import _probe_provider
+
+    health = _probe_provider("openrouter")
+    assert health["status"] == "error"
+    assert "header value: 'Bearer [REDACTED]" in health["error"]
+    assert KEY not in health["error"]
+
+    with caplog.at_level("DEBUG", logger="gptme.llm.models.listing"):
+        assert _get_models_for_provider("openrouter")  # the built-in list
+    assert "Failed to fetch dynamic models for openrouter" in caplog.text
     assert KEY not in caplog.text

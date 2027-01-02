@@ -297,7 +297,7 @@ def redact_keys_in_prose(text: str, keys: Iterable[object]) -> str:
     return text
 
 
-def _keys_for(provider: str, error: BaseException) -> list[str]:
+def keys_for(provider: str, error: BaseException) -> list[str]:
     """The keys that *error* can contain.
 
     The key is the one the request carried (``sent_keys``), because the cached
@@ -329,8 +329,8 @@ def _keys_for(provider: str, error: BaseException) -> list[str]:
 
 
 def without_sent_key(text: str, provider: str, error: BaseException) -> str:
-    """*text* with the key of ``provider``'s request taken out (see ``_keys_for``)."""
-    return redact_keys(text, _keys_for(provider, error))
+    """*text* with the key of ``provider``'s request taken out (see ``keys_for``)."""
+    return redact_keys(text, keys_for(provider, error))
 
 
 def _provider_text(error: BaseException) -> str:
@@ -569,7 +569,7 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
         r"| \(\d+ sub-exceptions?\)$)"
     )
 
-    keys = {key for e in errors for key in _keys_for(getattr(e, PROVIDER_ATTR, ""), e)}
+    keys = {key for e in errors for key in keys_for(getattr(e, PROVIDER_ATTR, ""), e)}
 
     original = traceback.format_exception(error)
     parts = list(original)
