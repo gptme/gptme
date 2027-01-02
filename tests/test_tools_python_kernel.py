@@ -1363,6 +1363,49 @@ def test_ensure_started_falls_back_to_default_when_uv_launch_fails(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("times", [1, 2])
+def test_kernel_starts_again_when_another_program_took_its_port(
+    monkeypatch, backend, times
+):
+    """The kernel opens its ports a second after they were picked, so one can be gone."""
+    import socket
+
+    from jupyter_client.provisioning import LocalProvisioner
+
+    monkeypatch.setattr(
+        KernelBackend, "_find_project_python", staticmethod(lambda: None)
+    )
+    monkeypatch.setattr(KernelBackend, "_is_uv_project", staticmethod(lambda: False))
+    real_launch = LocalProvisioner.launch_kernel
+    taken: list[socket.socket] = []
+    ports = []
+
+    async def launch(self, cmd, **kwargs):
+        ports.append(self.parent.shell_port)
+        if len(taken) < times:
+            other = socket.socket()
+            taken.append(other)
+            other.bind(("127.0.0.1", self.parent.shell_port))
+            other.listen()
+        return await real_launch(self, cmd, **kwargs)
+
+    monkeypatch.setattr(LocalProvisioner, "launch_kernel", launch)
+    try:
+        if times == 1:
+            assert backend.execute("1 + 1").result_text == "2"
+        else:
+            # It gives up after the second start, and leaves nothing behind.
+            with pytest.raises(RuntimeError, match="Kernel failed to start"):
+                backend.execute("1 + 1")
+            assert backend._kc is None
+    finally:
+        for other in taken:
+            other.close()
+    assert len(ports) == 2
+    assert ports[0] != ports[1]
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("failure_stage", ["start", "ready"])
 @pytest.mark.parametrize("failure_attempt", [1, 2])
 def test_ensure_started_cleans_up_os_errors(

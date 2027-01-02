@@ -369,7 +369,10 @@ jobs:
         fi
         echo "Shard ${SHARD}/${TOTAL_SHARDS}: $(wc -l < shard-files.txt) test files"
         rc=0
+        # Four workers on the runner's 4 vCPUs (2 cores) took 29% fewer runner minutes
+        # than two, over three runs each (ErikBjare/bob#2915).
         make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
+          PYTEST_WORKERS=4 \
           NO_COV_REPORT=1 \
           JUNIT_XML="junit-shard${SHARD}.xml" \
           PYTEST_SHARD_FILE="shard-files.txt" || rc=$?

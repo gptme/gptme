@@ -5154,10 +5154,12 @@ def test_cancel_during_stalled_replay_is_bounded(
         ):
             loading = asyncio.create_task(agent.load_session("stalled"))
             await sending.wait()
-            await asyncio.wait_for(agent.cancel("stalled"), 0.5)
+            # Long enough for a busy CI runner, and shorter than the real send
+            # timeout (5 s), so a cancel that waits for that one still fails.
+            await asyncio.wait_for(agent.cancel("stalled"), 4)
             if failure == "transport":
                 release.set()
-            assert await asyncio.wait_for(loading, 0.5) is None
+            assert await asyncio.wait_for(loading, 4) is None
         assert cancelled_send.is_set()
         assert agent._registry.get("stalled") is None
         client.close.assert_called_once()

@@ -57,7 +57,8 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # pytest-xdist workers. Every worker re-collects the whole suite (~90s of CPU on
 # a GitHub runner), so more workers than cores mostly buys duplicated collection:
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
-# first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
+# first test ran. `auto` = one worker per physical core if psutil is installed, so 2 on
+# that runner, else one per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
 # A worker that runs out of tests takes some from another one. With xdist's default
 # (`load`), one worker got all the slow TUI dialog tests as its last batch, and the
