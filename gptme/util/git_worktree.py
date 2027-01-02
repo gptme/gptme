@@ -674,12 +674,30 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
         args = ("merge-base", "--is-ancestor", ancestor, commit)
         return git(*args, ok=(0, 1)).returncode == 0
 
+    # Deleting the branch and creating it again starts its reflog at the new
+    # tip, so "no commits since creation" is true of a branch that *is* the
+    # work. The worktree's own HEAD reflog still starts at the commit it opened
+    # on; a tip that was not already in that history has to be kept.
+    opened = ""
+
+    def already_here(commit: str) -> bool:
+        nonlocal opened
+        if not opened:
+            shown = git(
+                "reflog", "show", "--format=%H", "HEAD", ok=(0, 1)
+            ).stdout.split()
+            opened = shown[-1] if shown else "-"
+        if opened == "-" or commit == opened:
+            return True
+        return contains(opened, commit)
+
     owned_ref = f"refs/heads/{owned}"
     head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
-    if head_ref == owned_ref:
-        return owned if has_changes(worktree_path) else None
-
     head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    if head_ref == owned_ref:
+        if has_changes(worktree_path) or not already_here(head):
+            return owned
+        return None
     tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
     # A renamed branch takes its reflog along. Without one, assume commits.
     start_ref = owned_ref if tip else head_ref
@@ -688,7 +706,9 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
         if start_ref
         else []
     )
-    on_owned = owned if tip and (not log or log[-1] != tip) else None
+    on_owned = (
+        owned if tip and (not log or log[-1] != tip or not already_here(tip)) else None
+    )
 
     # How HEAD got to this commit: only by checkouts means nothing was made there.
     moves = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
@@ -696,7 +716,7 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
     only_visited = bool(subjects) and all(
         subject.startswith("checkout:") for subject in subjects
     )
-    if only_visited or (log and log[-1] == head):
+    if only_visited or (log and log[-1] == head and already_here(head)):
         return on_owned
     holder = head_ref or (
         # Only branches: a tag or stash keeps the commits, but nobody is told of it.
