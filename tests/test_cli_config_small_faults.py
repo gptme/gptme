@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -358,6 +359,105 @@ def test_a_launcher_between_the_shell_and_gptme_is_passed_over(
         loop = f'{script} >/dev/null; echo "rc=$?"'
     result = _run(tmp_path, "/bin/sh", "-c", loop)
     assert result.stdout.split() == codes, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/busybox").exists(), reason="needs busybox")
+@pytest.mark.parametrize("launcher", ["argv", "symlink"])
+def test_a_busybox_launcher_is_not_the_shell_that_owns_stdin(
+    tmp_path: Path, launcher: str
+):
+    """Every busybox applet's exe is busybox, including launchers like ``time``.
+
+    Treating that exe as a shell made ``printf boom | busybox time gptme explain``
+    exit 0 with no message, the same silent success as a ``while read`` loop.
+    """
+    if launcher == "argv":
+        cmd = "/bin/busybox time"
+    else:
+        link = tmp_path / "time"
+        link.symlink_to("/bin/busybox")
+        cmd = str(link)
+    script = f"printf 'boom\\n' | {cmd} gptme -n explain >/dev/null; echo rc=$?"
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=2"], result.stdout + result.stderr
+    assert "Error: 'explain' is a gptme command" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
+@pytest.mark.skipif(not Path("/bin/busybox").exists(), reason="needs busybox")
+@pytest.mark.parametrize("how", ["argv", "shebang", "symlink"])
+def test_a_busybox_shell_still_owns_a_read_loop(tmp_path: Path, how: str):
+    """``busybox sh`` is a shell even though its exe is busybox, including a script."""
+    if how == "argv":
+        script = (
+            "printf 'a\\nb\\n' | /bin/busybox sh -c "
+            "'while read x; do gptme -n explain >/dev/null; echo \"rc=$?\"; done'"
+        )
+    elif how == "shebang":
+        body = tmp_path / "loop.sh"
+        body.write_text(
+            "#!/bin/busybox sh\n"
+            'while read x; do gptme -n explain >/dev/null; echo "rc=$?"; done\n'
+        )
+        body.chmod(0o755)
+        script = f"printf 'a\\nb\\n' | {body}"
+    else:
+        link = tmp_path / "sh"
+        link.symlink_to("/bin/busybox")
+        script = (
+            f"printf 'a\\nb\\n' | {link} -c "
+            "'while read x; do gptme -n explain >/dev/null; echo \"rc=$?\"; done'"
+        )
+    result = _run(tmp_path, "/bin/sh", "-c", script)
+    assert result.stdout.split() == ["rc=0", "rc=0"], result.stdout + result.stderr
+    assert "did not read the piped text" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc to see the grace wait")
+def test_text_that_arrives_during_the_grace_wait_fails_the_run(tmp_path: Path):
+    """Bytes that show up only after the subcommand returns used to exit 0.
+
+    One FIONREAD at that moment is empty when the producer is slower than
+    gptme-util. Writing once gptme is blocked waiting for the pipe must fail
+    the run; a producer that never writes is unchanged.
+    """
+    home = tmp_path / "home"
+    (home / ".config/gptme").mkdir(parents=True)
+    read_end, write_end = os.pipe()
+    proc = subprocess.Popen(
+        [str(Path(sys.executable).parent / "gptme"), "-n", "explain"],
+        env={
+            "HOME": str(home),
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "TERM": "dumb",
+        },
+        cwd=tmp_path,
+        stdin=read_end,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    os.close(read_end)
+    deadline = time.monotonic() + 60
+    waiting = False
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        try:
+            wchan = Path(f"/proc/{proc.pid}/wchan").read_text(encoding="ascii")
+        except OSError:
+            break
+        if "poll_schedule_timeout" in wchan:
+            waiting = True
+            os.write(write_end, b"Traceback: boom\n")
+            break
+        time.sleep(0.005)
+    os.close(write_end)
+    _stdout, stderr = proc.communicate(timeout=30)
+    err = stderr.decode()
+    assert waiting, f"exited {proc.returncode} before waiting for piped text\n{err}"
+    assert proc.returncode == 2, err
+    assert "Error: 'explain' is a gptme command" in err
 
 
 def test_no_parent_in_the_pid_namespace_owns_no_text(monkeypatch):

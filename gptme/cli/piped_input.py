@@ -268,8 +268,22 @@ def read_stdin(wait: bool = False) -> str:
     return _decode(b"".join(parts))
 
 
+# `busybox` is not a shell: every applet, including `time`, has that exe.
+# `hush` and `static-sh` are busybox shells, named by argv rather than by exe.
 _SHELLS = frozenset(
-    {"sh", "ash", "bash", "dash", "ksh", "mksh", "zsh", "yash", "fish", "busybox"}
+    {
+        "sh",
+        "ash",
+        "bash",
+        "dash",
+        "ksh",
+        "mksh",
+        "zsh",
+        "yash",
+        "fish",
+        "hush",
+        "static-sh",
+    }
 )
 
 
@@ -279,12 +293,41 @@ def _parent_pid(pid: int) -> int:
         return int(f.read().rsplit(b")", 1)[1].split()[1])
 
 
+def _busybox_applet(pid: int) -> str:
+    """Applet name. ``busybox sh`` puts it in argv[1]; a ``sh`` symlink puts it in argv[0]."""
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        parts = [p for p in f.read(4096).split(b"\0") if p][:2]
+    names = [os.path.basename(p.decode("utf-8", "surrogateescape")) for p in parts]
+    if names[:1] == ["busybox"] and len(names) > 1:
+        return names[1]
+    if names:
+        return names[0]
+    with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
+def _is_shell(pid: int) -> bool:
+    """Whether ``pid`` is a shell. A script's comm is the script's name, so this uses exe.
+
+    On busybox the exe is ``busybox`` for every applet, and a script's comm is the
+    script's name, so the applet comes from argv.
+    """
+    exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+    name = os.path.basename(exe)
+    if name in _SHELLS:
+        return True
+    if name != "busybox":
+        return False
+    return _busybox_applet(pid) in _SHELLS
+
+
 def _parent_reads_from(stdin: os.stat_result) -> bool | None:
     """Whether a shell that started gptme has the same stdin, as in a ``while read`` loop.
 
-    Launchers that fork and wait (``uv run``, ``timeout``, ``poetry run``) share
-    the stdin too, but read none of it, so they are passed over. None where the
-    process tree can't be read (no /proc, or another user's process).
+    Launchers that fork and wait (``uv run``, ``timeout``, ``poetry run``,
+    ``busybox time``) share the stdin too, but read none of it, so they are
+    passed over. None where the process tree can't be read (no /proc, or
+    another user's process).
     """
     try:
         pid = os.getppid()
@@ -293,14 +336,38 @@ def _parent_reads_from(stdin: os.stat_result) -> bool | None:
                 return False  # no parent in this PID namespace, e.g. a container's init
             if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
                 return False
-            # exe, not comm: a `#!/bin/sh` script's comm is the script's name.
-            exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
-            if os.path.basename(exe) in _SHELLS:
+            if _is_shell(pid):
                 return True
             pid = _parent_pid(pid)
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def _stream_has_unread_bytes(fd: int) -> bool:
+    """Whether a pipe or socket holds bytes, waiting briefly if the writer is still open.
+
+    One FIONREAD just after the subcommand returns is empty when the producer
+    writes a moment later, and the run then exits 0. A closed pipe is readable
+    at once and stays empty, so this returns without waiting.
+    """
+    import array
+    import fcntl
+    import termios
+
+    waiting = array.array("i", [0])
+    fcntl.ioctl(fd, termios.FIONREAD, waiting)
+    if waiting[0] > 0:
+        return True
+    try:
+        readable, _, _ = select.select([fd], [], [], _STDIN_PIPE_GRACE_PERIOD)
+    except (OSError, ValueError):
+        return False
+    if not readable:
+        return False
+    waiting[0] = 0
+    fcntl.ioctl(fd, termios.FIONREAD, waiting)
+    return waiting[0] > 0
 
 
 def piped_text_left() -> bool | None:
@@ -312,10 +379,6 @@ def piped_text_left() -> bool | None:
     """
     if os.name != "posix":
         return False
-    import array
-    import fcntl
-    import termios
-
     try:
         fd = sys.stdin.fileno()
         stdin = os.fstat(fd)
@@ -324,9 +387,7 @@ def piped_text_left() -> bool | None:
             # offset, since it shares the open file with gptme.
             left = os.lseek(fd, 0, os.SEEK_CUR) < stdin.st_size
         elif stat.S_ISFIFO(stdin.st_mode) or stat.S_ISSOCK(stdin.st_mode):
-            waiting = array.array("i", [0])
-            fcntl.ioctl(fd, termios.FIONREAD, waiting)
-            left = waiting[0] > 0
+            left = _stream_has_unread_bytes(fd)
         else:
             return False  # a terminal, /dev/null or another device
     except (AttributeError, OSError, ValueError):
