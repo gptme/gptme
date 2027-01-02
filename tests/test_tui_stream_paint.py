@@ -92,3 +92,12 @@ def test_interrupted_stream_and_inline_tool() -> None:
         and "echo visible" in item.renderable.code
         for item in renderables_for_message(msg)
     )
+
+
+def test_multiline_draft_is_one_stable_label() -> None:
+    draft = DRAFT.replace("echo draft", "first\n\nsecond").replace("><", ">\n<")
+    for i in range(len("<｜DSML｜ calls>"), len(draft) + 1):
+        view = _display_reply(draft[:i], streaming=True)
+        assert view.count("[tool draft]") == 1
+        assert "first" not in view and "second" not in view
+    assert "answer" in _display_reply("<｜DSML｜ calls>\n\nanswer\n" + draft)

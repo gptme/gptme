@@ -376,15 +376,21 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
         if not match.group("dsml"):
             pos = _literal_region_end(content, match)
             continue
-        pieces.append(content[start : match.start()])
+        gap = content[start : match.start()]
+        adjacent = bool(pieces) and not gap.strip()
+        if not adjacent:
+            pieces.append(gap)
         tag = match.group("tag")
         if tag in ("calls", "invoke", "parameter") and not match[0].startswith("</"):
-            pieces.append("[tool draft]")
+            if not adjacent:
+                pieces.append("[tool draft]")
             # Never pair a draft with a closer inside a later tool or answer.
             boundary = re.compile(
                 r"(?P<close></｜DSML｜\s*"
                 + tag
-                + r"\s*>)|</?think(?:ing)?\b|"
+                + r"\s*>)|<｜DSML｜\s*(?:calls|"
+                + tag
+                + r")\b|</?think(?:ing)?\b|"
                 + _NATIVE_HEADER_RE.pattern
                 + r"|<(?:tool-use|function_calls)\b",
                 re.MULTILINE,
@@ -395,7 +401,7 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
                 streaming
                 and not boundary
                 and tag == "parameter"
-                and "\n\n" not in content[match.end() :]
+                and re.compile(r"\s+name\s*=").match(content, match.end())
             ):
                 return "".join(pieces)
             else:
