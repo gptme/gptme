@@ -93,9 +93,10 @@ def mock_probe_via_run(monkeypatch):
     """Keep redirect-policy mocks separate from the real pipe-reader tests."""
 
     def probe(cmd, env, deadline):
-        return _browser_lynx.subprocess.run(
+        stdout = _browser_lynx.subprocess.run(
             cmd, env=env, timeout=_browser_lynx._remaining(deadline)
         ).stdout
+        return stdout.decode("utf-8") if isinstance(stdout, bytes) else stdout
 
     monkeypatch.setattr(_browser_lynx, "_probe_headers", probe)
 
@@ -156,7 +157,7 @@ def test_read_url_cookie_file_is_private(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock page content"
+        result.stdout = b"mock page content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -283,20 +284,60 @@ def test_search_rejects_query_that_exceeds_limit_after_encoding(monkeypatch, eng
 
 @pytest.mark.slow
 @pytest.mark.skipif(not lynx_available, reason="lynx not installed")
-def test_read_url():
+def test_read_url(local_text_page, local_links_page):
     """Test reading URLs with lynx backend."""
-    content = read_url("https://gptme.org/")
-    assert "gptme" in content
-    content = read_url("https://github.com/gptme/gptme/issues/205")
-    assert "lynx-backed browser tool" in content
+    content = read_url(local_text_page)
+    assert "Example Domain" in content
+    content = read_url(local_links_page)
+    # Not the "ä": how lynx prints it depends on the locale.
+    assert "Projects:" in content
+    assert "https://activitywatch.net/" in content
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(not lynx_available, reason="lynx not installed")
-def test_search():
-    """Test search with lynx backend."""
+def test_read_url_one_time_link_after_refused_head(
+    local_one_time_page_url, monkeypatch
+):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "Address confirmed" in browser.read_url(local_one_time_page_url)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_read_url_one_time_pdf_after_refused_head(local_one_time_pdf_url, monkeypatch):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "--- Page 3 ---" in browser.read_url(local_one_time_pdf_url)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_read_url_pdf_after_refused_head(local_pdf_head_refused_url, monkeypatch):
+    from gptme.tools import browser
+
+    monkeypatch.setattr(browser, "browser", "lynx")
+    monkeypatch.setattr(browser, "read_url_lynx", read_url, raising=False)
+    assert "--- Page 3 ---" in browser.read_url(local_pdf_head_refused_url, max_pages=3)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not lynx_available, reason="lynx not installed")
+def test_search(local_links_page, monkeypatch):
+    """Exercise search through real lynx without depending on a search engine."""
+
+    def read_local_results(url, cookies=None):
+        assert url.startswith("https://lite.duckduckgo.com/lite/?q=")
+        return read_url(local_links_page, cookies=cookies)
+
+    monkeypatch.setattr(_browser_lynx, "read_url", read_local_results)
     result = search("Erik Bjäreholt", "duckduckgo")
-    assert "erik.bjareholt.com" in result
+    assert "https://activitywatch.net/" in result
 
 
 def test_read_url_cookie_file(mock_probe_via_run):
@@ -326,7 +367,7 @@ def test_read_url_cookie_file(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock page content"
+        result.stdout = b"mock page content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -354,7 +395,7 @@ def test_search_google_consent_cookies(mock_probe_via_run):
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "search results"
+        result.stdout = b"search results"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -447,7 +488,7 @@ def test_read_url_no_cookies():
         from unittest.mock import MagicMock
 
         result = MagicMock()
-        result.stdout = "mock content"
+        result.stdout = b"mock content"
         return result
 
     with patch("gptme.tools._browser_lynx.subprocess.run", side_effect=mock_run):
@@ -567,7 +608,7 @@ def test_read_url_cookies_stay_scoped_to_requested_host(mock_probe_via_run):
         cookie_arg = next(a for a in cmd if a.startswith("-cookie_file="))
         with open(cookie_arg.split("=", 1)[1], encoding="utf-8") as f:
             cookie_contents.append(f.read())
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["start.example.com", "other.example.org"])
@@ -604,7 +645,7 @@ def test_read_url_redirect_chain_shares_one_deadline(mock_probe_via_run):
             )
         if "-mime_header" in cmd:
             return CompletedProcess(cmd, 0, stdout="HTTP/1.1 200 OK\n", stderr="")
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["example.com"])
@@ -694,7 +735,7 @@ def test_read_url_redirect_probes_send_cookies(mock_probe_via_run):
                 )
             return CompletedProcess(cmd, 0, stdout="HTTP/1.1 200 OK\n", stderr="")
         assert any(a.startswith("-cookie_file=") for a in cmd)
-        return CompletedProcess(cmd, 0, stdout="page", stderr="")
+        return CompletedProcess(cmd, 0, stdout=b"page", stderr=b"")
 
     try:
         set_session_allow_hosts(["www.google.com"])

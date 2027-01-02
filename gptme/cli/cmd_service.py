@@ -225,12 +225,26 @@ if [ ! -s "$PROMPT_FILE" ]; then
   echo "Prompt file is empty: $PROMPT_FILE (add your agent instructions)." >> "$SESSION_LOG"
   exit 66
 fi
+# uv can install gptme with a Python of its own on a machine that has none. That
+# python3 is not on PATH; it sits next to the real gptme file. Use it for the check
+# below only: the agent's own commands must not run in gptme's environment.
+_python=python3
+if ! command -v python3 >/dev/null 2>&1; then
+  _python=$(readlink -f "$(command -v gptme)" 2>/dev/null || true)
+  _python="${{_python%/*}}/python3"
+  if [ ! -x "$_python" ]; then
+    echo "gptme agent $AGENT_NAME: 'python3' not found on PATH" >&2
+    echo "python3 not found on PATH; install it or set PATH in the service unit." \
+      >> "$SESSION_LOG"
+    exit 127
+  fi
+fi
 # Reject prompts whose first content line is a gptme in-chat command.
 # _group_prompt_args strips the leading-newline guard before the chat loop
 # dispatch: /shell, /python, /log, etc. as the first line would be dispatched
 # as a command rather than sent to the model. /path/to/file-style strings are
 # safe because their first word contains more than one slash.
-_prompt_fw=$(grep -m1 '[^[:space:]]' "$PROMPT_FILE" | python3 -c "import sys; w=sys.stdin.read().split(); print(w[0] if w else '')")
+_prompt_fw=$(grep -m1 '[^[:space:]]' "$PROMPT_FILE" | "$_python" -c "import sys; w=sys.stdin.read().split(); print(w[0] if w else '')")
 if [ "${{_prompt_fw#/}}" != "$_prompt_fw" ] \
    && [ "$(printf '%s' "$_prompt_fw" | awk -F'/' '{{print NF-1}}')" -eq 1 ]; then
   echo "gptme agent $AGENT_NAME: prompt.md starts with '$_prompt_fw', a gptme in-chat command; it would be dispatched rather than sent to the model." >&2
@@ -238,7 +252,7 @@ if [ "${{_prompt_fw#/}}" != "$_prompt_fw" ] \
   echo "Prompt starts with in-chat command '$_prompt_fw'." >> "$SESSION_LOG"
   exit 66
 fi
-unset _prompt_fw
+unset _prompt_fw _python
 
 # Run one non-interactive gptme session. --non-interactive is passed as a flag
 # because gptme reads the flag, not GPTME_NON_INTERACTIVE.
@@ -350,54 +364,82 @@ import subprocess
 from datetime import datetime, timezone
 
 
-def check_service_status(service_name: str) -> dict[str, str]:
-    """Return a JSON-serializable summary of a systemd user service."""
-    try:
-        result = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                service_name,
-                "--property=LoadState",
-                "--property=ActiveState",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {{
-            "service": service_name,
-            "load_state": "unknown",
-            "active_state": "unknown",
-            "status": "error",
-            "error": str(exc),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }}
+def unit_properties(unit: str) -> dict[str, str]:
+    """Return the systemd properties of a user unit that the verdict rests on."""
+    result = subprocess.run(
+        [
+            "systemctl",
+            "--user",
+            "show",
+            unit,
+            "--property=LoadState",
+            "--property=ActiveState",
+            "--property=Result",
+            "--property=UnitFileState",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit status {{result.returncode}}"
+        raise RuntimeError(f"systemctl --user show {{unit}}: {{detail}}")
+    return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
-    properties = dict(
-        line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
-    )
-    load_state = properties.get("LoadState", "unknown")
-    active_state = properties.get("ActiveState", "unknown")
-    status = (
-        "healthy"
-        if result.returncode == 0 and active_state == "active"
-        else "unhealthy"
-    )
-    return {{
+
+def check_service_status(name: str) -> dict[str, str]:
+    """Return a JSON-serializable summary of the agent's service and timer.
+
+    A session ends when its work is done, so between two runs the service is
+    inactive. That is healthy as long as the last run succeeded and the timer,
+    if there is one, is still going to start the next run. An on-demand agent
+    may instead retain an explicitly disabled, inactive timer.
+    """
+    service_name = f"{{name}}.service"
+    health = {{
         "service": service_name,
-        "load_state": load_state,
-        "active_state": active_state,
-        "status": status,
+        "load_state": "unknown",
+        "active_state": "unknown",
+        "last_result": "unknown",
+        "timer_state": "unknown",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }}
+    try:
+        service = unit_properties(service_name)
+        timer = unit_properties(f"{{name}}.timer")
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        return {{**health, "status": "error", "error": str(exc)}}
+
+    health["load_state"] = service.get("LoadState", "unknown")
+    health["active_state"] = service.get("ActiveState", "unknown")
+    health["last_result"] = service.get("Result", "unknown")
+    if timer.get("LoadState") == "not-found":
+        health["timer_state"] = "none"  # an on-demand agent
+    else:
+        health["timer_state"] = timer.get("ActiveState", "unknown")
+
+    running = health["active_state"] == "active"
+    waiting = (
+        health["active_state"] == "inactive" and health["last_result"] == "success"
+    )
+    timer_expected = {timer_expected}
+    timer_ok = health["timer_state"] == "active" or (
+        not timer_expected
+        and (
+            health["timer_state"] == "none"
+            or (
+                health["timer_state"] == "inactive"
+                and timer.get("UnitFileState") == "disabled"
+            )
+        )
+    )
+    healthy = health["load_state"] == "loaded" and (running or waiting) and timer_ok
+    return {{**health, "status": "healthy" if healthy else "unhealthy"}}
 
 
 def main() -> int:
-    health = check_service_status("{name}.service")
+    health = check_service_status("{name}")
     print(json.dumps(health, indent=2))
     return 0 if health["status"] == "healthy" else 1
 
@@ -416,14 +458,21 @@ user service. It does **not** start an HTTP server.
 ./health-check.py
 ```
 
-The command prints JSON and exits 0 only while `{name}.service` is active. It
-exits 1 for inactive, failed, missing, timed-out, or unreachable user managers,
-which makes it suitable for local monitoring and cron checks.
+The command prints JSON and exits 0 while a session is running, and between runs
+if the last one succeeded. It exits 1 if the last run failed, the service is
+missing, `{name}.timer` is installed but not started (so no next run will come),
+or systemd doesn't answer. That makes it suitable for local monitoring and cron
+checks. An on-demand agent may have no timer, or retain an inactive timer after
+`systemctl --user disable --now {name}.timer`. A scheduled probe still requires
+its timer to be present and active, even if it is disabled. The probe uses the
+schedule selected when it was generated; use `--force --enable-health-check`
+to regenerate an existing probe after changing schedules.
 
 Useful companion commands:
 
 ```bash
 systemctl --user status {name}.service
+systemctl --user list-timers {name}.timer
 journalctl --user -u {name}.service -n 50
 systemctl --user start {name}.service
 ```
@@ -449,6 +498,28 @@ def _write_file(path: Path, content: str, force: bool = False) -> bool:
     path.write_text(content, encoding="utf-8")
     click.echo(f"  Created {path}")
     return True
+
+
+def _write_user_file(path: Path, content: str) -> None:
+    """Write a file the user is meant to edit, and never replace an existing one.
+
+    ``--force`` is how the schedule or model of a running agent is changed, so it
+    must not take the agent's instructions with it.
+    """
+    if path.exists():
+        click.echo(f"  Kept existing {path} (delete it first to get a new one)")
+        return
+    _write_file(path, content)
+
+
+def _agent_in_work_dir(work: Path) -> str | None:
+    """Name of the agent whose generated startup script is in ``work``, if any."""
+    try:
+        script = (work / "gptme-agent-run.sh").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    match = re.search(r'^AGENT_NAME="([a-zA-Z0-9_-]+)"$', script, re.MULTILINE)
+    return match.group(1) if match else None
 
 
 def _read_model_from_unit_file(unit_path: Path) -> str | None:
@@ -483,7 +554,10 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
     """Read WorkingDirectory from an existing systemd service unit file.
 
     systemd uses the last assignment when a directive appears more than once,
-    and doubles literal '%' as '%%'.
+    and doubles literal '%' as '%%'. A leading '-' (the directory may be missing)
+    is dropped and '%h' becomes the home directory. Any other specifier raises
+    click.UsageError: only systemd knows its value, and guessing would move the
+    agent to another directory.
     """
     last: str | None = None
     try:
@@ -495,10 +569,24 @@ def _read_work_dir_from_unit_file(unit_path: Path) -> str | None:
             if not sep or key.strip() != "WorkingDirectory":
                 continue
             val = value.strip()
-            last = val.replace("%%", "%") if val else None
+            last = val.removeprefix("-") or None
     except OSError:
         pass
-    return last
+    if last is None:
+        return None
+
+    def expand(match: re.Match[str]) -> str:
+        specifier = match.group(1)
+        if specifier == "%":
+            return "%"
+        if specifier == "h":
+            return str(Path.home())
+        raise click.UsageError(
+            f"{unit_path} sets WorkingDirectory={last}, and gptme can't tell what "
+            f"%{specifier} stands for. Pass --work-dir with the directory to use."
+        )
+
+    return re.sub(r"%(.?)", expand, last)
 
 
 def _read_on_calendar_from_timer_file(timer_path: Path) -> list[str]:
@@ -640,7 +728,7 @@ def cli() -> None:
 @click.option(
     "--force",
     is_flag=True,
-    help="Overwrite existing generated files.",
+    help="Regenerate the service files and scripts. Your prompt.md, AGENTS.md and gptme.toml are kept.",
 )
 @click.option(
     "--enable-health-check",
@@ -759,10 +847,11 @@ def init(
         else:
             output_dir = "~/.config/systemd/user"
 
-    # Preserve existing work_dir and timer_schedule on Linux --force when not
-    # explicitly passed on the command line (matching --model preservation).
+    # Preserve an existing service's work_dir and timer_schedule when not
+    # explicitly passed on the command line. Without --force the unit is left
+    # alone, so files written to any other directory would never be read.
     preserved_on_calendar: str | None = None
-    if force and platform_choice == "linux":
+    if platform_choice == "linux":
         ctx = click.get_current_context(silent=True)
         existing_dir = Path(output_dir).expanduser()
         existing_service = existing_dir / f"{name}.service"
@@ -781,6 +870,24 @@ def init(
                     f"  Preserved existing work directory {work_dir!r} "
                     "(pass --work-dir to override)",
                     err=True,
+                )
+        elif not force and existing_service.exists():
+            try:
+                current = _read_work_dir_from_unit_file(existing_service)
+            except click.UsageError:
+                # Only systemd can expand it. Without --work-dir that is an error
+                # which asks for the directory, so take the answer, but say so.
+                current = None
+                click.echo(
+                    f"  Warning: gptme can't tell whether {existing_service} runs in "
+                    f"{work_dir}. The unit is left as it is; check its "
+                    "WorkingDirectory= and ExecStart= lines.",
+                    err=True,
+                )
+            if current and _resolve_work_dir(current) != _resolve_work_dir(work_dir):
+                raise click.UsageError(
+                    f"{existing_service} already runs {name!r} in {current}. "
+                    "Pass --force to make it use this --work-dir."
                 )
 
         schedule_is_default = (
@@ -828,6 +935,15 @@ def init(
     # Resolve work dir path for validation (no mkdir yet — avoid leaving behind
     # side-effect directories when subsequent validation raises BadParameter).
     work = _resolve_work_dir(work_dir)
+
+    # One directory holds one agent: its startup script, prompt and instructions.
+    # A second service pointed at it would run the first agent's job.
+    owner = _agent_in_work_dir(work)
+    if owner is not None and owner != name:
+        raise click.UsageError(
+            f"{work} already belongs to agent {owner!r}. Give {name!r} a directory "
+            f"of its own, for example: --work-dir {shlex.quote(f'{work}-{name}')}"
+        )
 
     # Platform-specific service generation
     if platform_choice == "macos":
@@ -968,21 +1084,9 @@ def init(
             )
 
     # Work directory contents
-    _write_file(
-        work / "gptme.toml",
-        GPTME_TOML_TEMPLATE.format(name=name),
-        force=force,
-    )
-    _write_file(
-        work / "AGENTS.md",
-        AGENTS_MD_TEMPLATE.format(name=name),
-        force=force,
-    )
-    _write_file(
-        work / "prompt.md",
-        PROMPT_MD_TEMPLATE.format(name=name),
-        force=force,
-    )
+    _write_user_file(work / "gptme.toml", GPTME_TOML_TEMPLATE.format(name=name))
+    _write_user_file(work / "AGENTS.md", AGENTS_MD_TEMPLATE.format(name=name))
+    _write_user_file(work / "prompt.md", PROMPT_MD_TEMPLATE.format(name=name))
 
     # Startup script
     startup = work / "gptme-agent-run.sh"
@@ -997,7 +1101,9 @@ def init(
         health_script = work / "health-check.py"
         if _write_file(
             health_script,
-            HEALTH_CHECK_TEMPLATE.format(name=name),
+            HEALTH_CHECK_TEMPLATE.format(
+                name=name, timer_expected=timer_schedule != "on-demand"
+            ),
             force=force,
         ):
             health_script.chmod(0o755)
@@ -1011,7 +1117,9 @@ def init(
     click.echo(f"✅ Initialized headless agent '{name}'")
     click.echo()
     click.echo("Next steps:")
-    click.echo(f"  $EDITOR {work / 'prompt.md'}   # what the agent does each run")
+    click.echo(
+        f"  $EDITOR {shlex.quote(str(work / 'prompt.md'))}   # what the agent does each run"
+    )
 
     if platform_choice == "macos":
         plist_file = out_dir / f"com.gptme.{name}.plist"

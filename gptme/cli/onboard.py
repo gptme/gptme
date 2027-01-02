@@ -22,6 +22,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from ..config import config_path, get_config, set_config_value
+from ..config.env_table import env_table_get
 from ..config.user import (
     USER_CONFIG_SOURCE_LOCAL,
     InvalidConfigError,
@@ -33,6 +34,7 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.env_file import load_user_dotenv
 from ..util.stdio import allow_unencodable_stdout
 from ..util.terminal import set_env_hint
 
@@ -416,7 +418,7 @@ def _current_default_model() -> tuple[str | None, bool]:
     as the current default so the replacement is confirmed first.
     """
     user = get_config().user
-    current = user.models.default or user.env.get("MODEL") or None
+    current = user.models.default or env_table_get(user.env, "MODEL") or None
     in_local = get_default_model_source() == USER_CONFIG_SOURCE_LOCAL
     return current, in_local
 
@@ -643,6 +645,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     """
     First-run onboarding wizard for gptme.
 
+    \b
     Helps you:
     - Detect available API providers
     - Select your preferred model
@@ -652,6 +655,9 @@ def main(check: bool = False, verbose: bool = False) -> None:
     allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
+    # gptme reads keys from the user's .env files, so a key kept only there
+    # must count as configured here too (gptme/gptme#7672).
+    load_user_dotenv()
 
     try:
         sys.exit(_run_wizard(check_only=check))

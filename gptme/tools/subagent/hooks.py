@@ -12,6 +12,7 @@ children and zombie threads with dangling concurrency slots.
 import logging
 import threading
 from collections.abc import Generator
+from contextlib import nullcontext
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -348,28 +349,67 @@ def notify_completion(
     *,
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
+    run: Subagent | None = None,
 ) -> None:
-    """Deliver to the owning server session or queue for the parent to consume."""
+    """Deliver to the owning server session or queue for the parent to consume.
+
+    Pass the originating ``run`` so the notice is dropped when the parent already
+    read the result (see ``mark_result_delivered``). The agent ID can't tell:
+    a continuation reuses it. Server clients get their event either way.
+    """
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
-    if _notify_server(
-        parent_logdir,
-        agent_id,
-        status,
-        summary,
-        branch=parent_branch,
-    ):
-        _play_completion_cue(status)
-    else:
-        _completion_queue.put((parent_logdir, agent_id, status, summary, parent_branch))
-        from ...util.notification_ready import signal
-
-        signal(parent_logdir)
-        logger.debug(
-            "Queued completion notification for subagent '%s': %s",
+    queued = False
+    # Held across the wake. A parent that reads the result meanwhile can't leave
+    # its tool call until the lock is free, so the wake finds it busy and the
+    # notice is queued, where the read then drops it.
+    with run._delivery_lock if run is not None else nullcontext():
+        delivered = run is not None and run.result_delivered
+        woken = _notify_server(
+            parent_logdir,
             agent_id,
             status,
+            summary,
+            wake=not delivered,
+            branch=parent_branch,
         )
+        if not woken and not delivered:
+            notice = (parent_logdir, agent_id, status, summary, parent_branch)
+            _completion_queue.put(notice)
+            if run is not None:
+                object.__setattr__(run, "queued_notice", notice)
+            queued = True
+    if not queued:
+        _play_completion_cue(status)
+        return
+    from ...util.notification_ready import signal
+
+    signal(parent_logdir)
+    logger.debug(
+        "Queued completion notification for subagent '%s': %s",
+        agent_id,
+        status,
+    )
+
+
+def mark_result_delivered(run: Subagent) -> None:
+    """Record that the parent has ``run``'s result, and drop its queued notice.
+
+    A result is published before its notice is queued, so a wait can return in
+    between: the mark then makes ``notify_completion`` skip the notice.
+    """
+    with run._delivery_lock:
+        object.__setattr__(run, "result_delivered", True)
+        notice = run.queued_notice
+        object.__setattr__(run, "queued_notice", None)
+        if notice is None:
+            return
+        with _completion_queue.mutex:
+            try:
+                _completion_queue.queue.remove(notice)
+            except ValueError:
+                return  # already announced
+    _play_completion_cue(notice[2])
 
 
 def _notify_server(
@@ -700,8 +740,9 @@ def _unpack_completion(
 def _play_completion_cue(status: Status) -> None:
     """Signal delivery to the server or local parent, outside queue locks.
 
-    Status polls and waits may observe the same result many times. Only
-    delivering its notification should make a sound. Explicit cancellation
+    Status polls and waits may observe the same result many times. Only its
+    notification makes a sound, or the first read that replaces it.
+    Explicit cancellation
     is acknowledged directly in the API and may never queue a notification.
     """
     from ...util.sound import play_tool_sound

@@ -5,6 +5,7 @@ LLM-related commands: model, tools, context, tokens, btw.
 import re
 from collections import defaultdict
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
 
     from ..config import ChatConfig
+    from ..llm.models import ModelMeta
+    from ..logmanager import LogManager
     from ..message import Message
     from ..prompts import ContextMode
     from ..tools import ToolFormat
@@ -84,8 +87,9 @@ def _replacement_prompt(
 
     The prompt choices recorded with the conversation (``--system``,
     ``--no-workspace``, ``--context-include``) carry over unless overridden.
-    ``--system`` replaces the base prompt. ``chat_config.system_prompt``, which
-    the server saves, is added to it, as when the conversation was created.
+    ``--system`` replaces the persisted HTTP base-prompt selection or workspace
+    default. ``chat_config.system_prompt``, which the server saves, is added to
+    it, as when the conversation was created.
     """
     from ..config import (  # fmt: skip
         get_config,
@@ -115,8 +119,12 @@ def _replacement_prompt(
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
-    prompt = (project_config.system if project_config else None) or "full"
-    if system_prompt:
+    prompt = (
+        chat_config.prompt
+        if chat_config.prompt is not None
+        else (project_config.system if project_config else None) or "full"
+    )
+    if system_prompt is not None:
         prompt = system_prompt
     # Carry the conversation's persisted agent profile into the replacement:
     # otherwise a runtime /model or /tools switch silently drops the profile
@@ -242,9 +250,9 @@ def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
 
 @command("models")
 def cmd_models(ctx: CommandContext) -> None:
-    """List available models."""
+    """List available models, of one provider if named."""
     ctx.manager.undo(1, quiet=True)
-    _print_available_models()
+    _print_available_models(ctx.args[0] if ctx.args else None)
 
 
 def _complete_tools(partial: str, _prev_args: list[str]) -> list[tuple[str, str]]:
@@ -284,30 +292,38 @@ def cmd_tools(ctx: CommandContext):
         /tools <name>       Show detailed info for a specific tool
         /tools --all        Show all available tools including unloaded
         /tools load <name>  Load a tool into the current conversation
+        /tools load <path.py>  Load tools from a Python file
     """
-    from ..config import ChatConfig  # fmt: skip
+    from ..config import ChatConfig, get_config  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
     from ..tools import (  # fmt: skip
         get_available_tools,
         get_tool,
         get_tools,
         load_tool,
-        unavailable_tools,  # fmt: skip
+        load_tools_from_file,
+        relative_spec_additions,
+        relative_tool_selector,
+        resolve_tool_allowlist_spec,
+        tool_matches_allowlist,
+        unavailable_tools,
     )
+    from ..tools._allowlist import is_tool_file_path
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
         format_tool_info,
         format_tools_list,
     )
+    from ..util.workspace import resolve_in_workspace  # fmt: skip
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
 
-    # Handle /tools load <name>
+    # Handle /tools load <name|path.py>
     if args and args[0] == "load":
         if len(args) < 2:
-            print("Usage: /tools load <name>")
+            print("Usage: /tools load <name|path.py>")
             print("Available unloaded tools:")
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
@@ -318,22 +334,135 @@ def cmd_tools(ctx: CommandContext):
             return
 
         tool_name = args[1]
+        # A ``watch`` already loaded here came from the session, not from this
+        # load (a plugin tool may require it).
+        watch_before_load = "watch" in {t.name for t in get_tools()}
         try:
-            new_tool = load_tool(tool_name, allow_required=True)
-        except ValueError as e:
+            if is_tool_file_path(tool_name):
+                path = resolve_in_workspace(Path(tool_name))
+                new_tools = load_tools_from_file(path)
+            else:
+                new_tools = [load_tool(tool_name, allow_required=True)]
+        except (ValueError, OSError, RuntimeError) as e:
             print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
+        for new_tool in new_tools:
+            print(
+                f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully."
+            )
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
+        live_chat = get_config().chat
+        live_here = live_chat is not None and live_chat._logdir == ctx.manager.logdir
+        resolved_names = [tool.name for tool in get_tools()]
+        # Names the user picked, before this load replaces them.
+        chosen = [tool.name for tool in new_tools]
+        selection = chat_config.tools
+        if live_here and live_chat is not None:
+            selection = live_chat.tools
+            if (
+                live_chat._tools_before_mode_adjustment is not None
+                and tuple(live_chat.tools or ()) == live_chat._relative_tools
+            ):
+                selection = list(live_chat._tools_before_mode_adjustment)
+        spec = relative_tool_selector(selection)
+        if spec:
+            chosen.extend(relative_spec_additions(spec))
+        else:
+            chosen.extend(selection or [])
+        provenance_spec = (
+            relative_tool_selector(live_chat.tools)
+            if live_here and live_chat is not None
+            else spec
+        )
+        if provenance_spec:
+            # Direct init_tools callers can leave the relative spec unresolved
+            # on ChatConfig. Recover its provenance without asking MCP servers.
+            _, implicit_watch = resolve_tool_allowlist_spec(
+                provenance_spec,
+                interactive=watch_before_load,
+                include_mcp=False,
+                strict=False,
+            )
+            chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        elif live_here and live_chat is not None:
+            # The loaded run may use a different selection from disk (an env
+            # limit, or settings saved from another frontend). Its provenance
+            # describes the tools this command is about to freeze.
+            implicit_watch = (
+                watch_before_load
+                if live_chat.tools is None
+                else live_chat.implicit_watch
+            )
+            chat_config.implicit_watch = implicit_watch and "watch" in resolved_names
+        elif chat_config.tools is None:
+            # Plain defaults: a loaded ``watch`` can only have come from
+            # ``init_tools``' interactive default (an explicit ``/tools load
+            # watch`` saves a concrete list). Record that provenance before the
+            # concrete list replaces ``None``, or a later non-interactive resume
+            # treats the automatic tool as explicitly chosen.
+            chat_config.implicit_watch = watch_before_load
         # Keep saved tools that cannot run here, so they return where they can.
-        kept = unavailable_tools(chat_config._saved_tools)
-        chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
-        chat_config.save()
+        kept = unavailable_tools(
+            tuple(
+                chosen_name
+                for saved in chat_config._saved_tools
+                for chosen_name in (
+                    # A ``-x`` spec names no tool the user chose, but a
+                    # ``-x,+y`` one chose ``y``.
+                    relative_spec_additions(saved)
+                    if saved.startswith(("+", "-"))
+                    else [saved]
+                )
+            )
+        )
+        loaded = get_tools()
+        required = {name for tool in loaded for name in tool.requires_tools}
+        persisted_tools = list(
+            dict.fromkeys(
+                str(tool.source_path) if tool.source_path else tool.name
+                for tool in loaded
+                # An autonomous run adds `complete` by itself; saved as a choice
+                # it would stay on when the conversation is resumed interactively.
+                # A loaded tool that requires it keeps it.
+                if tool.name != "complete"
+                or tool.name in required
+                or tool_matches_allowlist(tool.name, chosen, tool.hints)
+            )
+        )
+        # Keep file paths first, as in a fresh explicit file selection.
+        files = [tool for tool in persisted_tools if is_tool_file_path(tool)]
+        names = [tool for tool in persisted_tools if not is_tool_file_path(tool)]
+        persisted_tools = list(dict.fromkeys([*files, *names, *kept]))
+        chat_config.tools = persisted_tools
+        # A load is an explicit replacement: freeze the resolved names so a
+        # stored ``+x``/``-x`` selector cannot reappear on CLI resume.
+        # Keep the existing or recovered provenance unless this load is watch
+        # itself, or a loaded tool requires it: the concrete list names that
+        # tool, so a non-interactive resume must not drop its watch.
+        if any(tool.name == "watch" for tool in new_tools) or "watch" in required:
+            chat_config.implicit_watch = False
+        if live_here and live_chat is not None and live_chat._tools_for_this_run:
+            # The environment limits this run only (resume under
+            # GPTME_TOOL_ALLOWLIST): the loaded set is its expansion, not the
+            # conversation's selection. Load for this run; leave the saved
+            # tools and the live save hints alone.
+            print("Loaded for this run only: the environment limits its tools.")
+        else:
+            chat_config.save()
+            # Auto-naming and other later saves use the session's live
+            # ChatConfig. Update it too, or its persistence hint would
+            # resurrect the selector.
+            if live_here and live_chat is not None:
+                live_chat.tools = persisted_tools.copy()
+                live_chat._relative_tool_spec = None
+                live_chat._tools_before_mode_adjustment = None
+                live_chat._saved_tools_to_persist = None
+                live_chat.implicit_watch = chat_config.implicit_watch
         model = get_default_model()
         if model is None:
             raise ValueError("No model configured")
@@ -523,8 +652,10 @@ def cmd_tokens(ctx: CommandContext) -> None:
     )
 
     session = gather_session_costs()
-    conversation = gather_conversation_costs(ctx.manager.log.messages)
-    per_step = gather_per_step_costs(ctx.manager.log.messages)
+    # Not .log: after a compaction, that is a summary and what came after it.
+    messages = ctx.manager.history_log.messages
+    conversation = gather_conversation_costs(messages)
+    per_step = gather_per_step_costs(messages)
     display_costs(session, conversation, per_step=per_step)
 
 
@@ -588,32 +719,26 @@ def _answer_without_thinking(content: str) -> str:
     return text
 
 
-@command("btw")
-def cmd_btw(ctx: CommandContext) -> None:
-    """Ask a side question about the conversation without saving it.
+def _btw_model(question: str) -> "tuple[ModelMeta | None, str]":
+    """The model to ask, or None and the reason why the question can't be asked."""
+    from ..llm.models import get_default_model  # fmt: skip
 
-    The model sees the conversation so far, but the question and answer are
-    never added to the log, and no tools are offered or executed.
-    """
+    if not question:
+        return None, "Usage: /btw <question>  (ask a side question; not saved)"
+    if (model := get_default_model()) is None:
+        return None, "No model loaded; cannot answer /btw."
+    return model, ""
+
+
+def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Message":
     from ..llm import reply  # fmt: skip
     from ..llm.llm_anthropic import native_web_search_disabled  # fmt: skip
-    from ..llm.models import get_default_model  # fmt: skip
+    from ..llm.recovery import independent_recovery_scope  # fmt: skip
     from ..logmanager import prepare_messages  # fmt: skip
-    from ..message import Message, is_output_json, is_output_quiet  # fmt: skip
+    from ..message import Message  # fmt: skip
 
-    question = ctx.full_args.strip()
-    if not question:
-        print("Usage: /btw <question>  (ask a side question; not saved)")
-        return
-
-    model = get_default_model()
-    if model is None:
-        print("No model loaded; cannot answer /btw.")
-        return
-
-    # The /btw message itself was already undone by the command decorator.
     msgs = prepare_messages(
-        ctx.manager.log.messages, ctx.manager.workspace, logdir=ctx.manager.logdir
+        manager.log.messages, manager.workspace, logdir=manager.logdir
     )
     msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
 
@@ -621,10 +746,41 @@ def cmd_btw(ctx: CommandContext) -> None:
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
     # when tools=None, so opt this thread's request out of it.
-    with native_web_search_disabled():
-        answer = reply(
-            msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace
+    with (
+        native_web_search_disabled(),
+        independent_recovery_scope(inherit_deadline=False),
+    ):
+        return reply(
+            msgs, model.full, stream=True, tools=None, workspace=manager.workspace
         )
+
+
+def answer_side_question(ctx: CommandContext) -> str:
+    """Answer ``/btw`` as text. Only reads the log, so it can run beside a turn."""
+    question = ctx.full_args.strip()
+    model, problem = _btw_model(question)
+    if model is None:
+        return problem
+    return _answer_without_thinking(_ask_btw(ctx.manager, question, model).content)
+
+
+@command("btw")
+def cmd_btw(ctx: CommandContext) -> None:
+    """Ask a side question about the conversation without saving it.
+
+    The model sees the conversation so far, but the question and answer are
+    never added to the log, and no tools are offered or executed.
+    """
+    from ..message import is_output_json, is_output_quiet  # fmt: skip
+
+    question = ctx.full_args.strip()
+    model, problem = _btw_model(question)
+    if model is None:
+        print(problem)
+        return
+
+    # The /btw message itself was already undone by the command decorator.
+    answer = _ask_btw(ctx.manager, question, model)
 
     # reply() streams the answer itself only in text mode. In quiet mode (the
     # TUI captures stdout during commands) and JSON mode it prints nothing, so
@@ -636,8 +792,8 @@ def cmd_btw(ctx: CommandContext) -> None:
         print(_answer_without_thinking(answer.content))
 
 
-def _print_available_models() -> None:
-    """Print all available models from all providers."""
+def _print_available_models(provider: str | None = None) -> None:
+    """Print the available models of all providers, or of ``provider``."""
     from ..llm.models import list_models  # fmt: skip
 
-    list_models(dynamic_fetch=True)
+    list_models(provider_filter=provider, dynamic_fetch=True)

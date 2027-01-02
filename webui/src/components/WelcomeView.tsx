@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button';
 import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApi } from '@/contexts/ApiContext';
+import { useCloudInstance } from '@/hooks/useCloudInstance';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -9,6 +10,8 @@ import { use$, useObservable } from '@legendapp/state/react';
 import { ChatInput, type ChatOptions, type ChatInputHandle } from '@/components/ChatInput';
 import { AlertTriangle, History, Server, Copy, RotateCcw } from 'lucide-react';
 import { useSettings } from '@/contexts/SettingsContext';
+import { CloudInstanceNotice } from '@/components/CloudInstanceNotice';
+import { CloudSignInEndedBanner } from '@/components/CloudSignInEndedBanner';
 import { ExamplesSection } from '@/components/ExamplesSection';
 import { serverRegistry$, getConnectedServers } from '@/stores/servers';
 import { getExamples } from '@/utils/examples';
@@ -122,6 +125,7 @@ export const WelcomeView = () => {
   const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
   const lastConnectionResult = use$(api.lastConnectionResult$);
+  const signInEnded = use$(api.signInEnded$);
   const compatibilityWarning = use$(api.compatibilityWarning$);
   const providerStatusVersion = use$(setupWizard$.providerStatusVersion);
   const registry = use$(serverRegistry$);
@@ -173,7 +177,9 @@ export const WelcomeView = () => {
           if (isCurrent()) setSidecarRunning(status.running);
         })
         .catch(() => {
-          if (isCurrent()) setSidecarRunning(null);
+          // A status we cannot read is not proof the process is alive: don't keep
+          // saying "starting". The next successful poll corrects this.
+          if (isCurrent()) setSidecarRunning(false);
         });
     };
     void check();
@@ -404,6 +410,10 @@ export const WelcomeView = () => {
   const tauriStatusPending = isTauri && managesLocalServer === null;
   const showDisconnected =
     connectionStatus === 'disconnected' && !hostHandlesConnection && !tauriStatusPending;
+  const cloudInstance = useCloudInstance(
+    api,
+    showDisconnected && !signInEnded ? 'unreachable' : null
+  );
   const showWizardCta = isDefaultLocalServer && !demoMode && (!isTauri || isRemoteOnlyTauri);
 
   // Classify the last connection failure into actionable buckets for targeted guidance.
@@ -608,7 +618,19 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {showDisconnected && (
+            {signInEnded && (
+              <div className="mx-auto w-full max-w-2xl text-left">
+                <CloudSignInEndedBanner inChat={false} />
+              </div>
+            )}
+
+            {showDisconnected && !signInEnded && cloudInstance.state && (
+              <div className="mx-auto w-full max-w-2xl">
+                <CloudInstanceNotice state={cloudInstance.state} onWake={cloudInstance.wake} />
+              </div>
+            )}
+
+            {showDisconnected && !signInEnded && !cloudInstance.state && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>

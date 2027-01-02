@@ -93,9 +93,16 @@ def summarize_context_savings(logdir: Path) -> ContextSavingsSummary:
             logger.warning("Skipping non-object context-savings row: %r", line[:200])
             continue
 
+        raw_saved = row.get("saved_tokens")
+        if isinstance(raw_saved, bool):
+            logger.warning(
+                "Skipping context-savings row with non-numeric saved_tokens: %r",
+                line[:200],
+            )
+            continue
         try:
-            saved_tokens = int(row.get("saved_tokens") or 0)
-        except (TypeError, ValueError):
+            saved_tokens = int(raw_saved or 0)
+        except (TypeError, ValueError, OverflowError):
             logger.warning(
                 "Skipping context-savings row with non-numeric saved_tokens: %r",
                 line[:200],

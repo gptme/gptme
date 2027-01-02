@@ -45,6 +45,7 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
+from ..util.env_file import load_user_dotenv
 from ..util.install import (
     detect_install_environment,
     get_browser_install_command,
@@ -2422,7 +2423,7 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 "budget, so its source was not fully inspected; "
                                 "there is no setting to raise the budget. The "
                                 "budget is shared across the package's files, so "
-                                "reduce its repetitive code overall (run with "
+                                "reduce its overall size or repetitive code (run with "
                                 "--verbose to see where the budget ran out), or "
                                 "remove it"
                             )
@@ -2760,6 +2761,10 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
     allow_unencodable_stdout()
+    # gptme reads keys and settings from the user's .env files; diagnose the
+    # same environment it runs in (gptme/gptme#7672). The /doctor chat command
+    # skips this: init() has already loaded them.
+    load_user_dotenv()
     sys.exit(doctor(verbose, output_json, fix))
 
 
@@ -2851,7 +2856,7 @@ def doctor(verbose: bool = False, output_json: bool = False, fix: bool = False) 
             if not selected_model.startswith(f"{provider}/"):
                 selected_model = f"{provider}/{selected_model}"
             save_default_model(selected_model)
-    except (KeyboardInterrupt, click.Abort):
+    except (KeyboardInterrupt, EOFError, click.Abort):
         click.echo("\nProvider repair cancelled.")
         return exit_code
     except Exception as exc:

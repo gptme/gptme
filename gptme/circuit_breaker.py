@@ -83,6 +83,8 @@ class CircuitBreaker:
         self._lock = threading.Lock()
         self._state: CircuitState = CircuitState.CLOSED
         self._failure_count: int = 0
+        # A trip or manual reset invalidates calls still running outside the lock.
+        self._generation = 0
         self._opened_at: float | None = (
             None  # monotonic timestamp of last OPEN transition
         )
@@ -152,36 +154,33 @@ class CircuitBreaker:
 
             # CLOSED or HALF_OPEN (probe claimed): let the call through.
             # Release the lock while executing so we don't block other threads.
-            current_state = self._state
+            generation = self._generation
 
         # Execute outside the lock
         try:
             result = func(*args, **kwargs)
-        except Exception as exc:
-            if ignore_exceptions and isinstance(exc, ignore_exceptions):
-                if current_state == CircuitState.HALF_OPEN:
-                    with self._lock:
-                        self._probing = False
-                raise
-            self._record_failure(current_state, exc)
-            raise
-        except BaseException:
-            if current_state == CircuitState.HALF_OPEN:
+        except BaseException as exc:
+            if isinstance(exc, Exception) and not isinstance(exc, ignore_exceptions):
+                self._record_failure(generation, exc)
+            else:
+                # An interrupted probe may release only its own slot.
                 with self._lock:
-                    if self._state == CircuitState.HALF_OPEN:
+                    if generation == self._generation:
                         self._probing = False
             raise
 
-        self._record_success(current_state)
+        self._record_success(generation)
         return result
 
     # ------------------------------------------------------------------
     # Internal state transitions
     # ------------------------------------------------------------------
 
-    def _record_success(self, previous_state: CircuitState) -> None:
+    def _record_success(self, generation: int) -> None:
         with self._lock:
-            if previous_state == CircuitState.HALF_OPEN:
+            if generation != self._generation:
+                return
+            if self._state == CircuitState.HALF_OPEN:
                 logger.info(
                     "CircuitBreaker '%s': probe succeeded, resetting to CLOSED",
                     self.name,
@@ -195,9 +194,11 @@ class CircuitBreaker:
             self._opened_at = None
             self._probing = False
 
-    def _record_failure(self, previous_state: CircuitState, exc: Exception) -> None:
+    def _record_failure(self, generation: int, exc: Exception) -> None:
         with self._lock:
-            if previous_state == CircuitState.HALF_OPEN:
+            if generation != self._generation:
+                return
+            if self._state == CircuitState.HALF_OPEN:
                 # Probe failed — reset the open timer so we wait another cooldown
                 logger.warning(
                     "CircuitBreaker '%s': probe FAILED (%s), resetting open timer",
@@ -218,15 +219,13 @@ class CircuitBreaker:
                 self.failure_threshold,
                 self._format_error(exc),
             )
-            if (
-                self._failure_count >= self.failure_threshold
-                and self._state == CircuitState.CLOSED
-            ):
+            if self._failure_count >= self.failure_threshold:
                 logger.warning(
                     "CircuitBreaker '%s': threshold reached (%d), transitioning to OPEN",
                     self.name,
                     self._failure_count,
                 )
+                self._generation += 1
                 self._state = CircuitState.OPEN
                 self._opened_at = time.monotonic()
 
@@ -237,6 +236,7 @@ class CircuitBreaker:
     def reset(self) -> None:
         """Manually reset the breaker to CLOSED (useful for testing)."""
         with self._lock:
+            self._generation += 1
             self._state = CircuitState.CLOSED
             self._failure_count = 0
             self._opened_at = None

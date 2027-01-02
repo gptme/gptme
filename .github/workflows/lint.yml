@@ -1,8 +1,14 @@
 name: Lint
 
 on:
-  push:
-    branches: [ master ]
+  # No master push trigger: the merge queue runs Lint on the exact commit
+  # master fast-forwards to (and release.yml checks merge_group suites too),
+  # so a push run repeated pre-commit, zizmor and typecheck on the same SHA.
+  # A 6-hourly schedule on master refreshes the refs/heads/master mypy cache
+  # for all PR and merge_group runs and uploads informational type-coverage.
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
   pull_request:
     # Stacked PRs target feature branches before their base lands on master.
     branches: [ master, 'feat/*' ]
@@ -10,13 +16,10 @@ on:
   merge_group:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
-# Master pushes share one group without cancel-in-progress: a running master
-# run finishes, but a queued one is replaced by the newer push, so a burst of
-# merges runs once on the latest commit instead of once per commit. Test keeps
-# one group per master commit (its slow suite attributes regressions); every
-# other run (release, dispatch, schedule) gets its own group.
+# Every other run (merge queue, dispatch) gets its own group, so none of them
+# can cancel or replace another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -24,10 +27,13 @@ jobs:
   # (gptme/gptme-contrib#1481). Run the configured .pre-commit-config.yaml
   # hooks so that class of breakage cannot stay green.
   pre-commit:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: latest-known
@@ -52,6 +58,7 @@ jobs:
   # triggers, app-token scope, cache poisoning). Each accepted finding carries
   # an inline `# zizmor: ignore[rule]` with its reason.
   zizmor:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -96,6 +103,8 @@ jobs:
       if: steps.py.outputs.python == 'false'
       run: echo "No mypy or OpenAPI inputs changed; skipping typecheck."
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
       if: steps.py.outputs.python != 'false'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: steps.py.outputs.python != 'false'
@@ -107,8 +116,19 @@ jobs:
       if: steps.py.outputs.python != 'false'
       run: uv sync --extra server --extra browser --extra telemetry --extra dspy --extra tui --frozen
     - name: Cache mypy
-      if: steps.py.outputs.python != 'false'
+      if: steps.py.outputs.python != 'false' && github.event_name != 'merge_group'
       uses: actions/cache@v6
+      with:
+        path: .mypy_cache
+        key: mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-${{ github.sha }}
+        restore-keys: |
+          mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-
+          mypy-${{ runner.os }}-py311-
+    # merge_group runs on ephemeral gh-readonly-queue/* branches that no later
+    # run can restore from; restore only so queue runs do not evict master/PR caches.
+    - name: Restore mypy cache (merge_group)
+      if: steps.py.outputs.python != 'false' && github.event_name == 'merge_group'
+      uses: actions/cache/restore@v6
       with:
         path: .mypy_cache
         key: mypy-${{ runner.os }}-py311-${{ hashFiles('uv.lock', 'mypy.ini', 'pyproject.toml') }}-${{ github.sha }}
@@ -117,13 +137,23 @@ jobs:
           mypy-${{ runner.os }}-py311-
     # The OpenAPI check needs the same install (server extra), so it runs here,
     # in parallel with mypy, instead of in its own job.
+    # --cobertura-xml-report and --txt-report disable mypy's incremental cache
+    # (re-checking all ~1,880 files + typeshed every run: ~62s vs ~2s warm).
+    # Run incremental `make typecheck` on pull_request and merge_group; generate
+    # and upload informational type-coverage on scheduled/manual master runs.
     - name: Typecheck and check OpenAPI spec
       if: steps.py.outputs.python != 'false'
+      env:
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         make check-openapi > openapi.log 2>&1 &
         openapi_pid=$!
         status=0
-        make typecheck-coverage || status=$?
+        if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          make typecheck-coverage || status=$?
+        else
+          make typecheck || status=$?
+        fi
         openapi_status=0
         wait "$openapi_pid" || openapi_status=$?
         echo "::group::OpenAPI check"
@@ -136,9 +166,41 @@ jobs:
         exit $status
 
     - name: Upload type coverage to Codecov
-      if: ${{ !cancelled() && steps.py.outputs.python != 'false' }}
+      if: ${{ !cancelled() && steps.py.outputs.python != 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         flags: type-coverage
         files: .mypy_coverage_report/cobertura.xml
+
+  # When a required Lint job fails in the merge queue, this merge_group commit
+  # cannot merge. Cancel the sibling Test run on the exact same SHA so its 6
+  # shards stop burning runner minutes immediately.
+  cancel-doomed-tests:
+    needs: [pre-commit, zizmor, typecheck]
+    if: failure() && github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+    - name: Cancel doomed merge_group Test run
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.sha }}
+      run: |
+        cancelled=0
+        for status in in_progress queued; do
+          payload=$(gh api "repos/${REPO}/actions/workflows/test.yml/runs?event=merge_group&status=${status}&per_page=100") || continue
+          ids=$(jq -r --arg sha "$HEAD_SHA" \
+            '.workflow_runs[] | select(.head_sha == $sha) | .id' <<< "$payload") || continue
+          while IFS= read -r rid; do
+            [ -n "$rid" ] || continue
+            echo "Cancelling doomed merge_group Test run ${rid} for failed Lint SHA ${HEAD_SHA}"
+            gh api -X POST "repos/${REPO}/actions/runs/${rid}/cancel" >/dev/null || true
+            cancelled=$((cancelled + 1))
+          done <<< "$ids"
+        done
+        echo "Cancelled ${cancelled} doomed merge_group Test run(s)."

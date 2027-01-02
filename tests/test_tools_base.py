@@ -1134,8 +1134,14 @@ class TestToolUseFormatting:
 
         assert "post hook broke" in yielded[-1].content
         assert yielded[-1].metadata == {"tool": "test_tool"}
-        assert yielded[-1].call_id == (call_id if result_kind == "empty" else None)
-        assert streamed == ([] if result_kind == "empty" else [actual_output])
+        # The result, even that there was none, already answered the call.
+        assert yielded[-1].call_id is None
+        if result_kind == "empty":
+            assert [m.content for m in streamed] == [
+                "Tool 'test_tool' ran and returned nothing."
+            ]
+        else:
+            assert streamed == [actual_output]
 
     def test_execute_adds_tool_provenance_to_identified_result(self, monkeypatch):
         actual_output = Message(
@@ -1759,6 +1765,38 @@ class TestToolExecutePreDeny:
             "Error executing tool 'test_tool': stream disconnected"
         )
         assert results[0].call_id == "call-denied"
+
+    @pytest.mark.parametrize(
+        ("error", "in_hook", "traceback"),
+        [
+            (ValueError("bad duration 'x'"), False, False),
+            (RuntimeError("boom"), False, True),
+            (ValueError("boom"), True, True),
+        ],
+    )
+    def test_rejected_call_shows_no_traceback(
+        self, monkeypatch, caplog, error, in_hook, traceback
+    ):
+        """A tool refuses wrong arguments with ValueError: that's no crash."""
+
+        def execute(code, args, kwargs):
+            if not in_hook:
+                raise error
+            return Message("system", "ran")
+
+        def hook(hook_type, data):
+            if in_hook and hook_type == HookType.TOOL_EXECUTE_POST:
+                raise error
+            return []
+
+        fake_tool = ToolSpec(name="test_tool", desc="test", execute=execute)
+        monkeypatch.setattr("gptme.tools.get_tool", lambda name: fake_tool)
+        monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+        with caplog.at_level("INFO", logger="gptme.tools.base"):
+            results = list(ToolUse("test_tool", [], None).execute())
+
+        assert results[-1].content == f"Error executing tool 'test_tool': {error}"
+        assert any(r.exc_info for r in caplog.records) is traceback
 
     @pytest.mark.parametrize("reason", ["", "   ", "\n\t"])
     def test_denial_without_reason_still_blocks(self, monkeypatch, reason):

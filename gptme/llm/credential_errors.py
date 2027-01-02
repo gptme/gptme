@@ -4,19 +4,23 @@ A mistyped or expired key is a common first-run failure. The SDKs report it as
 a bare 401 with a serialized body, which names neither the key nor its source.
 """
 
+import json
 import os
 import re
 import traceback
-from typing import TYPE_CHECKING
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, cast
 
 from .recovery import (
     _reason_in_body,
     describe_connection_failure,
     is_out_of_memory_error,
 )
+from .sent_keys import sent_keys
 
 if TYPE_CHECKING:
     from ..config import Config
+    from .models import Provider
 
 # Set by ``tag_provider()`` where the model is known. The SDK class does not tell:
 # most providers are reached through the OpenAI SDK.
@@ -33,6 +37,15 @@ _SIGN_IN_COMMANDS = {
     "gptme": "gptme-auth login",
 }
 
+# What these answer to a wrong key, instead of a 401. The words are needed too:
+# Google and xAI send 400 for any bad request, Requesty 403 for a missing permission.
+_REFUSED_KEY_WITHOUT_401 = {
+    # The second is for keys that start with "AQ."
+    "gemini": (400, ("valid API key", "Invalid Auth key")),
+    "xai": (400, ("Incorrect API key",)),
+    "requesty": (403, ("Invalid authorization token",)),
+}
+
 _FIX_THERE = "Set a working key there and restart gptme."
 
 
@@ -40,8 +53,10 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
     """Where ``config.get_env(env_var)`` found the key, or None if it is not set.
 
     Same layers in the same order: ``GPTME_<KEY>`` and ``<KEY>`` are both env
-    names, and the config files are always read under the bare key.
+    names. The config files can use either too, and are reported by the bare one.
     """
+    from ..config.env_table import env_table_get
+
     bare = env_var.removeprefix("GPTME_")
     layers = (
         (config.env_overrides.get(bare), f"{bare} in this session's settings"),
@@ -51,14 +66,14 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
         ),
         (os.environ.get(bare), f"the {bare} environment variable"),
         (
-            config.chat and config.chat.env.get(bare),
+            config.chat and env_table_get(config.chat.env, bare),
             f"{bare} in this conversation's config",
         ),
         (
-            config.project and config.project.env.get(bare),
+            config.project and env_table_get(config.project.env, bare),
             f"{bare} in this project's gptme.toml",
         ),
-        (config.user.env.get(bare), f"{bare} in your gptme config"),
+        (env_table_get(config.user.env, bare), f"{bare} in your gptme config"),
     )
     return next((source for value, source in layers if value), None)
 
@@ -100,6 +115,16 @@ def _own_server_key_advice(provider: str, config: "Config") -> str | None:
 
     custom = next((p for p in config.user.providers if p.name == provider), None)
     if provider == "local":
+        if not (config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL")):
+            # Without an address the key isn't sent either: see init in llm_openai.
+            from .constants import OLLAMA_DEFAULT_BASE_URL
+
+            return (
+                f"No server address is set, so gptme sent the placeholder key "
+                f"'ollama' to {OLLAMA_DEFAULT_BASE_URL}. Set OPENAI_BASE_URL to "
+                "your server's address, and OPENAI_API_KEY if it needs a key, "
+                "then restart gptme."
+            )
         env_var = "OPENAI_API_KEY"
     elif custom:
         if custom.api_key:
@@ -198,20 +223,100 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     return f"Error code: {status} - {reason}" if reason else None
 
 
+# The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
+_PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
+
+
+def _spellings(key: str) -> set[str]:
+    """The ways a server or an SDK can write *key* back into a message.
+
+    ``_reason_in_body`` collapses whitespace, and an SDK that puts the whole body
+    into its message writes the key as Python or JSON does: a key with a tab, a
+    line break or repeated spaces then no longer matches as it was sent.
+    """
+    python_repr = repr(key)
+    escaped = {key, python_repr[1:-1], json.dumps(key)[1:-1]}
+    if python_repr.startswith('"'):
+        # repr(message) can use single quotes even when repr(key) uses double
+        # quotes: surrounding text containing a double quote changes the choice.
+        escaped.add(python_repr[1:-1].replace("'", "\\'"))
+    # The collapse can follow the escaping: the text then has one space and a
+    # literal backslash-t where the key has two spaces and a tab.
+    spellings = escaped | {" ".join(spelling.split()) for spelling in escaped}
+    return {spelling for spelling in spellings if spelling}
+
+
+def redact_keys(text: str, keys: Iterable[object]) -> str:
+    """*text* with every spelling of *keys* taken out; non-keys are ignored."""
+    secrets = {
+        key
+        for key in keys
+        if isinstance(key, str) and key and key not in _PUBLIC_PLACEHOLDERS
+    }
+    # Redact longer keys first so an overlapping shorter key cannot expose a suffix.
+    spellings = {spelling for key in secrets for spelling in _spellings(key)}
+    for key in sorted(spellings, key=len, reverse=True):
+        text = text.replace(key, "[REDACTED]")
+        # ``_reason_in_body`` cuts a long text, which can leave the start of the key
+        for length in range(len(key) - 1, 0, -1):
+            if text.endswith(f"{key[:length]}…"):
+                text = text[: -length - 1] + "[REDACTED]…"
+                break
+    return text
+
+
+def without_sent_key(text: str, provider: str, error: BaseException) -> str:
+    """*text* with the key of ``provider``'s request taken out.
+
+    The key is the one the request carried (``sent_keys``), because the cached
+    client may hold another one by now. The client is read too, for an error that
+    did not pass through ``recover_generation``. Not from ``error.request``:
+    the SDK leaves the key out of it.
+    """
+    from . import llm_anthropic, llm_openai
+
+    clients = (
+        llm_openai.clients.get(cast("Provider", provider)),
+        llm_anthropic.get_client() if provider == "anthropic" else None,
+        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
+    )
+    return redact_keys(
+        text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
+    )
+
+
+def is_rejected_credentials(error: BaseException) -> bool:
+    """Whether a provider refused the key or sign-in (see ``tag_provider``)."""
+    provider = getattr(error, PROVIDER_ATTR, None)
+    if not provider:
+        return False
+    status = _status_code(error)
+    if status == 401:
+        return True
+    refused_status, words = _REFUSED_KEY_WITHOUT_401.get(provider, (None, ()))
+    if status is None or status != refused_status:
+        return False
+    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    return any(text in reason for text in words)
+
+
 def describe_rejected_credentials(error: BaseException) -> str | None:
-    """Explain a provider 401 (see ``tag_provider``), or None for other errors.
+    """Explain a refused key or sign-in, or None for other errors.
 
     The key itself is never printed.
     """
-    provider = getattr(error, PROVIDER_ATTR, None)
-    if not provider or _status_code(error) != 401:
+    if not is_rejected_credentials(error):
         return None
+    provider = getattr(error, PROVIDER_ATTR)
 
-    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    # Some servers repeat the key they refused
+    reason = without_sent_key(
+        _reason_in_body(getattr(error, "body", None)) or str(error), provider, error
+    )
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None
     credential = "sign-in" if sign_in else "API key"
     # The web UI recognizes this wording: getApiErrorPresentation in utils/api.ts.
-    text = f"{provider} rejected the {credential} (401: {reason.rstrip('.')})."
+    text = f"{provider} rejected the {credential} ({_status_code(error)}: {reason.rstrip('.')})."
     advice = (
         f"Sign in again with: {sign_in}"
         if sign_in
@@ -345,11 +450,12 @@ def describe_out_of_memory(error: BaseException) -> str | None:
     """Say what helps when a local model doesn't fit into memory."""
     if not is_out_of_memory_error(error):
         return None
+    # The advice first: the web UI shows only the first line at the prompt.
     return (
-        f"{_describe_serialized_body(error) or error}\n"
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
-        "own instructions need about 11000 tokens of it."
+        "own instructions need about 11000 tokens of it.\n"
+        f"{_describe_serialized_body(error) or error}"
     )
 
 

@@ -29,6 +29,10 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DO
 _KV_RE = re.compile(
     r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?P<value>.*)$"
 )
+# A top-level list field, up to the next top-level key.
+_LIST_FIELD_RE = re.compile(
+    r"^(keywords|supersedes):.*(?:\n(?![A-Za-z_][A-Za-z0-9_-]*:).*)*", re.MULTILINE
+)
 
 
 class MemoryParseError(ValueError):
@@ -136,10 +140,13 @@ class MemoryEntry:
 
     def description_in(self, text: str) -> bool:
         """Whether ``text`` says the description, as whole words."""
-        description = re.escape(" ".join(self.description.split()).casefold())
+        description = " ".join(self.description.split()).casefold()
         text = " ".join(text.split()).casefold()
+        # Compiling a regex per entry is slow, and most bodies don't have the text.
+        if description not in text:
+            return False
         # Whole words: "Use uv" is not in "Use uvloop".
-        return re.search(rf"(?<!\w){description}(?!\w)", text) is not None
+        return re.search(rf"(?<!\w){re.escape(description)}(?!\w)", text) is not None
 
     def index_line(self) -> str:
         line = f"- [{self.index_title}]({self.filename}) — {self.description}"
@@ -238,11 +245,64 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return m.group(1), text[m.end() :]
 
 
+_NAME_KEY_RE = re.compile(r"name[\"']?\s*:")
+# A one-word name, quoted or not: no comment, continuation line, or YAML constant.
+# Only on the first line, since a later one can be inside a quoted string.
+_PLAIN_NAME_RE = re.compile(
+    r"\Aname: (?!(?i:true|false|null)$)([\"']?)([A-Za-z][\w-]{3,})\1$(?!\n[ \t\n#])",
+    re.MULTILINE | re.ASCII,
+)
+# Escapes that can spell a letter, and so hide a ``keywords`` or ``name`` key.
+_LETTER_ESCAPE_RE = re.compile(r"\\[xuU]")
+
+
+def name_if_no_keywords(text: str) -> str | None:
+    """The name of an entry that certainly has no keywords, without parsing YAML.
+
+    ``None`` means "parse it to find out": the frontmatter mentions keywords, or
+    is written in a way (escapes, several ``name:`` keys) this check can't read.
+    """
+    parts = split_frontmatter(text)
+    if parts is None:
+        return None
+    raw = parts[0]
+    if (
+        "keywords" in raw
+        or _LETTER_ESCAPE_RE.search(raw)
+        or len(_NAME_KEY_RE.findall(raw)) != 1
+    ):
+        return None
+    m = _PLAIN_NAME_RE.match(raw)
+    return m.group(2) if m else None
+
+
+def _list_fields(raw: str) -> dict[str, Any]:
+    """The list fields of frontmatter that is invalid elsewhere.
+
+    Each field is loaded on its own, so it reads as it would in a valid file. A
+    field that is itself invalid is empty.
+    """
+    import yaml  # fmt: skip
+
+    from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
+
+    fields: dict[str, Any] = {}
+    for m in _LIST_FIELD_RE.finditer(raw):
+        try:
+            loaded = load_frontmatter_yaml(m[0])
+        except (yaml.YAMLError, ValueError, RecursionError):
+            loaded = None
+        # ``keywords:[a]`` without a space loads as text, not as a mapping
+        fields[m[1]] = loaded.get(m[1]) if isinstance(loaded, dict) else None
+    return fields
+
+
 def _lenient_load(raw: str) -> dict[str, Any]:
     """Line-based fallback for frontmatter that PyYAML rejects (unquoted colons etc.).
 
-    Handles top-level scalars and a one-level nested block (``metadata:``).
-    Lists and deeper nesting are dropped; ``audit`` will flag those files later.
+    Handles top-level scalars, the list fields and a one-level nested block
+    (``metadata:``). Other lists and deeper nesting are dropped; ``audit`` will
+    flag those files later.
     """
     data: dict[str, Any] = {}
     current: dict[str, Any] | None = None
@@ -261,7 +321,7 @@ def _lenient_load(raw: str) -> dict[str, Any]:
         else:
             current = None
             data[key] = value.strip("'\"")
-    return data
+    return data | _list_fields(raw)
 
 
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:

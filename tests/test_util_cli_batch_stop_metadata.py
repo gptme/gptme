@@ -233,9 +233,9 @@ def test_mixed_stdout_preserves_usage_and_tool_counts(stopped: bool) -> None:
     }
 
 
-@pytest.mark.parametrize("bytes_output", [False, True])
+@pytest.mark.parametrize("returncode", [0, 143])
 def test_timeout_wins_even_when_partial_stdout_contains_stop(
-    monkeypatch: pytest.MonkeyPatch, bytes_output: bool
+    monkeypatch: pytest.MonkeyPatch, returncode: int
 ) -> None:
     stdout = _message_stdout(
         Message(
@@ -245,15 +245,18 @@ def test_timeout_wins_even_when_partial_stdout_contains_stop(
         )
     )
 
-    def timeout_run(cmd: list[str], **kwargs: Any) -> None:
-        raise subprocess.TimeoutExpired(
-            cmd,
-            kwargs["timeout"],
-            output=stdout.encode() if bytes_output else stdout,
-            stderr="partial child diagnostic",
+    def timeout_run(
+        cmd: list[str], **kwargs: Any
+    ) -> tuple[subprocess.CompletedProcess[str], bool]:
+        assert kwargs["timeout"] == 2.5
+        return (
+            subprocess.CompletedProcess(
+                cmd, returncode, stdout=stdout, stderr="partial child diagnostic"
+            ),
+            True,
         )
 
-    monkeypatch.setattr(cmd_batch.subprocess, "run", timeout_run)
+    monkeypatch.setattr(cmd_batch, "_run_child", timeout_run)
     record = cmd_batch._run_one_prompt(
         index=3, prompt="inspect the issue", model=None, max_turns=1, timeout=2.5
     )
@@ -261,7 +264,7 @@ def test_timeout_wins_even_when_partial_stdout_contains_stop(
     assert record["exit_reason"] == "timeout"
     assert record["returncode"] is None
     assert record["error"] == "timed out after 2.5s"
-    assert record["tokens"] == 0
+    assert record["tokens"] == 9
     assert record["tool_calls"] == 0
 
 

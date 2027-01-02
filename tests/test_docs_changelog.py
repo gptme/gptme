@@ -1,11 +1,31 @@
 """Check that stable release notes appear in the rendered Sphinx changelog."""
 
+import hashlib
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+
+@pytest.mark.parametrize(
+    ("version", "published_body_sha256"),
+    [
+        ("v0.40.1", "e63ddcddbafad047b81d1eff366ff66d6946a5a0d4f92b9bdbaec3ca84adcf1c"),
+        ("v0.40.2", "2efa56082dfad4873fdb4142d5cf74bf1d1d6afbb378138c3057b1988172ff72"),
+    ],
+)
+def test_release_notes_match_published_bodies(
+    version: str, published_body_sha256: str
+) -> None:
+    # Snapshots of `gh release view vX.Y.Z --json body` on 2026-12-28.
+    # Hash the complete body, not selected phrases: omitted lines and older wording
+    # must both fail, without a network dependency or duplicating the release text.
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    page = (docs / "releases" / f"{version}.md").read_text(encoding="utf-8")
+    body = page.split(f"# {version}\n", 1)[1].strip()
+    assert hashlib.sha256(body.encode()).hexdigest() == published_body_sha256
 
 
 @pytest.mark.slow
@@ -38,7 +58,19 @@ def test_stable_release_notes_in_published_changelog(tmp_path: Path) -> None:
     assert build.returncode == 0, build.stdout + build.stderr
 
     changelog = (output / "changelog.html").read_text(encoding="utf-8")
-    versions = ("v0.39.0", "v0.38.0", "v0.37.0", "v0.36.0", "v0.35.1")
+    versions = (
+        "v0.41.2",
+        "v0.41.1",
+        "v0.41.0",
+        "v0.40.2",
+        "v0.40.1",
+        "v0.40.0",
+        "v0.39.0",
+        "v0.38.0",
+        "v0.37.0",
+        "v0.36.0",
+        "v0.35.1",
+    )
     release_links = [f'href="releases/{version}.html"' for version in versions]
     for version, link in zip(versions, release_links, strict=True):
         assert link in changelog, f"{version} is missing from the rendered changelog"

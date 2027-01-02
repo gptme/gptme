@@ -14,6 +14,7 @@ from gptme.tools import get_tools, init_tools, set_tools
 from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.util.unrun_results import (
     REMOVED_MARKER,
+    WAIT_MARKER,
     correction_after_step,
     cut_invented_result,
     cut_while_streaming,
@@ -24,9 +25,10 @@ RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
 
 
 @pytest.fixture(autouse=True)
-def _tools():
+def _tools(monkeypatch):
     before, tools = get_tool_format(), get_tools()
-    init_tools(allowlist=["shell", "save", "complete"])
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")  # not the developer's own
+    init_tools(allowlist=["shell", "save", "ipython", "complete"])
     set_tool_format("markdown")
     yield
     set_tool_format(before)
@@ -85,6 +87,78 @@ def test_quoted_results_stay(reply):
     assert cut_invented_result(reply) is None
 
 
+READ = "```shell\ncat a.py\n```"
+SAVE = "```save a.py\nprint(2)\n```"
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "",
+        "Now I see the problem.\n\n",
+        # The invented listing of gptme/gptme#6542.
+        "```python\ndef show(name='tracks.csv'):\n    pass\n```\n\nI'll patch it.\n\n",
+        "The file:\n\n```\nprint(1)\n```\n\n",
+    ],
+)
+def test_a_change_waits_for_what_the_reply_asked_to_see(between):
+    reply = f"Let me look.\n\n{READ}\n\n{between}{SAVE}\n\nDone."
+    expected = f"Let me look.\n\n{READ}\n\n{WAIT_MARKER}"
+    assert cut_invented_result(reply) == expected
+    # While streaming, before a line of the new content arrives.
+    lines = reply.splitlines(keepends=True)
+    cuts = [cut_while_streaming("".join(lines[: i + 1])) for i in range(len(lines))]
+    assert next(i for i, cut in enumerate(cuts) if cut) == lines.index("```save a.py\n")
+    assert next(cut for cut in cuts if cut) == expected
+
+
+def test_an_invented_result_before_the_waiting_change_is_still_cut():
+    text = f"I ran it.\n\n{RESULT}\n\n{READ}\n\n```save a.py\n"
+    # The stream ends at the change, so no later check sees the reply.
+    assert cut_while_streaming(text) == f"I ran it.\n\n{REMOVED_MARKER}"
+    # Between the call and the change, streamed or not.
+    fake = f"{READ}\n\n```stdout\nx\n```\n\n{SAVE}"
+    assert cut_invented_result(fake) == f"{READ}\n\n{REMOVED_MARKER}"
+    real = [ran("python test_a.py", "OK")]
+    copy = f"{real[0].content}\n\n{READ}"
+    cut = cut_while_streaming(f"{copy}\n\n```save a.py\n", real)
+    assert cut == f"{copy}\n\n{WAIT_MARKER}"
+
+
+def test_every_read_before_the_change_runs():
+    reads = f"{READ}\n\n```shell\ncat b.py\n```"
+    assert cut_invented_result(f"{reads}\n\n{SAVE}") == f"{reads}\n\n{WAIT_MARKER}"
+    # A change, then its test, then a change that rests on the test.
+    reply = f"{SAVE}\n\n{CALL}"
+    assert cut_invented_result(f"{reply}\n\n{SAVE}") == f"{reply}\n\n{WAIT_MARKER}"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        f"{READ}\n\n{CALL}",
+        f"{SAVE}\n\n{CALL}",
+        f"{SAVE}\n\n{SAVE}",
+        f"<thinking>\n{READ}\n</thinking>\n{SAVE}",
+        f"````text\n{READ}\n\n{SAVE}\n````",
+        f"```save notes.md\n{READ}\n\n{SAVE}\n```",
+    ],
+)
+def test_calls_that_do_not_depend_on_a_result_stay_together(reply):
+    assert cut_invented_result(reply) is None
+
+
+def test_a_change_after_a_read_runs_when_asked_to_run_all_calls(monkeypatch):
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "0")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is None
+    monkeypatch.setenv("GPTME_BREAK_ON_TOOLUSE", "1")
+    assert cut_invented_result(f"{READ}\n\n{SAVE}") is not None
+
+
+def test_a_change_beside_native_calls_stays():
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", tool_format="tool") is None
+
+
 def test_an_example_beside_native_calls_stays():
     reply = f"Usage:\n{CALL}\nOutput:\n```json\n{{}}\n```"
     assert cut_invented_result(reply) is not None
@@ -138,6 +212,7 @@ def test_a_checkpoint_may_restate_earlier_results():
     # An older result, and a call with its output.
     text = f"{RESULT}\n\n{CALL}\n\n```stdout\n1\n```\n"
     assert cut_invented_result(text, [ask]) is None
+    assert cut_invented_result(f"{READ}\n\n{SAVE}", [ask]) is None
     assert cut_while_streaming(text, [ask]) is None
     assert cut_invented_result(text, [Message("user", "hi")]) == REMOVED_MARKER
     assert cut_while_streaming(text, [Message("user", "hi")]) is not None
@@ -213,6 +288,106 @@ def ran(command, output="", code=0):
     if code:
         content += f"Return code: {code}\n"
     return Message("system", content)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<shell>cat queue.py</shell>",
+        "I look.\n\n<shell>\nls\ncat queue.py\n</shell>\n",
+        '<save path="a.py">\nprint(1)\n</save>',
+        "<think>\nI read it.\n</think>\n\n<shell>\nls\n</shell>",
+        "```text\na\n```\n\n<shell>ls</shell>",
+        '<save path="a.py">\n```python\nprint(1)\n```\n</save>',
+        "<shell cat queue.py>\n<shell cat cues.txt>",
+    ],
+)
+def test_a_call_written_as_a_tag_is_asked_for_again(reply):
+    note = correction_after_step(chat(reply, tool_format="markdown"))
+    assert note is not None
+    assert (note.metadata or {}).get("unrun_correction") == "tag"
+    assert "nothing ran" in note.content
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Use the `<shell>` tag, and close it with </shell>",
+        "```html\n<shell>ls</shell>\n```",
+        "Write it so:\n\n```html\n<shell>\nls\n```\n\nand end with </shell>",
+        "```html\n<shell ls>",
+        "<section>\nHello\n</section>",
+        "Usage:\n<shell>",
+        "It is written <shell ls>",
+        "a.sh <shell script>",
+        "<shell>ls</shell> is how the page marks a command.",
+        "Done.\n<think>\n<shell>ls</shell>",
+        f"{CALL}\n\n<shell>ls</shell>",
+    ],
+)
+def test_a_tag_that_is_no_attempted_call_is_left_alone(reply):
+    assert correction_after_step(chat(reply, tool_format="markdown")) is None
+
+
+def test_a_tag_is_not_judged_in_another_tool_format():
+    assert correction_after_step(chat("<shell>ls</shell>", tool_format="tool")) is None
+
+
+def test_a_tag_in_a_compaction_checkpoint_is_left_alone():
+    ask = Message(
+        "user", "Summarize.", metadata={"compaction_checkpoint_view": "compacted-001"}
+    )
+    reply = chat("<shell>ls</shell>", tool_format="markdown")[-1]
+    assert correction_after_step([Message("user", "hi"), reply]) is not None
+    assert correction_after_step([ask, reply]) is None
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml", "tool"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "<think>\nLet me write the script.\n</think>\n",
+        "<think>\nBoth files are saved:\n```\n1. Harbor\n```\n</think>",
+        "<think>\nLet me run it.",
+    ],
+)
+def test_a_reply_that_is_only_thinking_is_asked_for_more(reply, tool_format):
+    log = chat(reply, tool_format=tool_format)
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        assert (note.metadata or {}).get("unrun_correction") == "thinking"
+        assert ("```save hello.py" in note.content) == (tool_format == "markdown")
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "metadata"),
+    [
+        ("", {}),
+        ("<think>\nEasy.\n</think>\n\n4", {}),
+        ("<think>\nI look.\n</think>\n\n" + CALL, {}),
+        (
+            '<think>\nI look.\n</think>\n@shell(call-1): {"command": "ls"}',
+            {"tool_format": "tool"},
+        ),
+        # Cut off by the length limit: another try would be cut off again.
+        ("<think>\nLet me", {"incomplete": True}),
+    ],
+)
+def test_other_replies_are_not_taken_for_only_thinking(reply, metadata):
+    log = chat(reply, **{"tool_format": "markdown", **metadata})
+    assert correction_after_step(log) is None
+
+
+def test_a_model_that_keeps_writing_tags_ends_its_turn():
+    log = chat("<shell>ls</shell>", tool_format="markdown")
+    for _ in range(2):
+        note = correction_after_step(log)
+        assert note is not None
+        log += [note, log[-1]]
+    assert correction_after_step(log) is None
 
 
 @pytest.mark.parametrize(

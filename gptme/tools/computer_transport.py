@@ -225,7 +225,7 @@ class NativeComputerTransport(ComputerTransport):
             import os
 
             display = os.getenv("DISPLAY", ":1")
-            _run_xdotool(f"mousemove --sync {x} {y}", display)
+            _run_xdotool(f"mousemove {x} {y}", display)
 
     def left_click(self) -> None:
         self._click(1)
@@ -301,7 +301,7 @@ class NativeComputerTransport(ComputerTransport):
             import os
 
             display = os.getenv("DISPLAY", ":1")
-            _run_xdotool(f"mousedown 1 mousemove --sync {x} {y} mouseup 1", display)
+            _run_xdotool(f"mousedown 1 mousemove {x} {y} mouseup 1", display)
 
     def scroll(self, x: int, y: int, direction: str, amount: int = 3) -> None:
         from .computer import (
@@ -324,13 +324,18 @@ class NativeComputerTransport(ComputerTransport):
             _linux_scroll(sx, sy, direction, display, amount)
 
     def screenshot(self, width: int = 0, height: int = 0) -> Path:
+        from PIL import Image
+
+        from .computer import _get_api_resolution
         from .screenshot import screenshot as take_screenshot
 
         path = take_screenshot()
         if not path.exists():
             raise RuntimeError("Screenshot failed")
-        if width and height:
-            _resize_image(path, width, height)
+        if not width or not height:
+            width, height = _get_api_resolution()
+        with Image.open(path) as image:
+            image.resize((width, height), Image.Resampling.LANCZOS).save(path)
         return path
 
     def cursor_position(self) -> tuple[int, int]:

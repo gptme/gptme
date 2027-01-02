@@ -305,7 +305,7 @@ def test_request_allowlisted_validates_every_redirect_hop(monkeypatch):
         def raise_for_status(self):
             pass
 
-    def fake_request(method, url, timeout=None, allow_redirects=False):
+    def fake_request(method, url, timeout=None, allow_redirects=False, stream=False):
         assert allow_redirects is False
         requested_urls.append(url)
         if url == "https://allowed.example.com/start":
@@ -345,7 +345,7 @@ def test_request_allowlisted_follows_allowed_redirects(monkeypatch):
 
     urls = ["https://a.example.com/start", "https://b.example.com/end"]
 
-    def fake_request(method, url, timeout=None, allow_redirects=False):
+    def fake_request(method, url, timeout=None, allow_redirects=False, stream=False):
         next_url = (
             urls[urls.index(url) + 1] if urls.index(url) + 1 < len(urls) else None
         )
@@ -390,7 +390,9 @@ def test_request_allowlisted_preserves_cookies_across_hops(monkeypatch):
         def __init__(self):
             self.cookies = FakeCookies()
 
-        def request(self, method, url, timeout=None, allow_redirects=False):
+        def request(
+            self, method, url, timeout=None, allow_redirects=False, stream=False
+        ):
             sent_cookies.append(dict(self.cookies._cookies))
             if url == "https://allowed.example.com/start":
                 resp = FakeResponse(url, redirect_to="https://allowed.example.com/doc")
@@ -425,7 +427,9 @@ def test_request_allowlisted_tenth_hop_response_is_checked(monkeypatch):
             self.headers = {"Location": redirect_to} if redirect_to else {}
 
     class FakeSession:
-        def request(self, method, url, timeout=None, allow_redirects=False):
+        def request(
+            self, method, url, timeout=None, allow_redirects=False, stream=False
+        ):
             calls.append(url)
             # Redirect on every request except the one after the max hops.
             redirect_to = (

@@ -46,6 +46,59 @@ def test_execute_python_stdout_with_result():
     assert "42" in output, "result should be shown"
 
 
+@pytest.fixture
+def inprocess(monkeypatch):
+    monkeypatch.setattr("gptme.tools.python._IPYTHON_BACKEND", "inprocess")
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("import json\n\njson.loads('nope')", 3),  # raised far down in a library
+        ("def f():\n    return 1 / 0\n\nf()", 2),  # the function, not its call
+        ("x = 1\n1 / 0", 2),
+    ],
+)
+def test_execute_python_names_the_line_of_the_cell(inprocess, code, line):
+    assert f"Exception during execution on line {line}:" in run(code)
+
+
+def test_execute_python_error_in_a_function_of_an_earlier_cell(inprocess):
+    """A line of the earlier cell would be read as one of this cell."""
+    run("def earlier():\n    pass\n    pass\n    return 1 / 0")
+    assert "Exception during execution on line 2:" in run("x = 1\nearlier()")
+
+
+@pytest.mark.parametrize("raised", [False, True])
+def test_execute_python_keeps_the_output_when_str_fails(inprocess, raised):
+    """E.g. an ORM object whose session is closed."""
+    output = run(
+        "class Row(Exception):\n"
+        "    def __str__(self): raise ValueError('detached')\n"
+        "    __repr__ = __str__\n"
+        "print('before')\n" + ("raise Row()" if raised else "Row()")
+    )
+    assert "before" in output
+    assert "<Row object, str() raised ValueError>" in output
+
+
+@pytest.mark.parametrize("call", ["exit()", "quit()", "exit(1)"])
+def test_execute_python_exit_ends_the_cell_only(inprocess, call):
+    output = run(f"kept = 41\nprint('before')\n{call}\nprint('after')")
+    assert "SystemExit" in output
+    assert "AttributeError" not in output
+    assert "before" in output
+    assert "after" not in output
+    assert "42" in run("kept + 1")
+
+
+def test_execute_python_exit_works_after_a_reset(inprocess):
+    run("%reset -f")
+    output = run("exit()")
+    assert "SystemExit" in output
+    assert "AttributeError" not in output
+
+
 def test_execute_python_result_only():
     """When a cell only returns a value (no print), result should appear."""
     output = run("42")
@@ -487,6 +540,81 @@ from gptme.message import Message
     # Should fall through to repr output, not yield 2 items of mixed type
     assert len(msgs) == 1, f"Expected 1 repr output message, got {len(msgs)}: {msgs}"
     assert "not-a-message" in msgs[0].content
+
+
+_TWO_PICTURES = """\
+from gptme.message import Message
+def look(name):
+    return Message("system", f"picture {name}")
+"""
+
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """Not the Jupyter kernel, which gptme picks where ipykernel is installed."""
+    monkeypatch.setattr("gptme.tools.python._resolve_kernel_backend", lambda: False)
+
+
+@pytest.mark.parametrize("cell", ['look("a")\nlook("b")', '[look("a"), look("b")]'])
+def test_every_message_of_a_cell_is_shown(cell, in_process):
+    """Of two view_image() calls the model used to see the second one only."""
+    msgs = list(execute_python(_TWO_PICTURES + cell, [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+
+
+def test_messages_keep_what_the_cell_printed(in_process):
+    """Else "page error: ..." before view_image() never reaches the model."""
+    cell = _TWO_PICTURES + 'print("page error: x is not defined")\nlook("a")'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "page error: x is not defined" in second.content
+    assert "Message" not in second.content
+
+
+def test_messages_before_an_error_or_a_result(in_process, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cell = _TWO_PICTURES + 'look("a")\n'
+    first, second = execute_python(cell + "1 / 0", [], None)
+    assert first.content == "picture a"
+    assert "ZeroDivisionError" in second.content
+    first, second = execute_python(cell + "6 * 7", [], None)
+    assert first.content == "picture a"
+    assert "42" in second.content
+    # A plot saved by the last line keeps its preview.
+    plot = "from pathlib import Path\nx = Path('p.png').write_bytes(b'png')"
+    first, second = execute_python(cell + plot, [], None)
+    assert first.content == "picture a"
+    assert (second.metadata or {}).get("artifacts")
+    # Nothing is left over for the next cell, and other calls stay unshown.
+    (only,) = execute_python("len('abcde')\nx = 1", [], None)
+    assert only.content.strip() == "Executed code block."
+
+
+def test_messages_survive_a_reset_of_the_shell(in_process):
+    """`%reset` drops the hook the transformer calls; two lines must still run."""
+    list(execute_python("%reset -f", [], None))
+    msgs = list(execute_python(_TWO_PICTURES + 'look("a")\nlook("b")', [], None))
+    assert [m.content for m in msgs] == ["picture a", "picture b"]
+    # Also a reset in the middle of a cell.
+    msgs = list(
+        execute_python(
+            _TWO_PICTURES
+            + '%reset -f\nprint("ok")\nfrom gptme.message import Message\n'
+            'Message("system", "last")',
+            [],
+            None,
+        )
+    )
+    assert any("ok" in m.content for m in msgs)
+
+
+def test_messages_kept_when_the_cell_times_out(in_process, monkeypatch):
+    """A picture loaded before the timeout is not lost to the timeout message."""
+    monkeypatch.setenv("GPTME_IPYTHON_TIMEOUT", "0.5")
+    cell = _TWO_PICTURES + 'look("a")\nimport time\nwhile True:\n    time.sleep(0.01)'
+    first, second = execute_python(cell, [], None)
+    assert first.content == "picture a"
+    assert "timed out" in second.content
 
 
 @pytest.mark.slow

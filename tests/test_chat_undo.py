@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-from gptme.commands import handle_cmd
+from gptme.commands import execute_cmd, handle_cmd
 from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 from gptme.tools import init_tools
@@ -148,3 +148,45 @@ def test_undo_zero_and_output_of_other_messages_are_left_alone(tmp_path):
     assert len(manager.log) == len(TURN) + 1
     list(handle_cmd("/undo", _with_command(manager, "/undo")))
     assert len(manager.log) == len(TURN)
+
+
+@pytest.mark.parametrize(
+    ("typed", "left"),
+    [
+        (["/undo 3"], ["instructions", "today is Monday", "write a line"]),
+        (["/undo 4"], ["instructions", "today is Monday"]),
+        (["/undo 99"], ["instructions", "today is Monday"]),
+        (["/undo 4", "/undo"], ["instructions", "today is Monday"]),
+        (["/backtrack 0"], ["instructions", "today is Monday"]),
+        (["/backtrack 3"], ["instructions", "today is Monday", "write a line"]),
+    ],
+)
+def test_going_back_never_removes_the_system_prompt(tmp_path, typed, left):
+    """Without it the model answers with no instructions and no tools."""
+    log = [TURN[0], Message("system", "today is Monday"), *TURN[1:]]
+    manager = LogManager(log, logdir=tmp_path / "log", lock=False)
+    for line in typed:
+        manager.append(Message("user", line))
+        list(handle_cmd(line, manager))
+    assert [m.content for m in manager.log] == left
+
+
+def test_undo_in_a_new_chat_says_there_is_nothing_to_undo(tmp_path, capsys):
+    manager = LogManager([TURN[0]], logdir=tmp_path / "log", lock=False)
+    manager.append(Message("user", "/undo"))
+    list(handle_cmd("/undo", manager))
+    assert [m.content for m in manager.log] == ["instructions"]
+    assert "Nothing to undo" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line", ["/undo", "/undo 99", "/backtrack 0"])
+def test_the_note_of_an_earlier_backtrack_can_be_taken_back(tmp_path, line):
+    manager = LogManager(list(TURN), logdir=tmp_path / "log", lock=False)
+    msg = Message("user", "/backtrack 0 --reason use tabs")
+    manager.append(msg)
+    assert execute_cmd(msg, manager)
+    assert "use tabs" in manager.log[-1].content
+    manager = LogManager.load(manager.logdir, lock=False)
+    manager.append(Message("user", line))
+    list(handle_cmd(line, manager))
+    assert [m.content for m in manager.log] == ["instructions"]

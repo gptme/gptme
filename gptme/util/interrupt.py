@@ -2,19 +2,182 @@
 Sets up a KeyboardInterrupt handler to handle Ctrl-C during the chat loop.
 """
 
+import atexit
 import os
+import queue
+import signal
+import sys
 import threading
 import time
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import SupportsIndex
+from types import FrameType
+from typing import Any, SupportsIndex
 
 from . import console
 
 
 class CliTermination(SystemExit):
     """External CLI termination that must escape tool error capture."""
+
+
+# How long the exit cleanup may take after a termination signal.
+TERMINATION_CLEANUP_S = 10.0
+
+# What handle_termination_signals() left installed after a signal. A later call in
+# the same process replaces it like the default action.
+_left_after_signal: Any = signal.SIG_DFL
+
+
+def handle_termination_signals(
+    on_signal: Callable[[int], None] | None = None,
+) -> Callable[[], None]:
+    """Let Python cleanup run on SIGTERM, and on SIGHUP (a closed terminal window).
+
+    By default both end the process at once and leave detached background jobs
+    alive, with their ports taken. Only the default action is replaced: under
+    nohup SIGHUP is ignored and stays so. ``on_signal`` gets the exit code before
+    the main thread unwinds, and then has to end the process itself: further
+    signals don't interrupt the unwinding. Returns a function that undoes it. Once
+    a signal has come, further ones are ignored for ``TERMINATION_CLEANUP_S``,
+    because the atexit cleanup still has to run, and then end the process again.
+    """
+    ended_at: float | None = None
+
+    def terminate(signum: int, frame: FrameType | None) -> None:
+        nonlocal ended_at
+        now = time.monotonic()
+        # Closing a window sends SIGHUP more than once (the kernel and the shell).
+        # Raising again would cut short the cleanup the first one started.
+        if ended_at is not None and (
+            on_signal is not None or now - ended_at < TERMINATION_CLEANUP_S
+        ):
+            return
+        ended_at = now
+        if on_signal is not None:
+            on_signal(128 + signum)
+        raise CliTermination(128 + signum)
+
+    def ignore_during_cleanup(signum: int, frame: FrameType | None) -> None:
+        # Not SIG_IGN: child processes would inherit it, and a host that catches
+        # the SystemExit could never be stopped again.
+        if ended_at is None or time.monotonic() - ended_at >= TERMINATION_CLEANUP_S:
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
+
+    handled = [
+        getattr(signal, name)
+        for name in ("SIGTERM", "SIGHUP")  # Windows has no SIGHUP
+        if hasattr(signal, name)
+        # Python sets signal handlers in the main thread only
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(getattr(signal, name))
+        in (signal.SIG_DFL, _left_after_signal)
+    ]
+    for signum in handled:
+        signal.signal(signum, terminate)
+
+    def restore() -> None:
+        global _left_after_signal
+        left = signal.SIG_DFL if ended_at is None else ignore_during_cleanup
+        for signum in handled:
+            if signal.getsignal(signum) is terminate:
+                signal.signal(signum, left)
+        _left_after_signal = left
+
+    return restore
+
+
+# How long the main thread may take to stop after the signal, and after that
+# other threads that Python waits for at exit.
+TERMINATION_GRACE_S = 2.0
+
+# How long the main thread may take from there to Python's exit: flushing telemetry
+# and closing MCP servers have time limits of their own, which add up. If Python
+# hasn't begun to exit by then, a host caught the SystemExit and goes on.
+TERMINATION_EXIT_S = 60.0
+
+
+@contextmanager
+def ending_on_termination(
+    stop: Callable[[], object] | None = None, *, unwind_s: float | None = None
+) -> Generator[None, None, None]:
+    """End the process on SIGTERM and SIGHUP (a closed window), whatever still runs.
+
+    The signal unwinds the main thread, but that can take long: in gptme-tui,
+    ``app.run()`` first waits for the turn's thread, which ``stop`` asks to end.
+    After that Python waits for all other non-daemon threads (parallel subagents)
+    before it runs the atexit cleanup (background jobs, watches, shells). If the
+    unwinding takes more than ``unwind_s`` or the other threads more than
+    ``TERMINATION_GRACE_S``, run that cleanup from here and exit. Only one of the
+    two threads does it, and here it has a time limit.
+    """
+    if unwind_s is None:
+        unwind_s = TERMINATION_GRACE_S
+    codes: queue.SimpleQueue[int | None] = queue.SimpleQueue()
+    unwound = threading.Event()
+    exiting = threading.Event()
+    cleanup = threading.Lock()  # never released: whoever gets it ends the process
+
+    def clean_up() -> None:
+        atexit._run_exitfuncs()
+        # os._exit() drops what is still buffered, e.g. output sent to a file.
+        for stream in (sys.stdout, sys.stderr):
+            with suppress(Exception):
+                stream.flush()
+
+    def end() -> None:
+        code = codes.get()
+        if code is None:
+            return
+        if stop is not None:
+            stop()
+        if unwound.wait(unwind_s):
+            if not exiting.wait(TERMINATION_EXIT_S):
+                return  # a host caught the exception and goes on
+            time.sleep(TERMINATION_GRACE_S)
+        if not cleanup.acquire(blocking=False):
+            return
+        # A callback may wait for a lock that the stuck turn holds.
+        callbacks = threading.Thread(target=clean_up, daemon=True)
+        callbacks.start()
+        callbacks.join(TERMINATION_CLEANUP_S)
+        os._exit(code)
+
+    def claim_cleanup() -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return  # called from end(), which has claimed it
+        if not cleanup.acquire(blocking=False):
+            ending.join()  # It is cleaning up and then ends the process.
+
+    # Started now: a signal handler must not start a thread, because the signal may
+    # have interrupted a holder of threading's locks. SimpleQueue.put is reentrant.
+    ending = threading.Thread(target=end, daemon=True)
+    ending.start()
+    signalled = False
+
+    def on_signal(code: int) -> None:
+        nonlocal signalled
+        signalled = True
+        codes.put(code)
+
+    restore = handle_termination_signals(on_signal)
+    try:
+        yield
+    finally:
+        restore()
+        if signalled:
+            atexit.register(claim_cleanup)  # last in, so it runs first
+            # Runs before Python waits for other threads, unlike atexit callbacks.
+            register = getattr(threading, "_register_atexit", atexit.register)
+            with suppress(RuntimeError):  # already shutting down
+                register(exiting.set)
+            unwound.set()
+            if cleanup.locked():
+                ending.join()
+        else:
+            codes.put(None)
 
 
 class UserInterrupt(KeyboardInterrupt):

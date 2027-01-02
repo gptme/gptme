@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import CANCEL_POLL_S, CANCEL_READ_TIMEOUT_S, raise_if_cancelled
 
 logger = logging.getLogger(__name__)
@@ -111,10 +112,16 @@ def oauth_get_api_key(
 
             qs = parse_qs(parsed.query)
             code_list = qs.get("code", [])
-            if not code_list:
-                _result["error"] = Exception("No 'code' in OAuth callback URL")
+            if code_list:
+                # The first code counts, not one from a later request.
+                _result.setdefault("code", code_list[0])
+            elif "error" in qs:
+                # Anybody can send such a request, so don't show its text.
+                _result.setdefault("error", "the sign-in was refused or cancelled")
             else:
-                _result["code"] = code_list[0]
+                # Not from OpenRouter: the real callback may still arrive.
+                self._respond(400, "No authorization code received")
+                return
 
             self._respond(
                 200,
@@ -133,7 +140,7 @@ def oauth_get_api_key(
             self.wfile.write(encoded)
 
     try:
-        server = http.server.HTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
+        server = LoopbackHTTPServer(("127.0.0.1", OAUTH_CALLBACK_PORT), _Handler)
     except OSError as exc:
         raise RuntimeError(
             f"Could not start OAuth callback server on port {OAUTH_CALLBACK_PORT}: {exc}"

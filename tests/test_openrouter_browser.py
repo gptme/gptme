@@ -14,10 +14,10 @@ def test_oauth_browser_selection(
     monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
     """macOS uses Launch Services, not webbrowser's terminal-browser fallback."""
-    # Bind port 0 and use the port HTTPServer picked: probing a free port and
+    # Bind port 0 and use the port the server picked: probing a free port and
     # releasing it lets another process take it before the listener binds.
     monkeypatch.setattr(oauth, "OAUTH_CALLBACK_PORT", 0)
-    server_type = oauth.http.server.HTTPServer
+    server_type = oauth.LoopbackHTTPServer
     servers = []
 
     def make_server(*args, **kwargs):
@@ -25,7 +25,7 @@ def test_oauth_browser_selection(
         servers.append(server)
         return server
 
-    monkeypatch.setattr(oauth.http.server, "HTTPServer", make_server)
+    monkeypatch.setattr(oauth, "LoopbackHTTPServer", make_server)
 
     def open_url(url: str) -> bool:
         callback = urlparse(parse_qs(urlparse(url).query)["callback_url"][0])
@@ -91,8 +91,8 @@ def test_macos_launch_failure_keeps_manual_callback_alive(
     monkeypatch: pytest.MonkeyPatch, failure: OSError | int
 ) -> None:
     monkeypatch.setattr(oauth, "OAUTH_CALLBACK_PORT", 0)
-    # Use the port actually bound by HTTPServer, since port 0 picks a free one.
-    server_type = oauth.http.server.HTTPServer
+    # Use the port actually bound by the server, since port 0 picks a free one.
+    server_type = oauth.LoopbackHTTPServer
     servers = []
 
     def make_server(*args, **kwargs):
@@ -100,7 +100,7 @@ def test_macos_launch_failure_keeps_manual_callback_alive(
         servers.append(server)
         return server
 
-    monkeypatch.setattr(oauth.http.server, "HTTPServer", make_server)
+    monkeypatch.setattr(oauth, "LoopbackHTTPServer", make_server)
     monkeypatch.setattr("sys.platform", "darwin")
     native_open = Mock(
         side_effect=failure if isinstance(failure, OSError) else None,

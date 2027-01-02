@@ -216,6 +216,38 @@ def test_chats_fork_name_collision(monkeypatch):
         assert "already exists" in result.output
 
 
+def test_chats_fork_twice_in_the_same_second(monkeypatch, tmp_path):
+    """The name gptme picks itself must not collide with its previous fork."""
+    import datetime as datetime_module
+
+    from gptme.cli import cmd_chats
+
+    class FrozenDatetime(datetime_module.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+
+    monkeypatch.setattr(datetime_module, "datetime", FrozenDatetime)
+    monkeypatch.setattr(cmd_chats, "get_logs_dir", lambda: tmp_path)
+    _write_conversation(
+        tmp_path / "source-session",
+        [
+            {"role": "user", "content": "Q1."},
+            {"role": "assistant", "content": "A1."},
+        ],
+    )
+
+    for _ in range(3):
+        result = CliRunner().invoke(
+            cmd_chats.chats_fork, ["source-session", "--at-turn", "1"]
+        )
+        assert result.exit_code == 0, result.output
+
+    base = "source-session-fork-20260102-030405"
+    forks = {p.parent.name for p in tmp_path.glob("*/conversation.jsonl")}
+    assert forks == {"source-session", base, f"{base}-2", f"{base}-3"}
+
+
 def test_chats_fork_name_collision_stale_state(monkeypatch):
     """Forking into a dir with stale state (no conversation.jsonl) should also error."""
     from gptme.cli.cmd_chats import chats_fork

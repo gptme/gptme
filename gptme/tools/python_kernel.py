@@ -28,7 +28,6 @@ import signal
 import socket
 import struct
 import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from contextvars import Context, copy_context
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..util.install import get_extras_install_command
+from ..util.processes import list_processes
 from ..util.workspace import current_workspace
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import group_alive, kill_group
@@ -325,7 +325,15 @@ class BridgeServer:
                             return [portable(item) for item in value]
                         return value
 
-                    result = {"result": portable(ret)}
+                    result = {
+                        "result": portable(ret),
+                        "messages": isinstance(ret, Message)
+                        or (
+                            isinstance(ret, list)
+                            and bool(ret)
+                            and all(isinstance(m, Message) for m in ret)
+                        ),
+                    }
                 except Exception as exc:
                     result = {"error": str(exc), "exc_type": type(exc).__name__}
 
@@ -364,6 +372,7 @@ import pickle as _gptme_pickle
 import socket as _gptme_socket
 import struct as _gptme_struct
 import os as _gptme_os
+import types as _gptme_types
 
 _GPTME_BRIDGE_PORT = {port}
 _GPTME_BRIDGE_TOKEN = bytes.fromhex('{token_hex}')
@@ -377,6 +386,18 @@ def _gptme_recv_exact(s, n):
             break
         buf.extend(chunk)
     return bytes(buf)
+
+class _GptmeMessage(_gptme_types.SimpleNamespace):
+    '''A Message from the gptme process, which need not be importable here.'''
+    def __str__(self):
+        return self.content
+
+    def __reduce__(self):
+        # gptme does not have this class: send it back as a plain namespace.
+        return _gptme_types.SimpleNamespace, (), dict(vars(self))
+
+# What helpers returned in the current cell. gptme already shows these.
+_gptme_delivered = []
 
 def _gptme_rpc(fn_name, *args, **kwargs):
     '''Call a function in the gptme process via the bridge socket.'''
@@ -397,7 +418,15 @@ def _gptme_rpc(fn_name, *args, **kwargs):
     _result = _gptme_pickle.loads(bytes(_buf))
     if 'error' in _result:
         raise RuntimeError(f"Bridge call {{fn_name}} failed: {{_result['error']}}")
-    return _result['result']
+    _value = _result['result']
+    if _result.get('messages'):
+        if isinstance(_value, list):
+            _value = [_GptmeMessage(**vars(_m)) for _m in _value]
+            _gptme_delivered.extend(_value)
+        else:
+            _value = _GptmeMessage(**vars(_value))
+            _gptme_delivered.append(_value)
+    return _value
 
 # Wrap ip.displayhook to intercept gptme Message / list[Message] cell results
 # and deliver them back to gptme via the bridge.  This prevents the kernel
@@ -427,7 +456,13 @@ class _GptmeDisplayHookWrapper:
             _tn = _t.__name__
             _mod = getattr(_t, '__module__', '')
             _msgs = None
-            if _tn == 'Message' and 'gptme' in _mod:
+            _vals = value if _tn == 'list' else [value]
+            if _vals and all(type(_m) is _GptmeMessage for _m in _vals):
+                # gptme rebuilds and shows those kept from an earlier cell.
+                _msgs = [_m for _m in _vals if not any(_m is _d for _d in _gptme_delivered)]
+                if not _msgs:
+                    return
+            elif _tn == 'Message' and 'gptme' in _mod:
                 _msgs = [value]
             elif _tn == 'list' and value:
                 if all(type(_m).__name__ == 'Message' and 'gptme' in getattr(type(_m), '__module__', '') for _m in value):
@@ -443,6 +478,7 @@ class _GptmeDisplayHookWrapper:
         _gptme_orig_hook(value)
     def set_parent(self, parent):
         import sys as _gptme_sys2
+        _gptme_delivered.clear()
         _gptme_orig_hook.set_parent(parent)   # this resets sys.displayhook = orig
         _gptme_sys2.displayhook = self         # repair: restore wrapper
     def __getattr__(self, name):
@@ -464,6 +500,14 @@ _gptme_hook_wrapper = _GptmeDisplayHookWrapper()
 _gptme_ip.displayhook = _gptme_hook_wrapper
 _gptme_ip.display_trap.hook = _gptme_hook_wrapper
 _gptme_sys.displayhook = _gptme_hook_wrapper
+
+# ipykernel's exit/quit end the kernel, and the variables with it, some cells
+# later. End the cell like sys.exit() does.
+_gptme_ip.ask_exit = _gptme_sys.exit
+
+# ipykernel leaves the help of `name?` to a notebook's pager. Show it as output.
+from IPython.core import page as _gptme_page
+_gptme_ip.set_hook('show_in_pager', _gptme_page.as_hook(_gptme_page.display_page))
 """
 
 _STUB_TEMPLATE = (
@@ -840,7 +884,11 @@ class KernelBackend:
         bridge = self._bridge
 
         def _gptme_deliver_messages(msgs: list) -> None:
-            bridge.messages.extend(msgs)
+            from ..message import Message
+
+            bridge.messages.extend(
+                m if isinstance(m, Message) else Message(**vars(m)) for m in msgs
+            )
 
         self._bridge.register(_gptme_deliver_messages)
 
@@ -1124,7 +1172,7 @@ class KernelBackend:
             elif msg_type == "error":
                 import re
 
-                tb_lines = content.get("traceback", [])
+                tb_lines = _shorten_traceback(content.get("traceback", []))
                 clean_tb = [
                     re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line) for line in tb_lines
                 ]
@@ -1240,36 +1288,7 @@ class KernelBackend:
                 self._active_execute_msg_id = None
                 break
 
-    @staticmethod
-    def _list_processes() -> list[tuple[int, int, int]]:
-        """Return ``(pid, ppid, pgid)`` for every visible process.
-
-        Linux reads procfs directly: slim container images ship without ``ps``.
-        """
-        processes = []
-        if sys.platform == "linux":
-            for entry in os.listdir("/proc"):
-                if not entry.isdigit():
-                    continue
-                try:
-                    stat = Path(f"/proc/{entry}/stat").read_bytes()
-                except OSError:  # exited since the listing, or hidden from us
-                    continue
-                # The parenthesised command name may contain spaces or ")".
-                fields = stat.rpartition(b")")[2].split()
-                processes.append((int(entry), int(fields[1]), int(fields[2])))
-            return processes
-        listing = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid=,pgid="],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=5,
-        )
-        for line in listing.stdout.splitlines():
-            pid, ppid, pgid = map(int, line.split())
-            processes.append((pid, ppid, pgid))
-        return processes
+    _list_processes = staticmethod(list_processes)
 
     def _interrupt_uv_workers(self) -> bool:
         """Signal cell workers without signalling uv or the kernel twice.
@@ -1366,6 +1385,18 @@ class KernelBackend:
                 # This also runs on a second Ctrl-C.
                 logger.warning("Kernel did not acknowledge interrupt; shutting it down")
                 self._reset_after_interrupt("Kernel interrupt was not acknowledged.")
+
+
+def _shorten_traceback(entries: list[str]) -> list[str]:
+    """Leave out the middle of a long traceback; it has one entry per frame.
+
+    Endless recursion has about a thousand, and nobody reads them.
+    """
+    first, last = 10, 20
+    omitted = len(entries) - first - last
+    if omitted <= 1:
+        return entries
+    return [*entries[:first], f"[... {omitted} frames omitted ...]\n", *entries[-last:]]
 
 
 def _cap_kernel_text(text: str) -> str:

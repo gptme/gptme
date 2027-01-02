@@ -55,6 +55,42 @@ Unreleased
 2026
 ----
 
+December
+
+- v0.41.2 (2026-12-29)
+
+  - Pictures and scanned documents reach the model with a ChatGPT sign-in; text piped into gptme is no longer cut off at a pause
+  - In ``gptme-tui`` the message you are writing no longer answers an open question
+
+- v0.41.1 (2026-12-26)
+
+  - Typing ahead in ``gptme-tui`` no longer approves a command by accident; the ``read`` tool is on in new chats
+  - OpenAI models that are switched off in January are no longer listed or chosen; the web UI counts the cost of a whole chat
+
+- v0.41.0 (2026-12-26)
+
+  - Stop and Ctrl+C end the running command; a restart or a lost connection no longer loses what you wrote
+  - Files that gptme changed can be taken back; PDF, Word, Excel and PowerPoint files can be read
+
+- v0.40.2 (2026-12-26)
+
+  - Asks before more things run, are read or are changed: the ``gh`` tool, shell reads through variables, login files
+  - A new task in the web UI starts at once; WebP pictures and large photos reach the model
+
+- v0.40.1 (2026-12-25)
+
+  - Fixes for Windows consoles, Enter with a Japanese or Chinese word in the web UI, ``/undo`` and ``/rename``
+
+- v0.40.0 (2026-12-24)
+
+  - Web UI: fewer confirmation prompts in the workspace, clickable file names, messages while gptme works
+  - ``/btw`` for side questions, ``gptme-util chats export -f jsonl``
+  - Clearer errors for local models, and a stop for endlessly repeated lines
+
+- v0.39.0 (2026-12-02)
+
+  - MCP tools for coding agents (``ask_model``, ``search_chats``), realtime voice gateway mode
+
 August
 
 - v0.33.0 (2026-08-19)

@@ -30,12 +30,13 @@ remain fixed.
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
-  start a separate Bash process. It inherits the Python parent's current working
-  directory and environment, not the persistent foreground shell's state.
-  Foreground ``cd`` and ``export`` changes are therefore not a reliable setup
-  step for these jobs; shell-local variables and functions do not transfer.
-  The Python process's directory can differ between CLI and workspace/server
-  sessions, so specify the directory inside every explicit background call.
+  start a separate Bash process with the working directory and supported user
+  variables, exported or not, that the foreground shell has at that moment.
+  Scalars, indexed arrays and associative arrays transfer, including their
+  export, integer and case-conversion attributes. Readonly variables, name
+  references, Bash runtime variables (including names beginning with ``BASH``),
+  and gptme's ``__gptme_`` helpers do not transfer. Functions, aliases and shell
+  options do not transfer either, and nothing a job changes comes back.
 - **Automatic foreground promotion** leaves the already-running command in its
   existing shell when it exceeds the soft timeout. It does not relaunch that
   command using the explicit-background inheritance rules. It keeps the hard
@@ -58,20 +59,21 @@ There are three distinct ways for work to continue in the background:
   ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
   the wrapper process.
 
-Make explicit background calls self-contained. Use an absolute directory and
-``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
-variables in that same call and verify a project marker or Git root before
-running a build/test command. For a disposable worktree, a harmless check is:
+Collection uses a private temporary directory, not command output. A sandboxed
+shell can't see the system's, so that directory is then in the pinned workspace.
+The collecting child has a 64 MiB address-space limit and a file-size limit;
+Python reads at most 1 MB (or a quarter of ``GPTME_SHELL_MAX_OUTPUT_BYTES``, if
+that is less). No complete dump is buffered in Bash. If collection fails, hits
+a limit, cannot write to that directory, or the platform cannot enforce those
+limits, the job starts with the environment of the gptme process and the start
+message says so. Windows and macOS currently always use that fallback; macOS
+does not enforce the address-space limit used by this collector.
 
-.. code-block:: bash
+After successful collection, any failed variable assignment or failure to enter
+the foreground's directory stops the job before the command runs, with an error
+message. It never runs with partially restored variables or in another checkout.
 
-    cd -- /absolute/path/to/disposable-worktree &&
-      test -f pyproject.toml &&
-      git rev-parse --show-toplevel
-
-Do not set a path variable in one foreground call and assume it exists in a
-later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically, and are stopped when
+Managed jobs report their completion automatically, and are stopped when
 the gptme session ends: start an app that should outlive it in another terminal.
 Control them with the
 :doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
@@ -131,9 +133,11 @@ specific command-text patterns, not every equivalent spelling:
 
 - ``git add .`` / ``git add -A`` / ``git commit -a`` — bulk staging
 - Destructive git: ``git reset --hard``, ``git clean -f``, ``git push -f``
-- ``rm -rf /`` (also ``/./``, ``/*``, quoted ``/``), ``sudo rm -rf /``, and
-  ``rm -rf *``. Flag-order variants such as ``rm -fr /`` or ``rm -r -f /``
-  are **not** hard-denied; they reach the confirmation prompt.
+- A recursive ``rm`` (``-rf``, ``-fr``, ``-r -f``, ``--recursive``) of ``/``, a
+  home folder (``~``, ``$HOME``, or a full path such as ``/home/bob``, also another
+  user's), a folder above it, everything in one of them (``~/*``), or a bare ``*``,
+  also as one of several targets: ``rm -rf build ~/``. Anything more specific, such as ``rm -rf *.tmp`` or
+  ``rm -rf ~/.cache/thumbnails``, reaches the confirmation prompt.
 - ``chmod 777``
 - ``pkill`` / ``killall``
 - Piping to shell interpreters: ``... | bash``, ``... | python3``

@@ -1,4 +1,4 @@
-import { getDateGroup, groupByDate } from '../time';
+import { getDateGroup, getRelativeTimeString, groupByDate } from '../time';
 
 describe('getDateGroup', () => {
   // Use a fixed "now" so tests are deterministic
@@ -135,4 +135,40 @@ describe('groupByDate', () => {
     const groups = groupByDate(items, (i) => i.ts, now);
     expect(groups.map((g) => g.group)).toEqual(['February', 'January', 'December 2025']);
   });
+});
+
+describe('getRelativeTimeString', () => {
+  beforeAll(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-29T07:45:00'));
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([
+    ['2026-12-29T07:44:30', 'just now'],
+    ['2026-12-29T07:05:00', '40min ago'],
+    ['2026-12-28T08:00:00', '23h ago'],
+    ['2026-12-28T07:00:00', 'yesterday'],
+    ['2026-12-28T00:00:00', 'yesterday'],
+    // Less than 48 hours ago, but the day before yesterday.
+    ['2026-12-27T16:12:40', '2d ago'],
+    ['2026-12-23T23:00:00', '6d ago'],
+    ['2026-12-22T23:00:00', '1w ago'],
+  ])('%s is "%s"', (at, label) => {
+    expect(getRelativeTimeString(new Date(at))).toBe(label);
+  });
+
+  // The second evening ends a day of 25 hours in Europe, the third one in the US.
+  it.each(['2026-12-29T07:45:00', '2026-10-25T23:50:00', '2026-11-01T23:50:00'])(
+    'never says yesterday for a chat listed under another day, at %s',
+    (now) => {
+      jest.setSystemTime(new Date(now));
+      for (let minutes = 24 * 60; minutes < 96 * 60; minutes += 10) {
+        const at = new Date(Date.now() - minutes * 60_000);
+        expect(getRelativeTimeString(at) === 'yesterday').toBe(getDateGroup(at) === 'Yesterday');
+      }
+    }
+  );
 });

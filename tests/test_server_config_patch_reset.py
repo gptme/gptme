@@ -111,3 +111,34 @@ def test_patch_rejects_bool_and_non_finite_sampling(
     chat = _get(client, cid)["chat"]
     assert chat["temperature"] == 0.7
     assert chat["top_p"] == 0.5
+
+
+@pytest.mark.parametrize("field", ["stream", "interactive"])
+def test_patch_null_bool_is_the_default_in_the_response(
+    client: FlaskClient, field: str
+) -> None:
+    cid = _create(client)
+    _patch(client, cid, {"chat": {field: False}})
+
+    assert _patch(client, cid, {"chat": {field: None}})["chat"][field] is True
+    assert _get(client, cid)["chat"][field] is True
+
+
+def test_patch_null_interactive_keeps_the_interactive_prompt(
+    client: FlaskClient,
+) -> None:
+    # The chat was saved as interactive, but its prompt told the model that no
+    # user is available and not to ask before running commands.
+    cid = f"patch-reset-{uuid4().hex}"
+    r = client.put(f"/api/v2/conversations/{cid}", json={"prompt": "full"})
+    assert r.status_code == 200, r.get_json()
+
+    def prompt() -> str:
+        log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
+        return "\n".join(m["content"] for m in log if m["role"] == "system")
+
+    _patch(client, cid, {"chat": {"interactive": False}})
+    assert "You are in non-interactive mode" in prompt()
+
+    _patch(client, cid, {"chat": {"interactive": None}})
+    assert "You are in non-interactive mode" not in prompt()

@@ -24,6 +24,7 @@ import asyncio
 import logging
 import os
 import threading
+from collections.abc import Generator
 from io import TextIOWrapper
 from typing import IO, TYPE_CHECKING, Any
 
@@ -44,7 +45,7 @@ from ..util.interrupt import (
 from .agent_tools import AGENT_TOOLS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
 
     from ..tools.base import ToolSpec
     from ..tools.shell import ShellSession
@@ -121,7 +122,10 @@ def _toolspec_to_mcp_tool(tool: ToolSpec) -> types.Tool:
 
 def _collect_tool_output(gen: Generator[Any, None, None]) -> str:
     """Collect text output from a tool execute() generator."""
-    return "\n".join(msg.content for msg in gen if msg.content)
+    from ..tools._results import tool_result_message
+
+    messages = (tool_result_message(result) for result in gen)
+    return "\n".join(msg.content for msg in messages if msg.content)
 
 
 class _InterruptibleCall:
@@ -278,6 +282,7 @@ class GptmeMCPServer:
                 from ..hooks import ConfirmAction, get_confirmation
                 from ..hooks.confirm import preconfirmed
                 from ..hooks.registry import set_registry
+                from ..tools._results import tool_result_message
                 from ..tools.base import ToolUse, using_current_tool_use
                 from ..tools.shell import _shell_var as _shell_ctxvar
 
@@ -320,12 +325,12 @@ class GptmeMCPServer:
                     # re-dispatch TOOL_CONFIRM (hooks must fire once per MCP op).
                     with preconfirmed(tool_use):
                         result = tool.execute(None, None, kwargs)  # type: ignore[misc]
-                        if hasattr(result, "__iter__"):
-                            output = _collect_tool_output(result)  # type: ignore[arg-type]
+                        if result is None:
+                            output = ""
+                        elif isinstance(result, Generator):
+                            output = _collect_tool_output(result)
                         else:
-                            output = (
-                                str(result.content) if result and result.content else ""
-                            )
+                            output = tool_result_message(result).content
 
                 if name in AGENT_TOOLS:
                     return output

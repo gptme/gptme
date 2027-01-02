@@ -253,6 +253,9 @@ function toPortMessage(event: ParsedExtensionStreamEvent): Record<string, unknow
       return { type: 'TOKEN', token: event.token };
     case 'started':
       return { type: 'GENERATING' };
+    case 'retry':
+      // Empties the half reply the panel shows, as a new reply does.
+      return { type: 'GENERATING' };
     case 'complete':
       return { type: 'REPLY', content: event.content };
     case 'tool_pending':

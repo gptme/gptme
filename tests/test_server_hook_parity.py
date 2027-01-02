@@ -559,6 +559,109 @@ def test_server_step_reports_retried_model_request(conversation, monkeypatch):
     assert retry["reason"]
 
 
+def _dropped_connection() -> Exception:
+    """What openai raises when the provider closes a stream halfway."""
+    import httpx
+
+    openai = pytest.importorskip("openai")
+    return openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+
+
+def _run_dropped_step(conversation, monkeypatch, attempts, on_backoff=None):
+    """Stream each of ``attempts`` (text, drops?) and return calls and events."""
+    name, session, manager = conversation
+    calls: list[int] = []
+
+    def flaky(messages, *a, **kw):
+        text, drops = attempts[len(calls)]
+        calls.append(len(messages))
+        yield text
+        if drops:
+            raise _dropped_connection()
+
+    def backoff(*args):
+        if on_backoff:
+            on_backoff()
+        return False
+
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+    monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "2")
+    monkeypatch.setattr("gptme.llm.recovery.backoff_wait", backoff)
+    monkeypatch.setattr("gptme.server.session_step._stream", flaky)
+    cursor = session.events_count
+    session.generating = True
+    session.step_seq += 1
+    step(name, session, MODEL, manager.workspace, step_seq=session.step_seq)
+    events = [
+        e
+        for e in session.get_events_since(cursor)
+        if e["type"] in ("generation_progress", "generation_retry", "error")
+    ]
+    log = LogManager.load(name, lock=False).log.messages
+    return calls, events, [m.content for m in log if m.role == "assistant"]
+
+
+def test_reply_cut_off_by_the_provider_is_asked_again(conversation, monkeypatch):
+    hooks: list[bool] = []
+
+    def pre_hook(messages, **kwargs):
+        hooks.append(True)
+        yield Message("system", "context")
+
+    register_hook("parity_once", HookType.GENERATION_PRE, pre_hook)
+    try:
+        calls, events, replies = _run_dropped_step(
+            conversation, monkeypatch, [("Day 1:\n", True), ("Day 1: Alfama", False)]
+        )
+    finally:
+        unregister_hook("parity_once", HookType.GENERATION_PRE)
+
+    assert replies == ["Day 1: Alfama"]
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert hooks == [True]
+    retry = [e["type"] for e in events].index("generation_retry")
+    assert events[retry]["reason"] == "The reply broke off"
+    text = [
+        "".join(e.get("token", "") for e in part)
+        for part in (events[:retry], events[retry:])
+    ]
+    assert text == ["Day 1:\n", "Day 1: Alfama"]
+
+
+def test_reply_that_keeps_being_cut_off_ends_in_an_error(conversation, monkeypatch):
+    calls, events, replies = _run_dropped_step(
+        conversation, monkeypatch, [("Day 1:\n", True)] * 3
+    )
+
+    assert len(calls) == 2
+    assert events[-1]["type"] == "error"
+    assert replies == []
+    assert not conversation[1].generating
+
+
+def test_stop_while_waiting_to_ask_again_sends_nothing(conversation, monkeypatch):
+    from gptme.server.streamed_reply import interrupted_event
+
+    name, session, _ = conversation
+    stopped: list = []
+
+    def stop():
+        with SessionManager.conversation_lock(name):
+            with session.step_lock:
+                session.interrupted = True
+                session.step_seq += 1
+            stopped.append(interrupted_event(name))
+
+    calls, events, replies = _run_dropped_step(
+        conversation, monkeypatch, [("Day 1:\n", True)] * 3, on_backoff=stop
+    )
+
+    assert len(calls) == 1
+    assert "error" not in [e["type"] for e in events]
+    # The page dropped the half reply at the retry; the stop doesn't bring it back.
+    assert replies == [] and "message" not in stopped[0]
+
+
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 def test_adapter_retry_loop_notifies(provider, monkeypatch):
     """The adapters' own retry loops report each retry to the bound consumer."""

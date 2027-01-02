@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
-from gptme.config import ProviderConfig
+from gptme.config import Config, ProviderConfig, UserConfig
 from gptme.llm.local_discovery import (
     DiscoveryResult,
     LocalProviderCandidate,
@@ -27,8 +29,7 @@ def _disable_real_local_discovery(monkeypatch):
 @pytest.fixture
 def mock_config(mocker):
     """Mock configuration with provider settings."""
-    config = Mock()
-    config.user.providers = []
+    config = Config(user=UserConfig())
     mocker.patch("gptme.cli.util.get_config", return_value=config)
     return config
 
@@ -116,6 +117,13 @@ class TestProvidersList:
 class TestProvidersTest:
     """Tests for 'providers test' command."""
 
+    def test_address_without_http_is_named(self, mock_config, make_provider):
+        """The SDK only says "Connection error."."""
+        mock_config.user.providers = [make_provider(base_url="localhost:1/v1")]
+        result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+        assert result.exit_code == 1
+        assert "must start with http:// or https://" in result.output
+
     def test_provider_not_found(self, mock_config):
         """Test when provider name doesn't match any config."""
         runner = CliRunner()
@@ -148,6 +156,41 @@ class TestProvidersTest:
         result = runner.invoke(main, ["providers", "test", "test-provider"])
         assert result.exit_code == 1
         assert "not set" in result.output
+
+    @pytest.mark.parametrize("key_env", ["GW_KEY", None])
+    @pytest.mark.parametrize("is_set", [True, False])
+    def test_key_from_the_env_table_of_the_config(
+        self, mock_config, make_provider, monkeypatch, key_env, is_set
+    ):
+        """A conversation reads the key there too, so the test has to."""
+        name = key_env or "TEST_PROVIDER_API_KEY"
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+        mock_config.user.providers = [make_provider(api_key_env=key_env)]
+        mock_config.user.env = {name: "config-key"} if is_set else {}
+        mock_client = Mock()
+        mock_client.models.list.return_value = []
+
+        with patch("openai.OpenAI", return_value=mock_client) as mock_cls:
+            result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+
+        if is_set:
+            assert result.exit_code == 0, result.output
+            assert mock_cls.call_args.kwargs["api_key"] == "config-key"
+            assert f"API Key: ${name}" in result.output
+        elif key_env:
+            # Named in the config, so the server needs it.
+            assert result.exit_code == 1
+            assert "$GW_KEY is not set" in result.output
+            mock_cls.assert_not_called()
+        else:
+            # Not named: taken for a server without a key, and says so.
+            assert result.exit_code == 0, result.output
+            assert mock_cls.call_args.kwargs["api_key"] == "default-key"
+            assert (
+                "API Key: none ($TEST_PROVIDER_API_KEY is not set), sending a placeholder"
+                in result.output
+            )
 
     def test_successful_connection(self, mock_config, make_provider):
         """Test successful provider connection listing models."""
@@ -213,6 +256,59 @@ class TestProvidersTest:
         assert result.exit_code == 1
         assert "Connection failed" in result.output
         assert "Connection refused" in result.output
+
+    @pytest.mark.parametrize(
+        ("path", "status", "content_type", "body"),
+        [
+            ("", 200, "text/html", b"<html>LM Studio</html>"),
+            ("", 404, "text/plain", b"404 page not found"),
+            # A relay without a model list: the address is right.
+            ("/v1", 404, "text/plain", b"404 page not found"),
+        ],
+        ids=["web-page", "not-found", "no-model-list"],
+    )
+    def test_answer_is_not_a_model_list(
+        self,
+        mock_config,
+        make_provider,
+        monkeypatch,
+        path,
+        status,
+        content_type,
+        body,
+    ):
+        """A server's root answers with a page or a 404, not a list of models."""
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        # A proxy in the environment must not answer for the server.
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            mock_config.user.providers = [
+                make_provider(
+                    base_url=f"http://127.0.0.1:{server.server_port}{path}",
+                    api_key="k",
+                )
+            ]
+            result = CliRunner().invoke(main, ["providers", "test", "test-provider"])
+            server.shutdown()
+
+        assert result.exit_code == 1
+        assert "not with a list of models" in result.output
+        assert ("usually ends in /v1" in result.output) == (path == "")
+        assert ("404" in result.output) == (status == 404)
+        assert "_set_private_attributes" not in result.output
 
     def test_many_models_truncated(self, mock_config, make_provider):
         """Test that model list is truncated after 10 entries."""

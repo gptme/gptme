@@ -100,6 +100,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache, wraps
@@ -118,7 +119,7 @@ from ..util.gh import (
 from ..util.install import get_extras_install_command
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
-from ._url_safety import _validate_url_scheme
+from ._url_safety import PdfResponse, _validate_url_scheme
 from .base import (
     ToolFunction,
     ToolSpec,
@@ -142,7 +143,9 @@ else:
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
+def _request_allowlisted(
+    method: str, url: str, timeout: int, stream: bool = False
+) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -154,12 +157,16 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
     A per-call ``Session`` preserves cookies across hops: a PDF endpoint may
     set a cookie on the redirect response that the destination requires, and
     per-hop standalone requests would drop it.
+
+    With ``stream=True`` the body is not read yet, and the caller must close the
+    response.
     """
     method = method.upper()
     session = requests.Session()
+
     try:
         response: requests.Response = session.request(
-            method, url, timeout=timeout, allow_redirects=False
+            method, url, timeout=timeout, allow_redirects=False, stream=stream
         )
         for hop in range(_MAX_REDIRECT_HOPS + 1):
             if response.status_code not in (301, 302, 303, 307, 308) or not (
@@ -167,12 +174,16 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
             ):
                 return response
             if hop == _MAX_REDIRECT_HOPS:
+                if stream:
+                    response.close()
                 break
+            if stream:
+                response.close()
             # Location may be relative; resolve against the current URL.
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
             response = session.request(
-                method, next_url, timeout=timeout, allow_redirects=False
+                method, next_url, timeout=timeout, allow_redirects=False, stream=stream
             )
         raise RuntimeError(f"Too many redirects fetching {url}")
     finally:
@@ -546,7 +557,9 @@ def _browser_max_output_chars() -> int:
     return value
 
 
-def _bound_browser_result(result: str, command_info: str) -> str:
+def _bound_browser_result(
+    result: str, command_info: str, limit: int | None = None
+) -> str:
     """Keep the head and tail of an oversized browser result.
 
     The full text is saved under the conversation's ``tool-outputs/`` when a
@@ -555,7 +568,8 @@ def _bound_browser_result(result: str, command_info: str) -> str:
     ``limit`` counts retained source characters, not total length: the marker
     (and saved path) are appended on top so recovery stays possible at any limit.
     """
-    limit = _browser_max_output_chars()
+    if limit is None:
+        limit = _browser_max_output_chars()
     if len(result) <= limit:
         return result
 
@@ -862,33 +876,42 @@ def _is_pdf_url(url: str) -> bool:
     """Check if URL points to a PDF file."""
     _validate_url_scheme(url)
 
-    # Check URL extension
-    if url.lower().endswith(".pdf"):
-        return True
-
-    # Check Content-Type header
+    # A .pdf suffix can name an HTML wrapper (for example a wiki file page).
+    # Prefer a web-page content type; generic download types keep the suffix fallback.
     try:
         # Manual redirect following: every hop is allowlist-checked
         # before the request is made.
         response = _request_allowlisted("HEAD", url, timeout=10)
-        content_type = response.headers.get("Content-Type", "").lower()
-        return "application/pdf" in content_type
-    except requests.RequestException:
-        # If we can't check headers, rely on URL extension
-        return False
+        # If HEAD is refused, don't probe with a GET: that could use up a link
+        # that works only once. Both backends notice a PDF during the real load.
+        content_type = (
+            response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        )
+        if content_type == "application/pdf":
+            return True
+        if response.ok and (
+            content_type.startswith("text/") or content_type == "application/xhtml+xml"
+        ):
+            return False
+    except (requests.RequestException, RuntimeError):
+        pass
+    return url.lower().endswith(".pdf")
 
 
 # Default max pages for PDF reading
 DEFAULT_PDF_MAX_PAGES = 10
 
 
-def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
+def _read_pdf_url(
+    url: str, max_pages: int | None = None, data: bytes | None = None
+) -> str:
     """Read PDF content from URL using pypdf.
 
     Args:
         url: URL of the PDF to read
         max_pages: Maximum number of pages to read (default: 10).
                    Set to 0 to read all pages.
+        data: The PDF itself, if the browser already has it.
     """
     _validate_url_scheme(url)
 
@@ -905,15 +928,17 @@ def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
         max_pages = DEFAULT_PDF_MAX_PAGES
 
     try:
-        # Download PDF content
-        logger.info(f"Downloading PDF from: {url}")
-        # Manual redirect following: every hop is allowlist-checked
-        # before the request is made.
-        response = _request_allowlisted("GET", url, timeout=30)
-        response.raise_for_status()
+        if data is None:
+            # Download PDF content
+            logger.info(f"Downloading PDF from: {url}")
+            # Manual redirect following: every hop is allowlist-checked
+            # before the request is made.
+            response = _request_allowlisted("GET", url, timeout=30)
+            response.raise_for_status()
+            data = response.content
 
         # Read PDF
-        pdf_file = BytesIO(response.content)
+        pdf_file = BytesIO(data)
         reader = pypdf.PdfReader(pdf_file)
         total_pages = len(reader.pages)
 
@@ -967,6 +992,118 @@ def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
         return f"Error reading PDF: {e}"
 
 
+# Far more than fits into a prompt, but a PR's diff can be much larger still
+_MAX_PR_DIFF_BYTES = 10_000_000
+_MAX_PR_DIFF_SECONDS = 30
+# Room for the marker of a cut, which can name a file
+_CUT_MARKER_RESERVE = 500
+
+
+def _read_body_start(response: "requests.Response") -> tuple[bytes, bool]:
+    """Read a streamed body up to the size and time limits for a PR's diff.
+
+    Returns the bytes and whether the rest was left out. The time is checked
+    between chunks; within one, only the request's own timeout applies.
+    """
+    deadline = time.monotonic() + _MAX_PR_DIFF_SECONDS
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        body += chunk
+        if len(body) > _MAX_PR_DIFF_BYTES:
+            return bytes(body[:_MAX_PR_DIFF_BYTES]), True
+        if time.monotonic() > deadline:
+            return bytes(body), True
+    return bytes(body), False
+
+
+def _read_public_pr_diff(url: str) -> str | None:
+    """Fetch the code changes of a public GitHub PR as plain text, without a login.
+
+    Returns None when GitHub doesn't hand out a diff: the PR is private or
+    doesn't exist, or the number belongs to an issue. Also for the PR's other
+    pages (one commit, the checks), which the diff of the whole PR doesn't answer.
+
+    A very large diff is only read in part, and the text says so.
+    """
+    info = parse_github_url(url)
+    if not info or info["type"] != "pull":
+        return None
+    subpage = urlparse(url).path.strip("/").split("/")[4:]
+    if subpage not in ([], ["files"], ["changes"]):
+        return None
+
+    # .patch would add the commit messages, but also the authors' email addresses
+    diff_url = (
+        f"https://github.com/{info['owner']}/{info['repo']}/pull/{info['number']}.diff"
+    )
+    try:
+        _validate_url_scheme(diff_url)
+        response = _request_allowlisted("GET", diff_url, timeout=30, stream=True)
+        try:
+            # An issue's number redirects to the issue page, which is HTML
+            content_type = response.headers.get("Content-Type", "")
+            if response.status_code != 200 or not content_type.startswith("text/plain"):
+                return None
+            body, is_cut = _read_body_start(response)
+        finally:
+            response.close()
+    except (OSError, ValueError, RuntimeError) as e:
+        logger.warning(f"Failed to fetch {diff_url}: {e}")
+        return None
+
+    diff = body.decode("utf-8", errors="replace").strip()
+    if diff and is_cut:
+        note = (
+            f"[This diff is incomplete: only its first {len(body):,} bytes were "
+            "downloaded. Files may be missing.]"
+        )
+        # At both ends, because later limits keep only the start, or start and end
+        return f"{note}\n\n{diff}\n\n{note}"
+    return diff or None
+
+
+def read_pr_without_gh(url: str, bounded_by_caller: bool = False) -> str:
+    """Read a GitHub PR when gh can't: its page, and its code if it is public.
+
+    The page has the description and the conversation but not the code, and needs
+    a browser. The diff needs neither browser nor login. Returns what could be read.
+
+    ``bounded_by_caller`` is for a caller that keeps only the start and end of a long
+    result. That cut would hit the middle, where the code begins, so the code is
+    shortened here to fit. A page without a diff stays whole: cutting it twice
+    would remove the first marker, and with it the path to the full text.
+    """
+
+    def read_page(limit: int | None) -> str:
+        text = strip_terminal_controls(_read_url_with_browser(url))
+        return text if limit is None else _bound_browser_result(text, "read_url", limit)
+
+    limit = _browser_max_output_chars()
+
+    diff = _read_public_pr_diff(url)
+    if diff is None:
+        return read_page(None if bounded_by_caller else limit)
+
+    page = ""
+    try:
+        # At most half, so that a long discussion can't crowd out the code
+        page = read_page(limit // 2)
+    except Exception as e:
+        logger.debug(f"Could not open the page of {url}: {e}")
+    about = page or (
+        "The PR's page could not be read, so its title, description, comments and "
+        "checks are missing here."
+    )
+    start = f"{about}\n\n## Code changes of this PR\n\n"
+    code = strip_terminal_controls(diff)
+    if bounded_by_caller and len(start) + len(code) > limit:
+        # With a very small limit there is no room left; then the caller's cut decides
+        room = limit - len(start) - _CUT_MARKER_RESERVE
+        if room > 0:
+            code = _bound_browser_result(code, "read_url", room)
+    return start + code
+
+
 def read_url(url: str, max_pages: int | None = None) -> str:
     """Read a webpage or PDF in a text format.
 
@@ -975,6 +1112,9 @@ def read_url(url: str, max_pages: int | None = None) -> str:
         max_pages: For PDFs only - maximum pages to read (default: 10).
                    Set to 0 to read all pages. Ignored for web pages.
     """
+    # Fetch a GitHub file's raw content, not its HTML blob view, including PDFs.
+    url = transform_github_url(url)
+
     # Check if it's a PDF first
     if _is_pdf_url(url):
         return _read_pdf_url(url, max_pages)
@@ -986,25 +1126,23 @@ def read_url(url: str, max_pages: int | None = None) -> str:
             content = get_github_pr_content(url)
             if content:
                 return f"<!-- Source: gh pr view (GitHub CLI) -->\n\n{content}"
-        else:
-            content = get_github_issue_content(
-                github_info["owner"], github_info["repo"], github_info["number"]
-            )
-            if content:
-                return f"<!-- Source: gh issue view (GitHub CLI) -->\n\n{content}"
+            return read_pr_without_gh(url, bounded_by_caller=True)
+        content = get_github_issue_content(
+            github_info["owner"], github_info["repo"], github_info["number"]
+        )
+        if content:
+            return f"<!-- Source: gh issue view (GitHub CLI) -->\n\n{content}"
 
     # GitHub: repo root
     if _is_github_repo_url(url):
         return _read_github_repo(url)
 
-    # GitHub: blob URLs → convert to raw content URL
-    raw_url = transform_github_url(url)
-    if raw_url != url:
-        url = raw_url
-        # Note: will be served as raw content without browser rendering
-
     # Otherwise use normal browser reading (max_pages ignored)
-    return _read_url_with_browser(url)
+    try:
+        return _read_url_with_browser(url)
+    except PdfResponse as pdf:
+        # The HEAD check missed it, but the page load saw a PDF.
+        return _read_pdf_url(url, max_pages, pdf.data)
 
 
 def _is_github_repo_url(url: str) -> bool:

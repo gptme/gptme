@@ -16,7 +16,11 @@ from ..util.clipboard import copy
 from ..util.program_status import program_status
 from ..util.prompt import prompt_alert
 from ..util.sound import print_bell
-from ..util.terminal import flush_stdin, terminal_state_title
+from ..util.terminal import (
+    flush_stdin,
+    show_terminal_controls,
+    terminal_state_title,
+)
 from ..util.useredit import edit_text_with_editor
 from .confirm import (
     ConfirmationResult,
@@ -28,6 +32,7 @@ from .confirm import (
 from .confirm import (
     set_auto_confirm as _set_auto_confirm,
 )
+from .guardrails import _FILE_PATH_TOOLS, _file_tool_paths
 
 if TYPE_CHECKING:
     from ..tools.base import ToolUse
@@ -121,7 +126,7 @@ def cli_confirm_hook(
         choicestr += "/e"
     choicestr += "/a/?]" if tool_use.confirmation_default else "/?]"
 
-    question = tool_use.confirmation_question or f"Execute {tool_use.tool}?"
+    question = confirmation_question(tool_use)
 
     with (
         program_status("blocked", "permission"),
@@ -129,7 +134,10 @@ def cli_confirm_hook(
     ):
         prompt = f"{question} {choicestr}"
         while True:
-            answer = prompt_alert(prompt)
+            try:
+                answer = prompt_alert(prompt)
+            except EOFError:
+                answer = "n"  # Ctrl-D, or the terminal is gone
             # Editing still waits on the user; keep the permission scope active.
             result = _handle_response(answer, content, editable, copiable, tool_use)
             if result is not None:
@@ -199,6 +207,31 @@ def _handle_response(
         highlight=False,
     )
     return None
+
+
+# Longer paths lose their middle, so that one cannot push the call off the screen.
+_MAX_PATH_IN_QUESTION = 200
+
+
+def confirmation_question(tool_use: "ToolUse") -> str:
+    """The question to ask before this call runs, with the file it touches.
+
+    The preview holds only the content, and a long one scrolls the call itself,
+    where the path stands, out of sight.
+    """
+    if tool_use.confirmation_question:
+        return tool_use.confirmation_question
+    paths = []
+    if tool_use.tool in _FILE_PATH_TOOLS:
+        for path in dict.fromkeys(_file_tool_paths(tool_use)):
+            # The model chooses the path: it may not add lines to the question.
+            path = show_terminal_controls(path).replace("\n", "\\n")
+            if len(path) > _MAX_PATH_IN_QUESTION:
+                half = _MAX_PATH_IN_QUESTION // 2
+                path = f"{path[:half]} … {path[-half:]}"
+            paths.append(path)
+    target = f" on {', '.join(paths)}" if paths else ""
+    return f"Execute {tool_use.tool}{target}?"
 
 
 def _looks_like_diff(content: str | None) -> bool:

@@ -56,11 +56,13 @@ from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
+from ..util.loopback_server import LoopbackHTTPServer
 from .oauth_signin import (
     CANCEL_POLL_S,
     CANCEL_READ_TIMEOUT_S,
     DeferSave,
     raise_if_cancelled,
+    refresh_file_lock,
 )
 from .openai_responses import (
     _extract_usage_token_counts,
@@ -77,7 +79,11 @@ from .responses_reasoning import (
     without_reasoning,
 )
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import is_quota_exhausted, retry_delay_for_error
+from .retry_policy import (
+    is_quota_exhausted,
+    outlasts_retries,
+    retry_delay_for_error,
+)
 from .subagent_deadline import remaining_subagent_timeout
 
 logger = logging.getLogger(__name__)
@@ -117,6 +123,42 @@ CODEX_ENDPOINT = f"{CHATGPT_BASE_URL}/backend-api/codex/responses"
 CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
 
 
+# With a text tool format (markdown, xml) the request carries no API tool list.
+# The ChatGPT models are trained to treat that list as the whole truth about their
+# tools: with it empty, gpt-5.6-sol answered "the shell tool is unavailable" or made
+# up the output in 18 to 22 of 25 first replies, though the prompt described the tool.
+# This note, measured on 12 and 12 first replies, brought the tool call up from
+# 1 of 25 to 12 of 12 (xml) and was checked on markdown the same way.
+TEXT_TOOL_FORMAT_NOTE = (
+    "The API's own tool list is empty in this deployment on purpose, because it does "
+    "not carry your tools. Your tools are described in this prompt and every one of "
+    "them is available. To use a tool, write the call as text in your reply, in the "
+    "format shown in this prompt (never as a function call). If a task needs a tool, "
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned."
+)
+
+
+def _text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> str:
+    """The note for a request that carries tools only as text, else ``""``.
+
+    The note says the tools are described in the prompt, so it is only sent when
+    ``instructions`` holds the tools overview: not for a title or summary request
+    built from its own short prompt while the session has tools loaded.
+    """
+    if tools:
+        return ""
+    from ..tools import get_tool_format, get_tools  # fmt: skip
+
+    tool_format = get_tool_format()
+    if tool_format == "tool" or not get_tools():
+        return ""
+    overview = "<tools>" if tool_format == "xml" else "# Tools Overview"
+    if not instructions or overview not in instructions:
+        return ""
+    return TEXT_TOOL_FORMAT_NOTE
+
+
 def _get_token_storage_path() -> Path:
     """Get path to store OAuth tokens."""
     token_dir = get_credentials_dir() / "oauth"
@@ -136,6 +178,7 @@ class SubscriptionAuth:
 
 # Global auth state
 _auth: SubscriptionAuth | None = None
+_auth_lock = threading.Lock()
 
 
 def _generate_pkce() -> tuple[str, str]:
@@ -440,7 +483,7 @@ def oauth_authenticate(
     _OAuthCallbackHandler.error = None
     _OAuthCallbackHandler.expected_state = state  # For CSRF validation
 
-    server = http.server.HTTPServer(
+    server = LoopbackHTTPServer(
         ("127.0.0.1", OAUTH_CALLBACK_PORT),
         _OAuthCallbackHandler,
     )
@@ -729,33 +772,32 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
     global _auth
     last_refresh_error: Exception | None = None
 
-    if _auth is not None:
-        if time.time() < _auth.expires_at - 300:
+    with _auth_lock:
+        if _auth is not None and time.time() < _auth.expires_at - 300:
             return _auth
 
-        if _auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(_auth.refresh_token, timeout=timeout)
+        with refresh_file_lock(_get_token_storage_path()):
+            # Re-check disk under the file lock in case another process
+            # refreshed the token while we were waiting.
+            stored_auth = _load_tokens()
+            if stored_auth is not None and time.time() < stored_auth.expires_at - 300:
+                _auth = stored_auth
                 return _auth
-            except Exception as e:
-                logger.warning(f"Token refresh failed: {e}")
-                last_refresh_error = e
 
-    stored_auth = _load_tokens()
-    if stored_auth is not None:
-        if time.time() < stored_auth.expires_at - 300:
-            _auth = stored_auth
-            return _auth
-
-        if stored_auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(
-                    stored_auth.refresh_token, timeout=timeout
-                )
-                return _auth
-            except Exception as e:
-                logger.warning(f"Token refresh failed: {e}")
-                last_refresh_error = e
+            # Prefer the on-disk refresh token when present (it may be newer
+            # than a stale in-memory _auth), falling back to in-memory _auth.
+            refresh_token = (
+                stored_auth.refresh_token
+                if stored_auth is not None and stored_auth.refresh_token
+                else (_auth.refresh_token if _auth is not None else None)
+            )
+            if refresh_token:
+                try:
+                    _auth = _refresh_access_token(refresh_token, timeout=timeout)
+                    return _auth
+                except Exception as e:
+                    logger.warning(f"Token refresh failed: {e}")
+                    last_refresh_error = e
 
     if last_refresh_error is not None:
         # A transport error from the OAuth endpoint is transient, like any other
@@ -777,7 +819,9 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
             "If persistent, re-authenticate with: gptme auth openai-subscription"
         ) from last_refresh_error
 
-    raise ValueError(
+    from ..credentials import NotSignedInError
+
+    raise NotSignedInError(
         "OpenAI subscription not authenticated.\n"
         "Please run: gptme auth openai-subscription"
     )
@@ -866,8 +910,8 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 def _is_retryable_status(error: requests.HTTPError) -> bool:
     """429 and 5xx from the Codex backend are transient; other statuses are not.
 
-    A 429 ``usage_limit_reached`` is the plan cap, which resets in hours, so it
-    is not retried (gptme/gptme#5907).
+    A 429 ``usage_limit_reached`` is the plan cap: retried only when it
+    resets within minutes (gptme/gptme#5907).
     """
     status = getattr(error.response, "status_code", None)
     if status == 429:
@@ -1054,6 +1098,9 @@ def stream(
         messages, get_model(f"openai-subscription/{base_model}")
     )
 
+    if note := _text_tool_format_note(tools, instructions):
+        instructions = f"{instructions}\n\n{note}" if instructions else note
+
     reasoning_scope = f"{auth.account_id}:{base_model}"
     request_body = _transform_to_codex_request(
         input_items=with_reasoning(api_messages, reasoning_scope),
@@ -1234,7 +1281,11 @@ def stream(
                         e
                     ):
                         raise
-                    if yielded_any or attempts >= max_stream_retries:
+                    if (
+                        yielded_any
+                        or attempts >= max_stream_retries
+                        or outlasts_retries(e, max_stream_retries - attempts)
+                    ):
                         raise
                     # Back off (honoring Retry-After) instead of re-sending at
                     # once: the backend is rate-limiting a shared quota.
@@ -1282,6 +1333,12 @@ def stream(
         nonlocal _incomplete
         _incomplete = True
 
+    _empty_message = False
+
+    def _capture_empty_message() -> None:
+        nonlocal _empty_message
+        _empty_message = True
+
     # The parser can raise while the event generator is suspended at yield.
     # Close it explicitly so retained exception tracebacks do not hold sockets.
     phases = ResponsesPhaseCapture()
@@ -1292,6 +1349,7 @@ def stream(
             usage_callback=_capture_usage,
             model_callback=_capture_model,
             incomplete_callback=_capture_incomplete,
+            empty_message_callback=_capture_empty_message,
         ):
             output.append(chunk)
             yield chunk
@@ -1310,6 +1368,8 @@ def stream(
     if _incomplete:
         # `response.incomplete`: an empty reply is a cut-off, not a finish.
         effort_meta["incomplete"] = True
+    if _empty_message:
+        effort_meta["empty_message"] = True
     effort_meta = phases.metadata(effort_meta, "".join(output)) or effort_meta
     if not _usage_holder:
         return effort_meta
@@ -1378,22 +1438,25 @@ def init(config: Any) -> bool:
     """Initialize the OpenAI subscription provider."""
     global _auth
 
-    stored_auth = _load_tokens()
-    if stored_auth is not None:
-        if time.time() < stored_auth.expires_at - 300:
-            _auth = stored_auth
-            logger.info("OpenAI subscription provider initialized with stored tokens")
-            return True
-
-        if stored_auth.refresh_token:
-            try:
-                _auth = _refresh_access_token(stored_auth.refresh_token)
+    with _auth_lock, refresh_file_lock(_get_token_storage_path()):
+        stored_auth = _load_tokens()
+        if stored_auth is not None:
+            if time.time() < stored_auth.expires_at - 300:
+                _auth = stored_auth
                 logger.info(
-                    "OpenAI subscription provider initialized with refreshed token"
+                    "OpenAI subscription provider initialized with stored tokens"
                 )
                 return True
-            except Exception as e:
-                logger.debug(f"Token refresh failed during init: {e}")
+
+            if stored_auth.refresh_token:
+                try:
+                    _auth = _refresh_access_token(stored_auth.refresh_token)
+                    logger.info(
+                        "OpenAI subscription provider initialized with refreshed token"
+                    )
+                    return True
+                except Exception as e:
+                    logger.debug(f"Token refresh failed during init: {e}")
 
     logger.info(
         "OpenAI subscription provider available "

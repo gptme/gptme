@@ -124,7 +124,7 @@ def _reduce_tree_output_by_depth(output: str, budget: int = 20000) -> str | None
         filtered_lines = [line for line in lines if line.count("/") <= depth]
 
         filtered_output = "\n".join(filtered_lines)
-        if len(filtered_output) <= budget:
+        if filtered_lines and len(filtered_output) <= budget:
             logger.debug(
                 f"Filtered tree output to max depth {depth} ({len(filtered_lines)} items)"
             )

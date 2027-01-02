@@ -236,7 +236,7 @@ def test_run_task_replaces_matching_buggy_directory(
     script.mkdir()
 
     def fake_run(args, **kwargs):
-        if args[0] == "gptme":
+        if "gptme" in args:
             return subprocess.CompletedProcess(args, 0)
         return subprocess.CompletedProcess(args, 1, stderr="still broken")
 
@@ -257,7 +257,7 @@ def test_run_task_does_not_validate_stale_bug_fix_after_retry(
 
     def fake_run(args, **kwargs):
         nonlocal call_count
-        if args[0] == "gptme":
+        if "gptme" in args:
             call_count += 1
             if call_count == 1:
                 (tutorial_dir / "buggy.py").write_text("print('fixed')\n")
@@ -311,3 +311,44 @@ def test_main_without_terminal_explains_instead_of_crashing() -> None:
     assert "needs a terminal" in result.stderr
     assert "Traceback" not in result.stderr
     assert "Tutorial complete!" not in result.stdout
+
+
+def test_run_task_starts_this_installs_gptme(
+    tutorial_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gptme need not be on PATH, and another version may be."""
+    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("click.getchar", Mock(side_effect=["\n", "s"]))
+
+    _run_task(TASKS[0], tutorial_dir, 1, len(TASKS))
+
+    args = run.call_args_list[0].args[0]
+    assert args[:4] == [sys.executable, "-P", "-m", "gptme"]
+
+
+def test_goal_shows_code_on_its_own_lines(
+    tutorial_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("click.getchar", Mock(return_value="s"))
+
+    _run_task(TASKS[1], tutorial_dir, 2, len(TASKS))
+
+    out = capsys.readouterr().out
+    assert "\n       def add(a, b):\n           return a + b\n" in out
+
+
+@pytest.mark.parametrize(
+    ("keys", "heading"), [("sq", "Tutorial stopped."), ("sss", "Tutorial complete!")]
+)
+def test_quitting_is_not_reported_as_complete(
+    monkeypatch: pytest.MonkeyPatch, keys: str, heading: str
+) -> None:
+    monkeypatch.setattr("click.getchar", Mock(side_effect=list(keys)))
+
+    result = CliRunner().invoke(main, [])
+
+    assert result.exit_code == 0, result.output
+    assert f"{heading} 0/3 task(s) done." in result.output

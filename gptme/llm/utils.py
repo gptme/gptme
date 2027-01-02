@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..constants import IMAGE_EXTS
+from ..message import Message
 from ..tools import ToolUse
 from ..tools.base import (
     Parameter,
@@ -20,6 +21,31 @@ from ..tools.base import (
     truncate_parameter_description,
 )
 from ..util.uri import is_uri
+
+
+def encodable(text: str) -> str:
+    """``text`` in a form that can be sent as UTF-8.
+
+    A byte that is not UTF-8 in a command-line argument or a file name becomes a lone
+    surrogate in Python. It survives in the log, and the file name must keep it to be
+    opened, but no request can carry it: every turn of that conversation would fail.
+    It is sent as U+FFFD. The two halves of a split emoji are joined again.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
+def encodable_messages(messages: list[Message]) -> list[Message]:
+    """The messages with text that can be sent; see ``encodable``."""
+    return [
+        msg
+        if (content := encodable(msg.content)) == msg.content
+        else msg.replace(content=content)
+        for msg in messages
+    ]
 
 
 def extract_tool_uses_from_assistant_message(
@@ -268,6 +294,7 @@ def process_image_file(
     f = Path(file_path)
     if expand_user:
         f = f.expanduser()
+    name = encodable(f.name)
 
     ext = f.suffix[1:].lower()
     if ext not in IMAGE_EXTS:
@@ -281,7 +308,7 @@ def process_image_file(
     content_parts.append(
         {
             "type": "text",
-            "text": f"![{f.name}]({f.name}):",
+            "text": f"![{name}]({name}):",
         }
     )
 
@@ -293,7 +320,7 @@ def process_image_file(
         content_parts.append(
             {
                 "type": "text",
-                "text": f"Error reading file {f.name}. Please check the file path.",
+                "text": f"Error reading file {name}. Please check the file path.",
             }
         )
         return None
@@ -329,12 +356,12 @@ def process_image_file(
     if media_type is None:
         logger.warning(
             "%s was not sent: it is empty or not really a PNG, JPEG, GIF or WebP picture",
-            f.name,
+            name,
         )
         content_parts.append(
             {
                 "type": "text",
-                "text": f"{f.name} can't be shown: it is empty or, whatever its name says, "
+                "text": f"{name} can't be shown: it is empty or, whatever its name says, "
                 "no PNG, JPEG, GIF or WebP picture. Convert other pictures to PNG or JPEG.",
             }
         )

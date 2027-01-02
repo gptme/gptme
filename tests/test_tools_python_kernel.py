@@ -20,7 +20,12 @@ pytest.importorskip(
     "ipykernel", reason="ipykernel not installed (pip install 'gptme[kernel]')"
 )
 
-from gptme.tools.python_kernel import BridgeServer, KernelBackend, reset_backend
+from gptme.tools.python_kernel import (
+    BridgeServer,
+    KernelBackend,
+    _shorten_traceback,
+    reset_backend,
+)
 
 
 @pytest.fixture
@@ -57,6 +62,42 @@ def test_kernel_execute_stdout(backend):
     result = backend.execute('print("hello kernel")')
     assert "hello kernel" in result.stdout
     assert result.error is None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("call", ["exit()", "quit()"])
+def test_kernel_exit_ends_the_cell_only(backend, call):
+    """ipykernel's own exit ends the process a few cells later."""
+    backend.execute("kept = 41")
+    pid = backend.execute("import os; os.getpid()").result_text
+    result = backend.execute(f"print('before')\n{call}\nprint('after')")
+    assert result.error is not None
+    assert result.error["ename"] == "SystemExit"
+    assert result.stdout.strip() == "before"
+    for _ in range(5):
+        assert backend.execute("kept + 1").result_text == "42"
+    assert backend.execute("os.getpid()").result_text == pid
+
+
+@pytest.mark.slow
+def test_kernel_shows_help_for_a_question_mark(backend):
+    assert "number of items in a container" in backend.execute("len?").stdout
+
+
+@pytest.mark.slow
+def test_kernel_shortens_the_traceback_of_endless_recursion(backend):
+    result = backend.execute("def f(n): return f(n + 1)\nf(0)")
+    assert result.error is not None
+    traceback = "\n".join(result.error["traceback"])
+    assert "frames omitted" in traceback
+    assert "----> 2 f(0)" in traceback
+    assert traceback.rstrip().endswith("maximum recursion depth exceeded")
+    assert len(traceback) < 5000
+
+
+def test_a_normal_traceback_is_kept_whole():
+    entries = [f"frame {i}" for i in range(30)]
+    assert _shorten_traceback(entries) == entries
 
 
 @pytest.mark.slow
@@ -617,6 +658,76 @@ def test_kernel_bridge_preserves_single_message(backend):
     assert backend._bridge.messages == [message]
     backend.execute("42")
     assert not backend._bridge.messages
+
+
+def test_kernel_shows_every_message_of_a_cell(backend):
+    from gptme.message import Message
+
+    def look(name):
+        return Message("system", f"picture {name}")
+
+    backend.register_bridge_function(look)
+    result = backend.execute('look("a")\nlen("abc")\nlook("b")\nprint("saved")')
+    assert result.error is None
+    assert result.result_text is None
+    assert result.stdout.strip() == "saved"
+    assert [m.content for m in backend._bridge.messages] == ["picture a", "picture b"]
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_kernel_shows_a_helper_message_once(backend, many):
+    from gptme.message import Message
+
+    def look():
+        message = Message("system", "line one\nline two")
+        return [message] if many else message
+
+    backend.register_bridge_function(look)
+    result = backend.execute("look()")
+    assert result.error is None
+    assert result.result_text is None
+    assert len(backend._bridge.messages) == 1
+
+    # Kept in a variable, it is still shown when a later cell asks for it.
+    backend.execute("kept = look()")
+    result = backend.execute("kept")
+    assert result.error is None
+    assert result.result_text is None
+    assert [m.content for m in backend._bridge.messages] == ["line one\nline two"]
+    assert all(isinstance(m, Message) for m in backend._bridge.messages)
+
+    # Beside a new one, only the kept one still has to be delivered.
+    if not many:
+        assert backend.execute("[kept, look()]").result_text is None
+        assert len(backend._bridge.messages) == 2
+
+
+def test_kernel_helper_message_can_be_passed_to_another_helper(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one")
+
+    def shout(message):
+        return message.content.upper()
+
+    backend.register_bridge_function(look)
+    backend.register_bridge_function(shout)
+    result = backend.execute("shout(look())")
+    assert result.error is None
+    assert result.result_text == "'LINE ONE'"
+
+
+def test_kernel_prints_the_content_of_a_helper_message(backend):
+    from gptme.message import Message
+
+    def look():
+        return Message("system", "line one\nline two")
+
+    backend.register_bridge_function(look)
+    result = backend.execute("print(look())")
+    assert result.error is None
+    assert result.stdout.strip() == "line one\nline two"
 
 
 @pytest.mark.slow
@@ -1403,10 +1514,46 @@ def test_ensure_started_uses_project_python_when_ipykernel_present(
     assert "ipykernel_launcher" in cmd
 
 
+@pytest.fixture
+def offline_uv_ipykernel(monkeypatch, tmp_path):
+    """Let ``uv run --with ipykernel`` resolve and install without a network.
+
+    uv gets a stand-in ``ipykernel`` wheel holding only a ``.pth`` file that
+    points at the ipykernel (and its dependencies) of the running tests. The
+    empty cache keeps a real, previously downloaded ipykernel out of the result.
+    """
+    import zipfile
+    from pathlib import Path
+
+    import ipykernel
+
+    installed = Path(ipykernel.__file__).parent.parent
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    info = "ipykernel-9999.dist-info"
+    files = {
+        "installed_ipykernel.pth": f"{installed}\n",
+        f"{info}/METADATA": "Metadata-Version: 2.1\nName: ipykernel\nVersion: 9999\n",
+        f"{info}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: gptme-tests\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    record = f"{info}/RECORD"
+    files[record] = "".join(f"{name},,\n" for name in [*files, record])
+    with zipfile.ZipFile(wheels / "ipykernel-9999-py3-none-any.whl", "w") as wheel:
+        for name, content in files.items():
+            wheel.writestr(name, content)
+
+    monkeypatch.setenv("UV_FIND_LINKS", str(wheels))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("lock_state", ["missing", "stale"])
 def test_uv_kernel_preserves_lock_and_active_environment(
-    monkeypatch, tmp_path, lock_state
+    monkeypatch, tmp_path, offline_uv_ipykernel, lock_state
 ):
     """Launch a real uv kernel with a non-default venv and an uninstalled package."""
     import shutil

@@ -229,3 +229,71 @@ def test_cli_confirm_hook_does_not_auto_approve_write(monkeypatch):
         )
     finally:
         _loaded_tools_var.reset(token)
+
+
+@pytest.fixture
+def helper_cell_asks_as(tmp_path, monkeypatch):
+    """Run ``inspect_data()`` in a workspace with a ``.venv``, decline it, and
+    return the tool it asked as (None: as the ``ipython`` cell it is)."""
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.tools import python as python_tool
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(python_tool, "current_workspace", lambda: tmp_path)
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "inprocess")
+    monkeypatch.setattr(python_tool, "_ipython", None)
+    monkeypatch.setitem(
+        python_tool.registered_function_tools, "inspect_data", "observer"
+    )
+
+    def run() -> str | None:
+        asked = []
+
+        def confirm(tool_use=None):
+            asked.append(tool_use and tool_use.tool)
+            return ConfirmationResult.skip("stop here")
+
+        monkeypatch.setattr(python_tool, "get_confirmation", confirm)
+        list(python_tool.execute_python("inspect_data()", [], None))
+        assert len(asked) == 1
+        return asked[0]
+
+    return run
+
+
+def test_first_helper_cell_asks_when_it_would_load_the_workspace_venv(
+    helper_cell_asks_as, monkeypatch
+):
+    from gptme.tools import python as python_tool
+
+    assert helper_cell_asks_as() is None
+    # Nothing left to load once the shell runs.
+    monkeypatch.setattr(python_tool, "_ipython", object())
+    assert helper_cell_asks_as() == "observer"
+
+
+def test_first_helper_cell_keeps_its_policy_without_a_workspace_venv(
+    helper_cell_asks_as, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / ".venv"))
+    assert helper_cell_asks_as() == "observer", "the user activated this one"
+    monkeypatch.delenv("VIRTUAL_ENV")
+    monkeypatch.setattr("sys.prefix", str(tmp_path / ".venv"))
+    assert helper_cell_asks_as() == "observer", "gptme runs from this one"
+
+
+def test_first_helper_cell_asks_when_it_would_start_a_kernel(
+    helper_cell_asks_as, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from gptme.tools import python as python_tool
+    from gptme.tools import python_kernel
+
+    monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", "kernel")
+    for alive, expected in ((False, None), (True, "observer")):
+        backend = SimpleNamespace(is_alive=lambda alive=alive: alive)
+        monkeypatch.setattr(python_kernel, "get_backend", lambda b=backend: b)
+        assert helper_cell_asks_as() == expected

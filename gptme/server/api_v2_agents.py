@@ -15,7 +15,10 @@ from gptme.config import ProjectConfig
 # Import shared workspace functions
 from ..agent.workspace import (
     DEFAULT_FORK_SCRIPT,
+    DestinationExistsError,
+    PartialCreateError,
     WorkspaceError,
+    WorkspaceTimeoutError,
     create_workspace_from_template,
     init_conversation,
     parse_fork_script,
@@ -157,10 +160,13 @@ def api_agents_put():
         error_msg = str(e)
         logger.error(f"Workspace creation failed: {error_msg}")
 
-        # Determine appropriate HTTP status code
-        if "already exists" in error_msg:
-            return flask.jsonify({"error": f"Folder/path already exists: {path}"}), 400
-        if "timed out" in error_msg.lower():
+        # Determine appropriate HTTP status code. The messages say how to
+        # retry, so return them as they are. Match errors by type: a fork
+        # script's own error may contain "already exists" or "timed out".
+        if isinstance(e, DestinationExistsError):
+            return flask.jsonify({"error": error_msg}), 400
+        cause = e.cause if isinstance(e, PartialCreateError) else e
+        if isinstance(cause, WorkspaceTimeoutError):
             return flask.jsonify({"error": error_msg}), 504
         return flask.jsonify({"error": error_msg}), 500
 

@@ -31,6 +31,7 @@ warnings.filterwarnings(
 import fnmatch
 import glob
 import importlib
+import inspect
 import io
 import json
 import locale
@@ -39,11 +40,13 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast, get_type_hints
 
 import click
 
@@ -455,38 +458,50 @@ def providers_test(provider_name: str):
     click.echo(f"🔌 Testing provider: {provider_name}")
     click.echo(f"   Base URL: {provider_cfg.base_url}")
 
-    # Resolve API key
+    # Resolve API key the way a conversation does, [env] in config.toml included
     api_key = None
     key_source = ""
     if provider_cfg.api_key:
         api_key = provider_cfg.api_key
         key_source = "(configured directly)"
     elif provider_cfg.api_key_env:
-        api_key = os.environ.get(provider_cfg.api_key_env)
+        api_key = config.get_env(provider_cfg.api_key_env)
         key_source = f"${provider_cfg.api_key_env}"
         if not api_key:
             click.echo(f"   ❌ API key env var {key_source} is not set")
             sys.exit(1)
     else:
-        env_var = f"{provider_name.upper().replace('-', '_')}_API_KEY"
-        api_key = os.environ.get(env_var)
+        env_var = provider_cfg.default_api_key_env
+        api_key = config.get_env(env_var)
         key_source = f"${env_var}"
         if not api_key:
+            # What a conversation sends then, as the SDK needs some key
             api_key = "default-key"
-            key_source = "(default-key fallback)"
+            key_source = f"none (${env_var} is not set), sending a placeholder"
 
     click.echo(f"   API Key: {key_source}")
     click.echo()
 
     # Try to connect and list models
+    from ..llm.credential_errors import _unsendable_request, redact_keys  # fmt: skip
+
     try:
-        from openai import OpenAI  # fmt: skip
+        from openai import NotFoundError, OpenAI  # fmt: skip
 
         client = OpenAI(api_key=api_key, base_url=provider_cfg.base_url, timeout=10)
 
         click.echo("   Connecting...")
         start = time.monotonic()
-        models_response = client.models.list()
+        try:
+            models_response = client.models.list()
+        except (NotFoundError, AttributeError) as e:
+            # Not found, or a web page, which the SDK trips over (AttributeError).
+            click.echo("   ❌ The server answers, but not with a list of models.")
+            if isinstance(e, NotFoundError):
+                click.echo(f"      It says: {redact_keys(str(e), [api_key])}")
+            if not provider_cfg.base_url.rstrip("/").endswith("/v1"):
+                click.echo("      Check the base URL: it usually ends in /v1.")
+            sys.exit(1)
         elapsed = time.monotonic() - start
         model_list = list(models_response)
 
@@ -513,7 +528,10 @@ def providers_test(provider_name: str):
                 )
 
     except Exception as e:
-        click.echo(f"   ❌ Connection failed: {e}")
+        # Some servers repeat the key they refused
+        unsendable = _unsendable_request(e)
+        reason = unsendable[0] if unsendable else redact_keys(str(e), [api_key])
+        click.echo(f"   ❌ Connection failed: {reason}")
         sys.exit(1)
 
 
@@ -1149,7 +1167,7 @@ def _workspace_glob_pattern(pattern: PurePath) -> str:
 @context.command("files")
 @click.option(
     "--config",
-    type=click.Path(exists=True),
+    type=click.Path(exists=True, dir_okay=False),
     default=None,
     help="Path to gptme.toml (default: auto-discover from git root or cwd)",
 )
@@ -1159,46 +1177,35 @@ def context_files(config: str | None):
     Replaces ad-hoc context scripts in non-gptme harnesses (autonomous runs,
     project-monitoring) that manually concatenate gptme.toml prompt files.
     """
-    import copy
     from glob import has_magic
 
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        import tomli as tomllib
-
-    from ..config.models import ProjectConfig
+    from ..config.project import get_project_config, load_project_config_file
     from ..prompts.workspace import _sorted_workspace_matches
 
-    # Discover gptme.toml from cwd → git root
-    toml_path: Path | None
+    # Read it the way gptme does, so both use the same files
     if config:
-        toml_path = Path(config)
+        toml_path = Path(config).absolute()
+        workspace = toml_path.parent.resolve()
+        # .github/gptme.toml configures the repository around it, unless .github
+        # is a repository of its own
+        if workspace.name == ".github" and not (workspace / ".git").exists():
+            workspace = workspace.parent
+        project = load_project_config_file(toml_path, workspace, quiet=True)
+        if project is None:
+            raise click.ClickException(f"Can't read {config} as a config file.")
     else:
-        candidates = [Path.cwd() / "gptme.toml"]
-        root, ok = _git_run(["rev-parse", "--show-toplevel"])
-        if ok and root:
-            candidates.append(Path(root) / "gptme.toml")
-        toml_path = next((p for p in candidates if p.exists()), None)
+        workspace = Path.cwd().resolve()
+        project = get_project_config(workspace, quiet=True)
+        if project is None:
+            root, ok = _git_run(["rev-parse", "--show-toplevel"])
+            if ok and root:
+                workspace = Path(root).resolve()
+                project = get_project_config(workspace, quiet=True)
 
-    if not toml_path or not toml_path.exists():
+    if project is None:
         click.echo("No gptme.toml found. Use --config to specify path.", err=True)
         raise SystemExit(1)
 
-    # The same reader the project-config loader uses: a gptme.toml left behind
-    # by an older install in the platform's preferred encoding stays readable,
-    # so this command cannot crash on a file the rest of gptme accepts.
-    from ..config.user import _read_config_text
-
-    cfg = tomllib.loads(_read_config_text(toml_path))
-
-    workspace = toml_path.parent.resolve()
-    try:
-        project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
-    except ValueError as e:
-        # A wrong-typed value (e.g. [rag] enabled = "false") is a config
-        # error, not a crash: name the file and exit cleanly.
-        raise click.ClickException(f"{toml_path}: {e}") from e
     files = project.files or []
     if not files:
         click.echo("No prompt files configured in gptme.toml.", err=True)
@@ -1264,8 +1271,12 @@ def context_files(config: str | None):
                 continue
             seen.add(resolved)
             rel = relative.as_posix() if relative is not None else str(fpath)
+            try:
+                raw = fpath.read_bytes()
+            except OSError as e:
+                click.echo(f"# FILE: {rel} (not readable: {e.strerror})\n", err=True)
+                continue
             print(f"## FILE: {rel}\n")
-            raw = fpath.read_bytes()
             try:
                 print(raw.decode("utf-8"))
             except UnicodeDecodeError:
@@ -1285,7 +1296,7 @@ def context_files(config: str | None):
 @click.option(
     "--path",
     type=click.Path(exists=True, file_okay=False),
-    help="Journal directory",
+    help="Journal directory (default: journal/ in the git repository or current directory, then ~/journal, ~/Documents/journal or ~/notes)",
 )
 def context_journal(days: int, path: str | None):
     """Print journal entries from the last N days."""
@@ -1294,6 +1305,8 @@ def context_journal(days: int, path: str | None):
     repo_root, ok = _git_run(["rev-parse", "--show-toplevel"])
     if ok and repo_root:
         candidates.append(os.path.join(repo_root, "journal"))
+    else:
+        candidates.append(os.path.abspath("journal"))
     candidates += [
         os.path.expanduser("~/journal"),
         os.path.expanduser("~/Documents/journal"),
@@ -1417,6 +1430,7 @@ def llm_generate(
     prev_quiet = console.quiet
     try:
         with redirect_stderr(stderr_capture):
+            from ..credentials import MissingKeyError  # fmt: skip
             from ..init import init  # fmt: skip
             from ..llm import (  # fmt: skip
                 _chat_complete,
@@ -1424,6 +1438,7 @@ def llm_generate(
                 get_provider_from_model,
                 init_llm,
             )
+            from ..llm.llm_gptme import GptmeAuthError  # fmt: skip
             from ..llm.models import get_default_model  # fmt: skip
             from ..message import Message  # fmt: skip
 
@@ -1434,7 +1449,7 @@ def llm_generate(
                 init(
                     model, interactive=False, tool_allowlist=[], tool_format="markdown"
                 )
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
 
             # Get model or use default
@@ -1450,7 +1465,7 @@ def llm_generate(
             try:
                 provider = get_provider_from_model(model)
                 init_llm(provider)
-            except ValueError as e:
+            except (ValueError, MissingKeyError, GptmeAuthError) as e:
                 raise click.UsageError(str(e)) from e
     finally:
         console.quiet = prev_quiet
@@ -1486,7 +1501,18 @@ def llm_generate(
             )
             print(response)
     except Exception as e:
-        print(f"Error generating response: {e}", file=sys.stderr)
+        from ..llm import mark_llm_reply_origin  # fmt: skip
+        from ..llm.credential_errors import (  # fmt: skip
+            describe_provider_failure,
+            tag_provider,
+        )
+
+        mark_llm_reply_origin(e)
+        tag_provider(e, model)
+        print(
+            f"Error generating response: {describe_provider_failure(e)}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
 
@@ -1647,6 +1673,61 @@ def tools_info(
     )
 
 
+def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """The annotations of ``fn``, where a name that is not defined does no harm.
+
+    Python 3.14 evaluates annotations on first access, all of them at once: one
+    type that is only imported for type checking makes the plain attribute raise.
+    """
+    if sys.version_info >= (3, 14):
+        import annotationlib  # fmt: skip
+
+        return annotationlib.get_annotations(fn, format=annotationlib.Format.FORWARDREF)
+    return getattr(fn, "__annotations__", {})
+
+
+def _parse_call_arg(fn: Callable[..., Any], key: str, value: str) -> Any:
+    """Convert a ``key=value`` string to the type ``fn`` declares for ``key``.
+
+    Lists, tuples and dicts are given as JSON. A value stays a string when the
+    parameter accepts one, or when its type is unknown.
+
+    Raises:
+        ValueError: the value does not fit the declared type.
+    """
+    from pydantic import TypeAdapter, ValidationError  # fmt: skip
+    from pydantic.errors import PydanticUserError  # fmt: skip
+
+    fn = inspect.unwrap(fn)
+    try:
+        annotation = _annotations(fn).get(key)
+        if annotation is None:
+            return value
+        # One parameter at a time: another annotation may name a type that is
+        # only imported for type checking.
+        hint = get_type_hints(
+            SimpleNamespace(__annotations__={key: annotation}),
+            globalns=getattr(fn, "__globals__", {}),
+        )[key]
+        adapter = TypeAdapter(hint)
+    except (AttributeError, NameError, TypeError, PydanticUserError):
+        return value
+
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as e:
+        error = e.errors()[0]
+    try:
+        return adapter.validate_json(value)
+    except ValidationError as e:
+        # The JSON was read, so its error names what is wrong inside it.
+        if e.errors()[0]["type"] != "json_invalid":
+            error = e.errors()[0]
+    where = "".join(f"[{part!r}]" for part in error["loc"])
+    prefix = f"{where}: " if where else ""
+    raise ValueError(f"{prefix}{error['msg']}, got: {value}")
+
+
 @tools.command("call")
 @click.argument("tool_name")
 @click.argument("function_name")
@@ -1654,7 +1735,8 @@ def tools_info(
     "--arg",
     "-a",
     multiple=True,
-    help="Arguments to pass to the function. Format: key=value",
+    help="Arguments to pass to the function. Format: key=value "
+    "(lists and dicts as JSON)",
 )
 def tools_call(tool_name: str, function_name: str, arg: list[str]):
     """Call a tool with the given arguments."""
@@ -1727,12 +1809,23 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
                 )
                 sys.exit(1)
             key, value = arg_str.split("=", 1)
-            kwargs[key] = value
+            try:
+                kwargs[key] = _parse_call_arg(function[0].fn, key, value)
+            except ValueError as e:
+                click.echo(f"Error: Argument '{key}': {e}", err=True)
+                sys.exit(1)
         try:
             return_val = function[0].fn(**kwargs)
-            print(return_val)
-        except TypeError as e:
-            click.echo(f"Error calling function: {e}", err=True)
+            # Functions that print their result themselves return nothing.
+            if return_val is not None:
+                print(return_val)
+        except Exception as e:
+            # A refused URL or a missing file is the caller's to fix.
+            if click.get_current_context().find_root().params.get("verbose"):
+                traceback.print_exc()
+            click.echo(
+                f"Error calling function: {str(e) or type(e).__name__}", err=True
+            )
             sys.exit(1)
 
 
@@ -2121,20 +2214,34 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test --json anthropic   # machine-readable output
     """
     _init_model_plugins()
+    from ..config import resolve_model_source
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,
         init_llm,
+        list_available_providers,
     )
     from ..llm import (
         PROVIDER_DEFAULT_MODELS as _PROVIDER_DEFAULT_MODELS,
     )
+    from ..llm.models.recommended import RECOMMENDED_MODELS
+    from ..llm.provider_plugins import get_provider_plugin
     from ..message import Message
 
     # Resolve model name
     if model_name is None:
+        # The model a chat would use, or else one of the provider that has a key.
         config = get_config()
-        model_name = config.get_env("MODEL") or _PROVIDER_DEFAULT_MODELS["anthropic"]
+        if configured := resolve_model_source(config):
+            model_name = configured[0]
+        else:
+            available = list_available_providers(config)
+            found = str(available[0][0]) if available else "anthropic"
+            model_name = _PROVIDER_DEFAULT_MODELS.get(found, found)
+            # The sign-in providers have only a recommended model.
+            if model_name == found and found in RECOMMENDED_MODELS:
+                model_name = f"{found}/{RECOMMENDED_MODELS[found]}"
         if not as_json:
             click.echo(f"No model specified, using: {model_name}")
 
@@ -2155,6 +2262,17 @@ def models_test(model_name: str | None, as_json: bool):
         model_name = _PROVIDER_DEFAULT_MODELS[provider]
         if not as_json:
             click.echo(f"Using default model for {provider}: {model_name}")
+    elif "/" not in model_name:
+        custom = {p.name: p for p in get_config().user.providers}.get(model_name)
+        if custom and custom.default_model:
+            model_name = f"{custom.name}/{custom.default_model}"
+            if not as_json:
+                click.echo(f"Using default model for {custom.name}: {model_name}")
+        elif (plugin := get_provider_plugin(model_name)) and plugin.models:
+            # A plugin names no default, so its first model stands for it.
+            model_name = plugin.models[0].model
+            if not as_json:
+                click.echo(f"Using the first model of {plugin.name}: {model_name}")
 
     result: dict = {"model": model_name, "success": False}
 
@@ -2176,8 +2294,13 @@ def models_test(model_name: str | None, as_json: bool):
     # Check API key availability
     env_var = PROVIDER_API_KEYS.get(str(provider))
     if env_var:
-        config = get_config()
-        if not config.get_env(env_var):
+        # As init_llm() finds it: in the environment or config, or saved.
+        if get_config().get_env(env_var):
+            result["api_key_env"] = env_var
+            key_source = f"${env_var}"
+        elif get_stored_api_key(str(provider)):
+            key_source = STORED_CREDENTIALS_SOURCE
+        else:
             result["error"] = f"API key not configured: ${env_var} is not set"
             if as_json:
                 click.echo(json.dumps(result, indent=2))
@@ -2187,31 +2310,37 @@ def models_test(model_name: str | None, as_json: bool):
                 click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
-        result["api_key_env"] = env_var
 
     if not as_json:
         click.echo(f"🔌 Testing model: {model_name}")
         if env_var:
-            click.echo(f"   API key: ${env_var} ✓")
+            click.echo(f"   API key: {key_source} ✓")
         click.echo("   Sending test message...")
 
     # Make a minimal API call
+    # Imported out here: init_llm raises too, and the handler needs it.
+    from ..llm.credential_errors import without_sent_key  # fmt: skip
+
     try:
         init_llm(provider)
         from ..llm import _chat_complete  # fmt: skip
+        from ..llm.retry_policy import limit_attempts  # fmt: skip
+        from ..llm.sent_keys import capture_sent_keys  # fmt: skip
 
         start = time.monotonic()
-        response, metadata = _chat_complete(
-            [
-                Message("system", "You are a test assistant."),
-                Message("user", "Reply with exactly: OK"),
-            ],
-            model_name,
-            tools=None,
-            # Thinking counts as output: a tight limit can use it all up
-            # before the answer, and a working model looks broken.
-            max_tokens=2048,
-        )
+        # A chat waits out an outage for minutes. A test has to say what's wrong.
+        with limit_attempts(2), capture_sent_keys():
+            response, metadata = _chat_complete(
+                [
+                    Message("system", "You are a test assistant."),
+                    Message("user", "Reply with exactly: OK"),
+                ],
+                model_name,
+                tools=None,
+                # Thinking counts as output: a tight limit can use it all up
+                # before the answer, and a working model looks broken.
+                max_tokens=2048,
+            )
         elapsed = time.monotonic() - start
 
         result["success"] = True
@@ -2228,11 +2357,17 @@ def models_test(model_name: str | None, as_json: bool):
             click.echo(f"✅ Model {model_name!r} is working correctly")
 
     except Exception as e:
-        result["error"] = str(e)
+        # Some servers repeat the key they refused
+        result["error"] = without_sent_key(str(e), str(provider), e)
         if as_json:
             click.echo(json.dumps(result, indent=2))
         else:
-            click.echo(f"   ❌ Request failed: {e}")
+            click.echo(f"   ❌ Request failed: {result['error']}")
+            from ..llm.llm_openai import NotAChatReplyError  # fmt: skip
+
+            if isinstance(e, NotAChatReplyError):
+                # It says what is wrong: the generic list would point elsewhere.
+                sys.exit(1)
             click.echo()
             click.echo("Common causes:")
             click.echo("  • Invalid or expired API key")

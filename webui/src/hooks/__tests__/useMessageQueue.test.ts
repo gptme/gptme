@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { useMessageQueue } from '../useMessageQueue';
+import { forgetQueueMemory, useMessageQueue } from '../useMessageQueue';
 
 describe('durable message queue', () => {
   beforeEach(() => localStorage.clear());
@@ -9,6 +9,7 @@ describe('durable message queue', () => {
     act(() => first.result.current[1]([{ text: 'keep me', options: { temperature: 0.5 } }]));
     expect(JSON.parse(localStorage.getItem('owner-a:queue')!)[0].text).toBe('keep me');
     first.unmount();
+    forgetQueueMemory(); // reload
     const restored = renderHook(() => useMessageQueue('owner-a'));
     expect(restored.result.current[0][0]).toMatchObject({
       text: 'keep me',
@@ -24,6 +25,7 @@ describe('durable message queue', () => {
     act(() => first.result.current[1]([{ text: 'read this', options: { pendingFiles: [file] } }]));
     expect(first.result.current[0][0].options.pendingFiles![0]).toBe(file);
     first.unmount();
+    forgetQueueMemory(); // reload
     const restored = renderHook(() => useMessageQueue('owner-a'));
     expect(restored.result.current[0][0]).toMatchObject({
       uploadFailed: true,
@@ -72,6 +74,7 @@ describe('durable message queue', () => {
     const first = renderHook(() => useMessageQueue('owner-a'));
     act(() => first.result.current[1]([{ text: 'in flight', sending: true, options: {} }]));
     first.unmount();
+    forgetQueueMemory(); // reload
     const restored = renderHook(() => useMessageQueue('owner-a'));
     expect(restored.result.current[0][0]).toMatchObject({
       sending: false,
@@ -90,5 +93,54 @@ describe('durable message queue', () => {
     expect(state.result.current[0]).toEqual([]);
     state.rerender({ owner: 'a' });
     expect(state.result.current[0][0].text).toBe('belongs to a');
+  });
+
+  it('keeps a queued message ready to send while its chat is not shown', () => {
+    const file = new File(['bytes'], 'report.txt');
+    const first = renderHook(() => useMessageQueue('owner-a'));
+    act(() =>
+      first.result.current[1]([
+        { text: 'plain', options: {} },
+        { text: 'with file', options: { pendingFiles: [file] } },
+      ])
+    );
+    first.unmount();
+    const [plain, withFile] = renderHook(() => useMessageQueue('owner-a')).result.current[0];
+    expect(plain.uploadFailed).toBeFalsy();
+    expect(withFile.uploadFailed).toBeFalsy();
+    expect(withFile.options.pendingFiles![0]).toBe(file);
+  });
+
+  it('goes on with the rest when its chat was left during a send', () => {
+    const first = renderHook(() => useMessageQueue('owner-a'));
+    act(() =>
+      first.result.current[1]([
+        { id: 'head', text: 'sending', sending: true, options: {} },
+        { id: 'next', text: 'still queued', options: {} },
+      ])
+    );
+    first.unmount();
+    const [head, next] = renderHook(() => useMessageQueue('owner-a')).result.current[0];
+    expect(head).toMatchObject({ sending: false, uploadFailed: true, saveUnknown: true });
+    expect(next.uploadFailed).toBeFalsy();
+  });
+
+  it.each([
+    ['sent one', [{ id: 'b', text: 'b', options: {} }]],
+    ['edited one', [{ id: 'a', text: 'new', options: {} }]],
+    ['is sending one', [{ id: 'a', text: 'a', sending: true, uploadFailed: true, options: {} }]],
+    [
+      'failed to send one',
+      [{ id: 'a', text: 'a', sending: false, uploadFailed: true, options: {} }],
+    ],
+    ['is about to retry one', [{ id: 'a', text: 'a', uploadFailed: false, options: {} }]],
+  ])('sends nothing by itself when another tab %s meanwhile', (_what, stored) => {
+    const first = renderHook(() => useMessageQueue('owner-a'));
+    act(() => first.result.current[1](['a', 'b'].map((id) => ({ id, text: id, options: {} }))));
+    first.unmount();
+    localStorage.setItem('owner-a:queue', JSON.stringify(stored));
+    const items = renderHook(() => useMessageQueue('owner-a')).result.current[0];
+    expect(items.map((item) => item.text)).toEqual(stored.map((item) => item.text));
+    expect(items.every((item) => item.uploadFailed)).toBe(true);
   });
 });

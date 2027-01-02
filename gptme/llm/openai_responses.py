@@ -701,6 +701,24 @@ def _completed_output_chunks(response_obj: Any) -> Generator[str, None, None]:
             yield f"\n@{canonical_tool_name(name)}({call_id}): {arguments}"
 
 
+def _is_empty_message(items: list[Any]) -> bool:
+    """Whether the closed output items hold a message, and its text is empty.
+
+    ChatGPT ends a turn like this when the model has nothing to add. An unclosed
+    message, or one without a text part, is no proof that nothing was lost.
+    """
+    messages = [item for item in items if _obj_get(item, "type") == "message"]
+    return bool(messages) and all(
+        _obj_get(message, "status") == "completed"
+        and (parts := _obj_get(message, "content", None))
+        and all(
+            _obj_get(part, "type") == "output_text" and _obj_get(part, "text") == ""
+            for part in parts
+        )
+        for message in messages
+    )
+
+
 def _keep_calls_outside_fences(
     chunks: list[tuple[str, bool]], separator: str = ""
 ) -> list[str]:
@@ -727,6 +745,7 @@ def _stream_responses_events(
     usage_callback: Callable[[Any], None] | None = None,
     model_callback: Callable[[str], None] | None = None,
     incomplete_callback: Callable[[], None] | None = None,
+    empty_message_callback: Callable[[], None] | None = None,
 ) -> Generator[str, None, None]:
     """Process a Responses API event stream, yielding formatted text chunks.
 
@@ -734,6 +753,9 @@ def _stream_responses_events(
     deltas. Call syntax is withheld until reconciliation so partial or conflicting
     JSON can never become executable. Text retains the no-delta fallback without
     replaying text already streamed. Empty streams log shape, never content.
+
+    ``empty_message_callback`` is called when the stream produced nothing because
+    the model's message is empty, as opposed to a message that never arrived.
     """
     event_types: dict[str, int] = {}
     terminal: dict[str, Any] = {}
@@ -741,12 +763,15 @@ def _stream_responses_events(
     message_emitted = False
     emitted_ws = ""
     reasoning: list[str] = []
+    closed_items: list[Any] = []
 
     def _counted(events: Iterable[Any]) -> Generator[Any, None, None]:
         nonlocal message_emitted, emitted_ws
         for event in events:
             event_type = str(_obj_get(event, "type", "") or "?")
             event_types[event_type] = event_types.get(event_type, 0) + 1
+            if event_type == "response.output_item.done":
+                closed_items.append(_obj_get(event, "item", None))
             # The renderer wraps reasoning in <think> tags. Neither those nor
             # reasoning deltas mean the answer itself has been streamed.
             if not message_emitted:
@@ -820,13 +845,23 @@ def _stream_responses_events(
         yield from _keep_calls_outside_fences(recovered)
         return
     if event_types and not message_emitted and not streamed_reasoning:
+        output_items = _obj_get(response_obj, "output", None) or []
+        # An item that was opened and never closed may have held the answer. A
+        # rejected call leaves nothing either, and that is not an empty message.
+        opened = event_types.get("response.output_item.added", 0)
+        if (
+            not calls.calls
+            and (output_items or opened <= len(closed_items))
+            and _is_empty_message([*closed_items, *output_items])
+        ):
+            logger.debug("Responses stream closed with an empty message")
+            if empty_message_callback is not None:
+                empty_message_callback()
+            return
         logger.warning(
             "Responses stream produced no content: events=%s output_items=%s",
             event_types,
-            [
-                _obj_get(item, "type")
-                for item in (_obj_get(response_obj, "output", None) or [])
-            ],
+            [_obj_get(item, "type") for item in output_items],
         )
 
 
@@ -1042,7 +1077,6 @@ def _extract_usage_token_counts(
     prompt_tokens = _obj_get(usage, "prompt_tokens", None)
     output_tokens = _obj_get(usage, "completion_tokens", None)
     details = _obj_get(usage, "prompt_tokens_details", None)
-    _is_chat_completions = prompt_tokens is not None
     if prompt_tokens is None:
         prompt_tokens = _obj_get(usage, "input_tokens", None)
         details = _obj_get(usage, "input_tokens_details", None)
@@ -1052,14 +1086,9 @@ def _extract_usage_token_counts(
         _obj_get(details, "cached_tokens", None) if details is not None else None
     )
     cache_creation_tokens = _obj_get(usage, "cache_creation_input_tokens", None)
-    # OpenRouter nested shape: prompt_tokens_details.cache_write_tokens
-    # Only for Chat Completions (not Responses API input_tokens_details.cache_write_tokens)
-    if cache_creation_tokens is None and _is_chat_completions:
-        cache_creation_tokens = (
-            _obj_get(details, "cache_write_tokens", None)
-            if details is not None
-            else None
-        )
+    # OpenAI and OpenRouter name it in the details, in both API shapes
+    if cache_creation_tokens is None and details is not None:
+        cache_creation_tokens = _obj_get(details, "cache_write_tokens", None)
     total_tokens = _obj_get(usage, "total_tokens", None)
     # Reasoning tokens: Chat Completions nests them under
     # completion_tokens_details, the Responses API under output_tokens_details.

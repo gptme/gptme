@@ -192,6 +192,21 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     # Strict audit mode: only the built-in read tool, no writes or execution
     gptme --tools read-only "summarise this repo"
 
+Relative selections (``+tool`` / ``-tool``) are stored as that expression and
+re-resolved against the current default toolset when the conversation is
+resumed — so a tool that later becomes a default is included, and ``-watch``
+keeps excluding watch. Custom tool-file paths in a relative selector are stored
+absolute so resume does not depend on the later cwd. An exact list, ``none``,
+or a named preset is a frozen boundary. ``/tools load`` replaces a stored
+selector with the resolved names.
+
+``gptme-server serve --tools`` takes the same syntax. There the result is also the
+limit for every conversation: a client can pick from these tools, but not add
+others. MCP tools are not among the defaults that ``+name`` and ``-name`` start
+from. ``--tools "+./my_tool.py,+github.*"`` allows those of the MCP server
+``github``; a new conversation starts with an MCP tool only if you give its full
+name.
+
 In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
 with (from the environment or your user config, not a project's), and a client can
 still pick others. A value that cannot be parsed, or names an unknown tool, stops

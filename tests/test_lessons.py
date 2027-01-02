@@ -456,8 +456,9 @@ class TestMatchKeyword:
         assert _match_keyword("deploy*", "deploying to production")
 
     def test_substring_match(self):
-        """Keywords match as substrings."""
+        """Keywords may end inside a word, but not start inside one."""
         assert _match_keyword("err", "error occurred")
+        assert not _match_keyword("err", "berry")
 
 
 class TestMatchPattern:

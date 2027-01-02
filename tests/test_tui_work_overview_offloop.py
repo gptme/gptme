@@ -163,7 +163,7 @@ async def test_slow_periodic_read_keeps_keys_responsive(
     screen = WorkOverviewScreen(manager.logdir, manager.current_branch)
     real_read = screen._read_inputs
 
-    def slow_read() -> tuple[list, list]:
+    def slow_read() -> tuple[list, list, list]:
         nonlocal calls
         calls += 1
         if calls > 1:

@@ -101,7 +101,7 @@ def test_computer_action_ignores_invalid_width_height_env(
     # 10,10 in the default 1366x768 API space maps to 14,14 on the 1920x1080
     # display; a wrong (e.g. 800x800) fallback would produce 24,14.
     _mock_xdotool.assert_called_once()
-    assert "mousemove --sync 14 14" in _mock_xdotool.call_args.args[0]
+    assert "mousemove 14 14" in _mock_xdotool.call_args.args[0]
 
 
 @mock.patch("gptme.tools.computer._get_display_resolution", return_value=(1920, 1080))

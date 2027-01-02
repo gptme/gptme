@@ -84,6 +84,25 @@ it('previews a registry server, asks for its secret, adds it and tests the conne
   expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('1 tool(s)'));
 });
 
+it('keeps the reason on screen when the added server cannot be reached', async () => {
+  mockFetch
+    .mockResolvedValueOnce(response({ ...preview, inputs: [] }))
+    .mockResolvedValueOnce(
+      response({ status: 'added', name: 'sqlite', mcp_enabled: true }, true, 201)
+    )
+    .mockResolvedValueOnce(response({ ok: false, error: 'The server refused X-Api-Key.' }));
+  render(<AddMcpServer baseUrl="" authHeader={null} onAdded={jest.fn()} />);
+  fireEvent.change(screen.getByLabelText('Registry ID'), {
+    target: { value: 'dev.served/sqlite' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add and test' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Added sqlite, but connecting failed: The server refused X-Api-Key. It stays configured.'
+  );
+});
+
 it('sends URL headers and shows a refusal from the server', async () => {
   mockFetch.mockResolvedValueOnce(response({ error: 'Do not put credentials in the URL' }, false));
   render(<AddMcpServer baseUrl="" authHeader={null} onAdded={jest.fn()} />);

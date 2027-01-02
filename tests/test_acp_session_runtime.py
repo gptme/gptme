@@ -1286,6 +1286,77 @@ def test_without_env_var_default_remains_false(
     assert sess.use_acp is False
 
 
+@pytest.mark.parametrize("hosts", [["docs.python.org"], []])
+@pytest.mark.parametrize(
+    ("requested", "env_default", "sticky"),
+    [
+        (True, False, False),
+        (True, False, True),
+        (None, True, False),
+        (None, False, True),
+        (False, False, True),
+    ],
+    ids=[
+        "requested",
+        "acp-session-requested",
+        "server-default",
+        "acp-session",
+        "acp-session-opt-out",
+    ],
+)
+def test_host_allowlist_never_runs_through_acp(
+    monkeypatch, client: FlaskClient, hosts, requested, env_default, sticky
+):
+    """The ACP subprocess can't see the allowlist, so such a chat must not use it."""
+    import gptme.server.acp_session_runtime as rt_mod
+    from gptme.config import ChatConfig
+    from gptme.dirs import get_logs_dir
+    from gptme.server.api_v2_sessions import SessionManager
+
+    created: list[_DummyClient] = []
+
+    def _factory(*args, **kwargs):
+        created.append(_DummyClient(*args, **kwargs))
+        return created[-1]
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _factory)
+    monkeypatch.setenv("GPTME_USE_ACP_DEFAULT", "true" if env_default else "false")
+
+    conv = _make_v2_conversation(client)
+    url = f"/api/v2/conversations/{conv['conversation_id']}"
+    resp = client.post(url, json={"role": "user", "content": "hello"})
+    assert resp.status_code == 200
+    config = ChatConfig.from_logdir(get_logs_dir() / conv["conversation_id"])
+    config.allow_hosts = hosts
+    config.save()
+    session = SessionManager.get_session(conv["session_id"])
+    assert session is not None
+    closed: list[Any] = []
+    if sticky:
+        # ACP was in use before the list was set.
+        session.use_acp = True
+        session.acp_runtime = runtime = cast(Any, SimpleNamespace())
+        monkeypatch.setattr(
+            "gptme.server.api_v2_sessions.close_acp_runtime_bg", closed.append
+        )
+
+    step = {"session_id": conv["session_id"], "model": "openai/gpt-4o"}
+    if requested is not None:
+        step["use_acp"] = requested
+    resp = client.post(f"{url}/step", json=step)
+
+    if requested:
+        assert resp.status_code == 403
+        assert "host allowlist" in resp.get_json()["error"]
+    else:
+        # The client didn't insist on ACP: run in the server, which has the list.
+        assert resp.status_code in (200, 500)
+    assert session.use_acp is False
+    assert session.acp_runtime is None
+    assert closed == ([runtime] if sticky else [])
+    assert not created
+
+
 # ---------------------------------------------------------------------------
 # ACP Health Monitoring Tests
 # ---------------------------------------------------------------------------

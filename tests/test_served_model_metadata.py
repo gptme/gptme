@@ -409,10 +409,15 @@ def _chunk(
     return ns
 
 
-def _mock_stream_client(monkeypatch, chunks):
+def _mock_stream_client(
+    monkeypatch: pytest.MonkeyPatch,
+    chunks: list[SimpleNamespace],
+    *,
+    finish_reason: str = "stop",
+) -> None:
     # A completed stream has a terminal choice before an optional usage chunk.
     chunks = list(chunks)
-    terminal = _chunk(None, finish_reason="stop")
+    terminal = _chunk(None, finish_reason=finish_reason)
     chunks.insert(
         len(chunks) - 1 if chunks and not chunks[-1].choices else len(chunks), terminal
     )
@@ -704,6 +709,201 @@ def test_responses_stream_incomplete_signals_before_usage() -> None:
             )
         )
     assert order == ["usage", "incomplete", "usage"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("finish_reason", "success"),
+    [("stop", True), ("length", False), ("content_filter", False)],
+)
+def test_chat_completion_usage_on_cutoff(
+    monkeypatch: pytest.MonkeyPatch, streaming: bool, finish_reason: str, success: bool
+) -> None:
+    messages = [Message("user", "hi")]
+    with patch.object(llm_openai, "record_llm_request") as record:
+        if streaming:
+            _mock_stream_client(
+                monkeypatch,
+                [_chunk("ok"), _chunk(None, usage=_chat_usage())],
+                finish_reason=finish_reason,
+            )
+            text, meta = _drain(llm_openai.stream(messages, "openai/gpt-4o", None))
+        else:
+            completion = _completion("gpt-4o", _chat_usage())
+            completion.choices[0].finish_reason = finish_reason
+            _mock_chat_client(monkeypatch, completion)
+            text, meta = llm_openai.chat(messages, "openai/gpt-4o", None)
+
+    assert text == "ok"
+    assert meta is not None
+    assert meta.get("incomplete", False) is (not success)
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "tool_calls"])
+def test_empty_chat_reply_counts_usage_as_failed(
+    monkeypatch: pytest.MonkeyPatch, finish_reason: str
+) -> None:
+    completion = _completion("gpt-4o", _chat_usage())
+    completion.choices[0].finish_reason = finish_reason
+    completion.choices[0].message.content = ""
+    _mock_chat_client(monkeypatch, completion)
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        pytest.raises(llm_openai.EmptyResponseError),
+    ):
+        llm_openai.chat([Message("user", "hi")], "openai/gpt-4o", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning", "refusal"])
+def test_chat_reply_without_content_is_not_empty(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    completion = _completion("gpt-4o", _chat_usage())
+    completion.choices[0].message.content = None
+    setattr(completion.choices[0].message, field, "text")
+    _mock_chat_client(monkeypatch, completion)
+    with patch.object(llm_openai, "record_llm_request") as record:
+        text, _ = llm_openai.chat([Message("user", "hi")], "openai/gpt-4o", None)
+
+    assert "text" in text
+    assert record.call_args.kwargs["success"] is True
+
+
+def test_chat_tool_call_without_content_is_not_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openai.types.chat import ChatCompletionMessageToolCall
+
+    completion = _completion("gpt-4o", _chat_usage())
+    completion.choices[0].message.content = None
+    completion.choices[0].message.tool_calls = [
+        ChatCompletionMessageToolCall.model_validate(
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "shell", "arguments": "{}"},
+            }
+        )
+    ]
+    _mock_chat_client(monkeypatch, completion)
+    with patch.object(llm_openai, "record_llm_request") as record:
+        text, _ = llm_openai.chat([Message("user", "hi")], "openai/gpt-4o", None)
+
+    assert "@shell(call_1)" in text
+    assert record.call_args.kwargs["success"] is True
+
+
+@pytest.mark.parametrize(
+    ("ends_turn", "output_tokens", "reasoning_tokens", "native_finish", "success"),
+    [
+        (False, 0, 0, None, False),
+        (True, 0, 0, None, True),
+        (True, 50, 50, None, True),
+        # Billed visible output that never arrived.
+        (True, 50, 0, None, False),
+        (True, 0, 0, "MALFORMED_RESPONSE", False),
+        (True, 0, 0, "STOP", True),
+    ],
+)
+def test_empty_chat_stream_success_matches_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    ends_turn: bool,
+    output_tokens: int,
+    reasoning_tokens: int,
+    native_finish: str | None,
+    success: bool,
+) -> None:
+    from openai.types.completion_usage import CompletionUsage
+
+    from gptme.llm.recovery import EmptyStreamError, empty_reply_ends_turn
+
+    usage = CompletionUsage.model_validate(
+        {
+            "prompt_tokens": 100,
+            "completion_tokens": output_tokens,
+            "total_tokens": 100 + output_tokens,
+            "completion_tokens_details": {"reasoning_tokens": reasoning_tokens},
+        }
+    )
+    end = _chunk(None, finish_reason="stop")
+    end.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_stream_client(monkeypatch, [end, _chunk(None, usage=usage)])
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+    ):
+        text, meta = _drain(
+            llm_openai.stream([Message("user", "hi")], "openai/gpt-4o", None)
+        )
+
+    assert text == ""
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is success
+    assert record.call_args.kwargs["output_tokens"] == output_tokens
+    # The error raised from the real metadata agrees with the count.
+    assert (ends_turn and EmptyStreamError("m", meta).normal_finish) is success
+
+
+@pytest.mark.parametrize("content", ["\n", " \t\n"])
+@pytest.mark.parametrize("ends_turn", [False, True])
+@pytest.mark.parametrize("native_finish", [None, "STOP", "MALFORMED_RESPONSE"])
+def test_whitespace_chat_stream_success_matches_reply_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str,
+    ends_turn: bool,
+    native_finish: str | None,
+) -> None:
+    from gptme.llm import _reply_stream
+    from gptme.llm.recovery import (
+        EmptyStreamError,
+        empty_reply_ends_turn,
+        empty_reply_is_final,
+    )
+
+    end = _chunk(None, finish_reason="stop")
+    end.choices[0].model_extra = {"native_finish_reason": native_finish}
+    _mock_stream_client(
+        monkeypatch, [_chunk(content), end, _chunk(None, usage=_chat_usage())]
+    )
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        empty_reply_ends_turn(ends_turn),
+    ):
+        # Exercise the real caller: it strips the adapter's output and raises
+        # with received_output=True, so billed whitespace is not lost output.
+        with pytest.raises(EmptyStreamError) as caught:
+            _reply_stream([Message("user", "hi")], "openai/gpt-4o", None)
+        accepted = empty_reply_is_final(caught.value)
+
+    assert caught.value.lost_output is False
+    assert accepted is (ends_turn and native_finish != "MALFORMED_RESPONSE")
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is accepted
+    assert record.call_args.kwargs["output_tokens"] == 50
+
+
+def test_empty_chat_choices_still_count_usage_as_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    completion = _completion("gpt-4o", _chat_usage())
+    completion.choices = []
+    _mock_chat_client(monkeypatch, completion)
+    with (
+        patch.object(llm_openai, "record_llm_request") as record,
+        pytest.raises(ValueError, match="empty choices"),
+    ):
+        llm_openai.chat([Message("user", "hi")], "openai/gpt-4o", None)
+
+    record.assert_called_once()
+    assert record.call_args.kwargs["success"] is False
+    assert record.call_args.kwargs["output_tokens"] == 50
 
 
 @pytest.mark.parametrize("success", [True, False])

@@ -8,11 +8,13 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 from __future__ import annotations
 
 import functools
+import itertools
 import os
 import re
 import shlex
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -35,6 +37,10 @@ GPTME_LOGIN_FILES = (
     "credentials.toml",
 )
 GPTME_LOGIN_DIRS = ("credentials", "auth", "oauth", "mcp-oauth")
+_GPTME_CONFIG_DIR = "~/.config/gptme"
+# Folders in there with the user's own notes, which gptme edits when asked to
+# remember or forget something. Secret like the rest, except in :func:`note_dirs_open`.
+_GPTME_NOTE_DIRS = ("memory", "lessons", "skills")
 
 # Sensitive home-relative directory prefixes (resolved against "~").
 # If a tool reads a path under one of these, it's a secret-path access.
@@ -62,7 +68,7 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.cargo/credentials",
     # Agent login tokens: only the file, the directory also holds settings.
     "~/.grok/auth.json",
-    "~/.config/gptme",
+    _GPTME_CONFIG_DIR,
     "~/.local/share/gptme/server-token",
     # macOS keeps what goes through ``gptme.dirs`` in one folder of its own.
     "~/Library/Application Support/gptme/server-token",
@@ -85,16 +91,20 @@ _AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
 _credential_files_scan: ContextVar[list[str] | None] = ContextVar(
     "_credential_files_scan", default=None
 )
+# The same for ``_linked_secret_dirs``.
+_linked_dirs_scan: ContextVar[list[str] | None] = ContextVar(
+    "_linked_dirs_scan", default=None
+)
 
 _F = TypeVar("_F", bound=Callable[..., object])
 
 
 def _credential_files_scoped(func: _F) -> _F:
-    """Compute ``_agent_credential_files`` once per call of ``func``.
+    """Look up the locations that depend on the environment once per call of ``func``.
 
     A scan checks thousands of spellings, and each lookup costs a ``realpath``
-    per file. The list is not kept past the call: the environment, the cwd and
-    the symlinks it resolves can all change between two tool calls.
+    per file. The lists are not kept past the call: the environment, the cwd and
+    the symlinks they resolve can all change between two tool calls.
     """
 
     @functools.wraps(func)
@@ -102,9 +112,11 @@ def _credential_files_scoped(func: _F) -> _F:
         if _credential_files_scan.get() is not None:
             return func(*args, **kwargs)
         token = _credential_files_scan.set(_agent_credential_files())
+        linked_token = _linked_dirs_scan.set(_linked_secret_dirs())
         try:
             return func(*args, **kwargs)
         finally:
+            _linked_dirs_scan.reset(linked_token)
             _credential_files_scan.reset(token)
 
     return wrapper  # type: ignore[return-value]
@@ -141,6 +153,62 @@ def _agent_credential_files() -> list[str]:
                 if spelling not in files:
                     files.append(spelling)
     return files
+
+
+def _linked_secret_dirs() -> list[str]:
+    """Where entries of ``_SECRET_HOME_DIRS`` that are links (dotfiles) really are."""
+    scanned = _linked_dirs_scan.get()
+    if scanned is not None:
+        return scanned
+    dirs: list[str] = []
+    home = os.path.realpath(Path.home())
+    for secret_dir in _SECRET_HOME_DIRS:
+        path = _normalize_path_token(secret_dir)
+        real = os.path.realpath(path)
+        # A link to the home directory or above it would make everything secret.
+        if real == path or _path_has_prefix(home, real):
+            continue
+        # ``~/.pgpass`` linked to /dev/null turns the file off; no login is there.
+        if os.path.exists(real) and not (os.path.isfile(real) or os.path.isdir(real)):
+            continue
+        dirs.append(real)
+    return dirs
+
+
+_note_dirs_open: ContextVar[bool] = ContextVar("_note_dirs_open", default=False)
+
+
+@contextmanager
+def note_dirs_open() -> Iterator[None]:
+    """Don't treat gptme's own notes as secret.
+
+    Only for a tool that opens the one path it is given. A shell command, Python code
+    or an indexer can go on from a note folder to the logins beside it.
+    """
+    token = _note_dirs_open.set(True)
+    try:
+        yield
+    finally:
+        _note_dirs_open.reset(token)
+
+
+def _is_open_note(expanded: str, config_dir: str) -> bool:
+    """Whether ``expanded`` may be opened as a note in gptme's ``config_dir``.
+
+    Judged by the real target, so a link or ``..`` that leaves the note folders
+    doesn't count.
+    """
+    if not _note_dirs_open.get():
+        return False
+    try:
+        target = os.path.realpath(expanded)
+        real_dir = os.path.realpath(config_dir)
+    except (OSError, ValueError):
+        return False
+    return any(
+        _path_has_prefix(target, os.path.join(real_dir, name))
+        for name in _GPTME_NOTE_DIRS
+    )
 
 
 # Absolute path prefixes that are always sensitive.
@@ -299,6 +367,7 @@ _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
+@_credential_files_scoped
 def _is_secret_path(
     path: str, workspace: Path | None = None, exempt: Path | None = None
 ) -> bool:
@@ -323,10 +392,28 @@ def _is_secret_path(
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
-        if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+        prefix = _normalize_path_token(secret_dir)
+        if _path_has_prefix(expanded, prefix) and not (
+            secret_dir == _GPTME_CONFIG_DIR and _is_open_note(expanded, prefix)
+        ):
             return True
     for secret_file in _agent_credential_files():
-        if _path_has_prefix(expanded, secret_file):
+        if _path_has_prefix(expanded, secret_file) and not _is_open_note(
+            expanded, secret_file
+        ):  # the other files in this list have no folders in them
+            return True
+
+    linked_dirs = _linked_secret_dirs()
+    config_dir = (
+        os.path.realpath(_normalize_path_token(_GPTME_CONFIG_DIR))
+        if linked_dirs
+        else None
+    )
+    for linked_dir in linked_dirs:
+        # Only gptme's own folder has notes: ``memory`` in a linked ~/.ssh is no note.
+        if _path_has_prefix(expanded, linked_dir) and not (
+            linked_dir == config_dir and _is_open_note(expanded, linked_dir)
+        ):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -369,7 +456,7 @@ def _is_secret_basename(name: str) -> bool:
         if basename.endswith(ext):
             return True
     # Common literal filenames without extensions
-    if basename in _SECRET_LITERAL_NAMES:
+    if basename in _SECRET_LITERAL_NAMES or basename in _LOGIN_FILE_NAMES:
         return True
     # gptme's own secrets file, also next to a project's gptme.toml.
     if basename == "config.local.toml":
@@ -393,6 +480,29 @@ def _is_secret_basename(name: str) -> bool:
 
 
 _SECRET_LITERAL_NAMES = ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials")
+# Files that hold a login by convention, wherever they are: a project's
+# ``.npmrc``, a downloaded ``credentials.json``. ``secrets.yaml``, ``auth.json``
+# and ``token.txt`` are left out: as often a template, a chart or a fixture, and
+# enforce mode would refuse to work on those at all. No glob rule for these:
+# ``*.json`` and ``.git*`` are everyday globs, and the reader-reach scan looks at
+# the files that a glob matches.
+_LOGIN_FILE_NAMES = (
+    ".netrc",
+    "_netrc",  # its name on Windows
+    ".npmrc",
+    ".pypirc",
+    ".pgpass",
+    ".my.cnf",
+    ".git-credentials",
+    ".vault-token",
+    ".credentials.json",
+    "credentials.json",
+    "service-account.json",
+    "service_account.json",
+    "service-account-key.json",
+    "service_account_key.json",
+    "serviceaccountkey.json",  # Firebase's serviceAccountKey.json
+)
 # What a secret name looks like, as globs. :func:`_globs_overlap` decides exactly
 # whether a command's glob can match one, so no wildcard spelling needs its own
 # rule. Only common ``.env`` qualifiers are listed: with any qualifier, ``*.py``
@@ -573,6 +683,7 @@ def _glob_may_name_secret(pattern: str) -> bool:
     return False
 
 
+@_credential_files_scoped
 def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
     """True if an absolute tool target, or the file it resolves to, is secret.
 
@@ -845,6 +956,44 @@ def _command_readings(cmd: str) -> list[str]:
     return list(dict.fromkeys((cmd, *joined)))
 
 
+# A literal ``cd`` that starts a command, up to the separator after it.
+_CD = re.compile(
+    r"(?:^|(?<=[;&|(\n]))[ \t]*"
+    r"(?:(?:[{!]|then|do|else|if|elif|while|until|builtin|command)[ \t]+)*"
+    r"cd(?:[ \t]+-[LPe@]+)*(?:[ \t]+--)?"
+    r"(?:[ \t]+('[^'\n]*'|\"[^\"\n]*\"|\$\([^()\n]*\)|`[^`\n]*`|[^\s;&|<>()'\"]+))??"
+    # A number is part of the redirection only after a space; ``a2>b`` is ``a2 >b``.
+    r"(?:(?:[ \t]*|[ \t]+[\d&])>{1,2}&?[ \t]*[^\s;&|<>()]+){0,8}[ \t]*(?:&&|\|\||;|\n)"
+)
+_CD_LIMIT = 64  # followed in one command; one with more is refused
+
+
+def _parts_after_cd(cmd: str, base: Path) -> Iterator[tuple[str, Path]]:
+    """What follows each literal ``cd`` in ``cmd``, with the folder it runs in.
+
+    Each part ends after the next ``cd``, whose own target is relative too. After a
+    ``cd`` to a folder only the shell knows (``cd "$dir"``, ``cd -``), parts are left
+    out until one names a whole path again.
+    """
+    folder: Path | None = base
+    moves = list(_CD.finditer(cmd))
+    for move, following in itertools.zip_longest(moves, moves[1:]):
+        word = move[1] or "~"
+        target = word.strip("'\"")
+        if word[0] != "'":
+            target = os.path.expandvars(target)
+        if word[0] not in "'\"":
+            target = os.path.expanduser(target)
+        if os.path.isabs(target) and "$" not in target and "`" not in target:
+            folder = Path(os.path.normpath(target))
+        elif target == "-" or "$" in target or "`" in target:
+            folder = None
+        elif folder is not None:
+            folder = Path(os.path.normpath(folder / target))
+        if folder is not None:
+            yield cmd[move.end() : following.end() if following else None], folder
+
+
 @_credential_files_scoped
 def _find_secret_path_in_cmd(
     cmd: str, workspace: Path | None = None, exempt: Path | None = None
@@ -857,6 +1006,17 @@ def _find_secret_path_in_cmd(
     for reading in _command_readings(cmd):
         if secret := _scan_for_secret_path(reading, workspace, exempt):
             return secret
+        try:
+            base = workspace if workspace is not None else _default_workspace()
+        except OSError:
+            continue  # the process cwd was removed
+        if sum(1 for _ in itertools.islice(_CD.finditer(reading), _CD_LIMIT + 1)) > (
+            _CD_LIMIT
+        ):
+            return f"more than {_CD_LIMIT} cd commands"
+        for part, folder in _parts_after_cd(reading, base):
+            if secret := _scan_for_secret_path(part, folder, exempt or base):
+                return secret
     return None
 
 
@@ -1002,6 +1162,15 @@ def detect(
     secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None
+    is_note = _is_secret_path(secret, cwd, exempt)
+    with note_dirs_open():
+        is_note = is_note and not _is_secret_path(secret, cwd, exempt)
+    if is_note:
+        return (
+            f"Secret path access blocked: {subject} references {secret!r}. "
+            "For gptme's own notes, use the read, save, append and patch tools "
+            "instead of a command, with the path of one file."
+        )
     return (
         f"Secret path access blocked: {subject} references {secret!r}. "
         "Use a dedicated secrets manager or explicit user approval."

@@ -238,6 +238,44 @@ class TestNonRegularFileRejection:
         assert read_stored_content(logdir, "../../secret.txt") is None
         assert read_stored_content(logdir, "deadbeef00000009", ".txt") is None
 
+    @pytest.mark.skipif(
+        not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW (not on Windows)"
+    )
+    def test_read_stored_content_does_not_follow_a_link_swapped_in_after_validation(
+        self, tmp_path: Path, requires_symlinks: None, monkeypatch
+    ) -> None:
+        """The path is validated, then opened again: a link put there in between must not be followed."""
+        from gptme.util import file_storage
+
+        logdir = tmp_path / "conv"
+        files_dir = logdir / "files"
+        files_dir.mkdir(parents=True)
+        secret = tmp_path / "secret.txt"
+        secret.write_text("TOP_SECRET\n", encoding="utf-8")
+        entry = files_dir / "deadbeef00000010.txt"
+        entry.write_text("real\n", encoding="utf-8")
+
+        def swap_after_validation(*args, **kwargs):
+            validated = get_stored_path(*args, **kwargs)
+            entry.unlink()
+            entry.symlink_to(secret)
+            return validated
+
+        monkeypatch.setattr(file_storage, "get_stored_path", swap_after_validation)
+
+        assert read_stored_content(logdir, "deadbeef00000010", ".txt") is None
+
+    def test_get_stored_path_rejects_symlink_even_inside_files_dir(
+        self, tmp_path: Path, requires_symlinks: None
+    ) -> None:
+        logdir = tmp_path / "conv"
+        files_dir = logdir / "files"
+        files_dir.mkdir(parents=True)
+        (files_dir / "real.txt").write_text("x\n", encoding="utf-8")
+        (files_dir / "deadbeef00000011.txt").symlink_to(files_dir / "real.txt")
+
+        assert get_stored_path(logdir, "deadbeef00000011", ".txt") is None
+
     def test_fork_does_not_exfiltrate_traversed_file_hash(self, tmp_path: Path) -> None:
         source_logdir = tmp_path / "source"
         (source_logdir / "files").mkdir(parents=True)

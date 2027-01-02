@@ -218,7 +218,7 @@ class TestExecuteShellAllowlist:
             messages = list(execute_shell("cat id_rsa", [], None))
 
         assert not mock_shell.run.called
-        assert messages[0].content == "Operation skipped"
+        assert messages[0].content == "Execution declined by user"
         assert confirm.call_args.kwargs["workspace"] == sensitive_cwd
 
     def test_allowlisted_command_executes_without_confirmation(

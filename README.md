@@ -101,6 +101,12 @@ development.
 
 ## 📢 News
 
+- **2026-12-29** - [v0.41.2](https://github.com/gptme/gptme/releases/tag/v0.41.2): pictures and scanned documents reach the model when you are signed in with ChatGPT, text piped into gptme is no longer cut off at a pause, and in `gptme-tui` the message you are writing no longer answers an open question
+- **2026-12-26** - [v0.41.1](https://github.com/gptme/gptme/releases/tag/v0.41.1): typing ahead in `gptme-tui` no longer approves a command by accident, the `read` tool is on in new chats, the web UI counts the cost of a whole chat, and gptme stops choosing the OpenAI models that are switched off on 14 January
+- **2026-12-26** - [v0.41.0](https://github.com/gptme/gptme/releases/tag/v0.41.0): Stop and Ctrl+C really end a running command, a restart or a lost connection no longer loses what you wrote, files that gptme changed can be taken back, and gptme reads PDF, Word, Excel and PowerPoint files
+- **2026-12-26** - [v0.40.2](https://github.com/gptme/gptme/releases/tag/v0.40.2): gptme asks in more cases before something runs, is read or is changed (the `gh` tool, shell reads through variables, login files), a new task in the web UI starts at once, and fixes for Moonshot-only setups, Gemini instructions and WebP pictures
+- **2026-12-25** - [v0.40.1](https://github.com/gptme/gptme/releases/tag/v0.40.1): fixes for Windows consoles (`gptme --help` and commands whose output the console can't print), Enter in the web UI accepting a Japanese or Chinese word without sending, model replies shown as written, `/undo` and `/rename`
+- **2026-12-24** - [v0.40.0](https://github.com/gptme/gptme/releases/tag/v0.40.0): Fewer confirmation prompts and clickable file names in the web UI, `/btw` for side questions, and clearer errors with local models
 - **2026-12-02** - [v0.39.0](https://github.com/gptme/gptme/releases/tag/v0.39.0): MCP tools for coding agents (`ask_model` and `search_chats`), realtime voice gateway mode, attention hooks for blocked turns, and fixes for MCP configuration, ACP sessions, and shell safety
 - **2026-09** - [v0.34.0](https://github.com/gptme/gptme/releases/tag/v0.34.0): Cross-harness memory (`gptme-util memory`, Claude Code & Codex integration), skills as slash commands, `gptme service init` for headless agents, context-scout pre-pass
 - **2026-08** - [v0.33.0](https://github.com/gptme/gptme/releases/tag/v0.33.0): Hashline edit format, sandboxed Python/shell execution (Docker, Wasmtime), non-interactive exit taxonomy, `gptme explain`, server auth hardening
@@ -419,6 +425,15 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 ## 🚀 Getting Started
 
+> [!IMPORTANT]
+> gptme runs commands and edits files on your computer, with your permissions.
+> With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
+> It does **not** ask with `-y` or `-n`, and not in most scripts, CI jobs and other agents' shells:
+> see [when it asks](#when-it-asks).
+> Saved confirmation settings and `GPTME_NO_CONFIRM`/`GPTME_NON_INTERACTIVE` can also disable asking.
+> For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
+> doesn't lock gptme in; [Docker](https://gptme.org/docs/docker.html) does. More in [Security][docs-security].
+
 ### Prerequisites
 
 - Python 3.11.5 or newer
@@ -426,9 +441,14 @@ This stack is simple and composable: selectors improve work choice, lessons stee
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
     `gptme "hello" -m openrouter/openrouter/free`. On an existing setup, use
-    `/account setup openrouter` inside a session. Sign-in saves a paid
-    default model, so keep the `-m` flag (or set `[models].default`). See
-    [Getting Started][docs-getting-started].
+    `/account setup openrouter` inside a session. Sign-in saves a **paid**
+    default model: forgetting `-m` in a new session can consume OpenRouter
+    credits, or fail if your account cannot pay for the request. To avoid
+    relying on the flag, set `[models].default` to
+    `"openrouter/openrouter/free"` in `~/.config/gptme/config.toml`.
+    Explicit model flags, saved chat models, and environment/workspace model
+    settings can override it; see [model selection](https://gptme.org/docs/config.html#how-model-selection-works).
+    See [Getting Started][docs-getting-started] for the full setup.
   - Subscriptions work too: sign in with your ChatGPT Plus/Pro or SuperGrok plan
     via `gptme-auth openai-subscription` or `gptme-auth grok-subscription`,
     no API key needed (see [providers docs][docs-providers]).
@@ -467,6 +487,15 @@ gptme
 ```
 
 You'll be greeted with a prompt. Type your request and gptme will respond, using tools as needed.
+With the default confirmation settings in a terminal, it previews a command and
+asks before running it, for example:
+
+```text
+Execute shell? [Y/n/c/e/a/?]
+```
+
+Read the preview first: `y` or Enter runs it, `n` declines it, and `?` explains
+the other choices. Read-only commands can run without asking.
 
 ### Example Commands
 
@@ -487,7 +516,7 @@ gptme 'convert to h265 and adjust the volume' @video.mp4
 git diff | gptme 'complete the TODOs in this diff'
 
 # Fix failing tests
-make test | gptme 'fix the failing tests'
+make test 2>&1 | gptme 'fix the failing tests'
 
 # Auto-approve tool confirmations (user can still watch and interrupt)
 gptme -y 'run the test suite and fix any failing tests'
@@ -499,6 +528,22 @@ gptme -n 'run the test suite and fix any failing tests'
 # Machine-readable automation output (JSONL on stdout)
 gptme --non-interactive --output-format json 'summarize the current git diff'
 ```
+
+#### When it asks
+
+This is what happens before a command runs or a file changes when you give gptme a prompt
+on the command line, without `-y`, `-n` or a setting that turns confirmations off.
+"Terminal" means that gptme's output goes to one.
+
+| How you start it | What gptme does |
+|---|---|
+| At a terminal, also as `git diff \| gptme '...'`, even if the pipe is empty | asks |
+| Empty pipe, output not to a terminal: `git diff \| gptme '...' > out.txt` without a diff, many scripts and CI jobs | **goes ahead without asking** |
+| Input from an empty file or `/dev/null`, even at a terminal | **goes ahead without asking** |
+| Text in the pipe, output not to a terminal | can't ask, so it declines |
+
+Commands that only read can run without asking in every row. In a script, say what you want:
+`-n` to go ahead, or `--tools` to limit what gptme can use.
 
 For more, see the [Getting Started][docs-getting-started] guide and the [Examples][docs-examples] in the [documentation][docs].
 
@@ -651,6 +696,7 @@ If you publish work that uses gptme, we'd love to hear about it on [Discord][dis
 [docs-demos]: https://gptme.org/docs/demos.html
 [docs-tui]: https://gptme.org/docs/tui.html
 [docs-providers]: https://gptme.org/docs/providers.html
+[docs-security]: https://gptme.org/docs/security.html
 [docs-model-routing]: https://gptme.org/docs/models.html
 [docs-tools]: https://gptme.org/docs/tools.html
 [docs-tools-python]: https://gptme.org/docs/tools/python.html

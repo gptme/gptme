@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from gptme.util.keyword_matching import (
+    PromptKeywordMatcher,
     _compile_pattern,
     _compile_pattern_cached,
     _keyword_to_pattern,
@@ -231,10 +232,54 @@ class TestMatchKeyword:
     def test_no_match(self):
         assert not _match_keyword("error", "Everything is fine")
 
-    def test_substring_match(self):
-        """Keywords match as substrings."""
-        assert _match_keyword("err", "error")
-        assert _match_keyword("err", "berry")
+    @pytest.mark.parametrize("long", [False, True])
+    @pytest.mark.parametrize(
+        ("keyword", "text", "expected"),
+        [
+            ("err", "error", True),
+            ("err", "berry", False),
+            ("kill", "use the skill", False),
+            ("kill", "use the skill to kill it", True),
+            ("kill*", "use the skill", False),
+            ("*kill", "use the skill", True),
+            ("*kill*", "all skills", True),
+            ("script", "two scripts", True),
+            ("deploy", "the deployment", True),
+            ("commit", "git-commit", True),
+            ("error", "my_error", True),
+            ("2 files", "12 files", False),
+            ("a*c", "xabc", False),
+            ("*a*c", "xabc", True),
+            # Keywords that do not start with a letter or digit
+            (".py", "main.py", True),
+            ("--force", "x--force", True),
+            # Accented letters and Cyrillic are letters too
+            ("tat", "état", False),
+            ("tat", "e\u0301tat", False),
+            ("шибка", "ошибка", False),
+            # No spaces between words: matches anywhere
+            ("错误", "出现错误了", True),
+            ("gptme", "使用gptme工具", True),
+            ("エラー", "接続エラー", True),
+        ],
+    )
+    def test_word_start(self, keyword, text, expected, long):
+        """Keywords match at the start of a word, or anywhere with a leading *."""
+        if long:
+            text = " - " * 1000 + text
+        assert _match_keyword(keyword, text) is expected
+        assert PromptKeywordMatcher(text)(keyword) is expected
+
+    def test_word_start_agrees_for_every_preceding_character(self):
+        """The substring path and the regex path see the same word starts."""
+        pattern = _keyword_to_pattern_cached("err")
+        differing = [
+            hex(code)
+            for code in range(0x110000)
+            if _match_keyword("err", chr(code) + "err")
+            is not (pattern.search(chr(code) + "err") is not None)
+        ]
+        assert differing == []
 
     def test_case_insensitive_match(self):
         assert _match_keyword("ERROR", "an error occurred")
@@ -548,7 +593,8 @@ def test_prompt_keyword_matcher_needles_from_text():
         a = rng.randrange(len(text))
         needle = text[a : a + rng.randint(1, 15)]
         if needle.strip():
-            assert matcher(needle)
+            assert matcher("*" + needle.strip())
+        assert matcher(needle) == _match_keyword(needle, text), needle
         mutated = needle[:-1] + rng.choice("xq*-İß ")
         assert matcher(mutated) == _match_keyword(mutated, text), mutated
 

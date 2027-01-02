@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
@@ -229,6 +230,20 @@ class TestHalfOpen:
 
 
 class TestReset:
+    def test_reset_discards_an_in_flight_probe_failure(self):
+        cb = _make_breaker(failure_threshold=1, cooldown=0)
+        with pytest.raises(RuntimeError):
+            cb.call(_fail)
+
+        def probe() -> None:
+            cb.reset()
+            raise RuntimeError("old probe")
+
+        with pytest.raises(RuntimeError, match="old probe"):
+            cb.call(probe)
+        assert cb.state == CircuitState.CLOSED
+        assert cb.failure_count == 0
+
     def test_reset_clears_state(self):
         cb = _make_breaker(failure_threshold=1, cooldown=60.0)
         with pytest.raises(RuntimeError):
@@ -336,6 +351,44 @@ class TestEdgeCases:
 
 
 class TestConcurrentAccess:
+    def test_late_success_cannot_end_cooldown(self):
+        cb = _make_breaker(failure_threshold=1)
+        started = threading.Event()
+        finish = threading.Event()
+
+        def slow_success() -> str:
+            started.set()
+            assert finish.wait(timeout=5)
+            return "ok"
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(cb.call, slow_success)
+            try:
+                assert started.wait(timeout=5)
+                with pytest.raises(RuntimeError):
+                    cb.call(_fail)
+            finally:
+                finish.set()
+            assert pending.result(timeout=5) == "ok"
+
+        with pytest.raises(CircuitOpenError):
+            cb.call(_succeed)
+
+    def test_late_failure_cannot_reopen_after_successful_probe(self):
+        cb = _make_breaker(failure_threshold=1, cooldown=0)
+
+        def slow_failure() -> None:
+            # Another call trips the breaker and its probe recovers before we finish.
+            with pytest.raises(RuntimeError):
+                cb.call(_fail)
+            assert cb.call(_succeed) == "ok"
+            raise RuntimeError("late failure")
+
+        with pytest.raises(RuntimeError, match="late failure"):
+            cb.call(slow_failure)
+        assert cb.state == CircuitState.CLOSED
+        assert cb.failure_count == 0
+
     def test_thread_safe_failure_counting(self):
         """Many threads failing simultaneously should not corrupt the counter."""
         cb = _make_breaker(failure_threshold=100, cooldown=60.0)

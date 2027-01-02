@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit
 
-from ..hooks.confirm import confirm
+from ..hooks.confirm import ConfirmAction, declined_message, get_confirmation
 from ..message import Message
 from ..server.token_file import get_token_file, read_token_file
 from ..util.install import get_extras_install_command
@@ -152,7 +152,7 @@ def _program_argv(target: Interface) -> list[str]:
         candidate = bindir / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return [str(candidate)]
-    return [sys.executable, "-m", module]
+    return [sys.executable, "-P", "-m", module]
 
 
 def _carried_flags(argv: list[str], source: Interface) -> list[str]:
@@ -488,8 +488,11 @@ def execute_restart(
         yield Message("system", "Process restart is not supported in server sessions.")
         return
 
-    if not confirm("Restart gptme? This will exit and restart the process."):
-        yield Message("system", "Restart cancelled.")
+    answer = get_confirmation(
+        preview="Restart gptme? This will exit and restart the process."
+    )
+    if answer.action != ConfirmAction.CONFIRM:
+        yield declined_message(answer)
         return
 
     # Mark that restart has been confirmed

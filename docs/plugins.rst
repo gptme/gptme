@@ -204,8 +204,8 @@ Create ``tools/__init__.py`` and gptme will import ``my_plugin.tools`` as a pack
    # my_plugin/tools/__init__.py
    from gptme.tools.base import ToolSpec
 
-   tool1 = ToolSpec(...)
-   tool2 = ToolSpec(...)
+   tool1 = ToolSpec(name="tool1", desc="What tool1 does")
+   tool2 = ToolSpec(name="tool2", desc="What tool2 does")
 
 Option 2: Individual Tool Files
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -504,8 +504,8 @@ Register above every built-in ``TOOL_CONFIRM`` hook that can return a non-None
 result (see :ref:`confirmation-hooks-and-deny-decisions`). The example uses
 priority ``250``, which out-ranks ``guardrails`` (200),
 ``watch.sleep_poll_guard`` (150),
-``server_confirm`` / ``tui_confirm`` (100), ``shell.allowlist`` /
-``watch.allowlist`` (10), and ``cli_confirm`` / ``auto_confirm`` (0). Verify
+``server_confirm`` (100), ``shell.allowlist`` / ``watch.allowlist`` (10),
+``tui_confirm`` (5), and ``cli_confirm`` / ``auto_confirm`` (0). Verify
 those priorities against the built-ins in your gptme version rather than
 assuming the hook runs first.
 

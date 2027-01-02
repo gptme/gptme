@@ -52,6 +52,11 @@ def test_invalid_effort_rejected(value):
         ("moonshot/kimi-k3.1-pro", ["low", "high", "max"]),
         ("moonshot/kimi-k3.2-flash", ["low", "medium", "high", "xhigh", "max"]),
         ("openai-subscription/gpt-6.1-sol", ["low", "medium", "high", "xhigh"]),
+        ("anthropic/claude-opus-4-5", ["low", "medium", "high"]),
+        ("anthropic/claude-opus-4-6", ["low", "medium", "high", "max"]),
+        ("anthropic/claude-sonnet-4-6", ["low", "medium", "high", "max"]),
+        ("anthropic/claude-opus-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-sonnet-5", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-sonnet-5-5", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-opus-5-6", ["low", "medium", "high", "xhigh", "max"]),
@@ -74,7 +79,7 @@ def test_subscription_effort_and_metadata_use_conversation_choice():
     assert _codex_model_and_effort("gpt-6.1-sol:low") == ("gpt-6.1-sol", "low")
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_step_persists_effort_and_default_and_rejects_model_switch(client):
     from unittest.mock import patch
 
@@ -155,7 +160,7 @@ def test_step_persists_effort_and_default_and_rejects_model_switch(client):
         )
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_null_step_effort_keeps_saved_choice(client):
     from unittest.mock import patch
 
@@ -264,16 +269,15 @@ def test_real_step_applies_effort_and_records_metadata(client, monkeypatch, with
         ],
     )
     create = Mock(return_value=SimpleNamespace(parse=lambda: completion, headers={}))
+    # Recovery bounds the client's time and turns its redirects and retries off.
+    provider_client = Mock(timeout=60.0)
+    provider_client.with_options.return_value = provider_client
+    provider_client._client.follow_redirects = False
+    provider_client.chat.completions.with_raw_response.create = create
     monkeypatch.setattr(
         llm_openai,
         "get_client",
-        lambda provider: SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    with_raw_response=SimpleNamespace(create=create)
-                )
-            ),
-        ),
+        lambda provider: provider_client,
     )
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     monkeypatch.setattr(llm_openai, "_should_use_responses_api", lambda *a: False)
@@ -658,7 +662,7 @@ def _saved_effort(client, cid: str) -> str:
     ]
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_model_only_switch_keeps_compatible_effort(client):
     from unittest.mock import patch
 
@@ -706,7 +710,7 @@ def test_model_switch_with_explicit_unsupported_effort_still_rejected(client):
     assert _saved_effort(client, cid) == "low"
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_model_only_switch_event_reports_model_and_effort_reset(client):
     from unittest.mock import patch
 
@@ -769,7 +773,7 @@ def test_model_only_switch_to_unresolvable_model_still_rejected(client):
     assert saved["reasoning_effort"] == "low"
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_acp_model_only_switch_keeps_saved_effort(client):
     from unittest.mock import MagicMock, patch
 
@@ -802,7 +806,7 @@ def test_acp_model_only_switch_keeps_saved_effort(client):
     assert saved["model"] == "openai/o4-mini"
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_acp_step_with_inherited_effort_succeeds(client):
     """A later ACP step must not 400 on the effort a previous step left saved."""
     from unittest.mock import MagicMock, patch
@@ -831,7 +835,7 @@ def test_acp_step_with_inherited_effort_succeeds(client):
     assert _saved_effort(client, cid) == "low"
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     """A switch to a model that cannot carry the effort must not save the pair."""
     from unittest.mock import MagicMock, patch
@@ -863,7 +867,7 @@ def test_acp_model_only_switch_clears_unrepresentable_effort(client):
     assert saved["model"] == "openai/gpt-4o"
 
 
-@pytest.mark.slow
+@pytest.mark.usefixtures("no_step_startup_wait")
 def test_acp_step_without_model_keeps_effort_on_server_default(client, monkeypatch):
     """An ACP step must not clear the saved effort based on the server default.
 

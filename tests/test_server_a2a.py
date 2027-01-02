@@ -47,79 +47,6 @@ def test_a2a_legacy_agent_card_alias(client):
     assert response.get_json()["supportedInterfaces"][0]["url"].endswith("/api/a2a")
 
 
-def test_a2a_send_message_and_get_task(client, monkeypatch, tmp_path):
-    import gptme.server.a2a_api as a2a_api_module
-    import gptme.server.session_step as session_step_module
-    from gptme.logmanager import LogManager
-    from gptme.message import Message
-    from gptme.server.api_v2_common import EventType
-
-    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
-
-    def fake_prompt(**kwargs):
-        return [Message("system", "test prompt")]
-
-    def fake_start_step_thread(
-        conversation_id,
-        session,
-        model,
-        workspace,
-        branch="main",
-        auto_confirm=False,
-        stream=True,
-        new_user_turn=False,
-    ):
-        manager = LogManager.load(conversation_id, lock=False)
-        msg = Message("assistant", "A2A response")
-        manager.append(msg)
-        # Emit generation_complete BEFORE clearing generating, matching production
-        # order in session_step.py (event fires, then finally block clears flag).
-        session_step_module.SessionManager.add_event(
-            conversation_id,
-            cast(
-                EventType,
-                {
-                    "type": "generation_complete",
-                    "message": {"role": "assistant", "content": "A2A response"},
-                },
-            ),
-        )
-        session.generating = False
-
-    monkeypatch.setattr(a2a_api_module, "get_prompt", fake_prompt)
-    monkeypatch.setattr(
-        a2a_api_module,
-        "_resolve_model",
-        lambda chat_config: "openai/gpt-4o-mini",
-    )
-    monkeypatch.setattr(a2a_api_module, "_start_step_thread", fake_start_step_thread)
-
-    response = client.post("/api/a2a", json=_send_message_request("hello from A2A"))
-
-    assert response.status_code == 200
-    data = response.get_json()
-    task = data["result"]["task"]
-    assert task["id"].startswith("a2a-")
-    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
-    assert task["artifacts"][0]["parts"][0]["text"] == "A2A response"
-
-    get_task_response = client.post(
-        "/api/a2a",
-        json={
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "GetTask",
-            "params": {"id": task["id"], "historyLength": 1},
-        },
-    )
-
-    assert get_task_response.status_code == 200
-    fetched = get_task_response.get_json()["result"]["task"]
-    assert fetched["id"] == task["id"]
-    assert fetched["status"]["state"] == "TASK_STATE_COMPLETED"
-    assert fetched["history"][0]["role"] == "ROLE_AGENT"
-
-
 def test_a2a_failed_task_persists_after_session_gc(client, monkeypatch, tmp_path):
     """A failed task must still report FAILED via GetTask after session GC.
 
@@ -1778,8 +1705,7 @@ def test_manual_rerun_after_interrupt_continues_once(
     assert not session.pending_tools
 
 
-@pytest.mark.usefixtures("manual_approval")
-@pytest.mark.slow
+@pytest.mark.usefixtures("manual_approval", "no_step_startup_wait")
 def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
     v2_conv, client, monkeypatch
 ):

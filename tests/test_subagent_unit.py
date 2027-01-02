@@ -8653,8 +8653,7 @@ class TestSubagentSteer:
     def test_steer_stale_sentinel_from_previous_run_does_not_block(self, tmp_path):
         """A prompt-queue-closed sentinel from a *previous* run must not block steering.
 
-        Planner-mode subagents reuse the same logdir (same agent_id, same
-        subagent-{agent_id} directory).  When a run exits it writes
+        A resumed run reuses its logdir.  When a run exits it writes
         prompt-queue-closed.  A subsequent run using the same logdir must not
         be incorrectly blocked by that stale sentinel — only a sentinel written
         at or after sa.started_at counts as current.

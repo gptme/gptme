@@ -176,6 +176,31 @@ def test_last_message_preview_empty_conversation(logs_dir):
             '@shell(c2): {"command": "python a.py"}',
             "save: a.py shell: python a.py",
         ),
+        # A call can carry both: show the argument the tool runs (gptme/gptme#7663).
+        (
+            '@ipython(call_1): {"command": "print(1)", "code": "open(1)"}',
+            "ipython: open(1)",
+        ),
+        ('@shell(c): {"code": "open(1)", "command": "ls"}', "shell: ls"),
+        ('@ipython(c): {"path": "a.py", "code": "x()"}', "ipython: x()"),
+        # Never substitute the unused run argument for a blank or missing one.
+        ('@ipython(c): {"code": " ", "command": "ls"}', "ipython"),
+        ('@ipython(c): {"command": "ls"}', "ipython"),
+        ('@shell(c): {"command": "", "code": "rm x"}', "shell"),
+        ('@tmux(c): {"command": " ", "code": "ls"}', "tmux"),
+        ('@gh(c): {"code": "ls"}', "gh"),
+        ('@mcp(c): {"command": null, "code": "ls"}', "mcp"),
+        ('@todo(c): {"command": "", "code": "ls"}', "todo"),
+        ('@browser(c): {"code": "", "command": "ls"}', "browser"),
+        # Other string arguments still provide a fallback, in their original order.
+        (
+            '@ipython(c): {"code": " ", "command": "ls", "path": "a.py"}',
+            "ipython: a.py",
+        ),
+        (
+            '@shell(c): {"command": "", "code": "rm x", "path": "/tmp"}',
+            "shell: /tmp",
+        ),
         # An interrupted reply leaves the JSON unterminated.
         (
             'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',

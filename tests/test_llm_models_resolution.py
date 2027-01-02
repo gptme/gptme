@@ -955,6 +955,16 @@ class TestGetModelIntegration:
         assert model.provider == "gemini"
         assert model.context >= 1_000_000
 
+    def test_gemini_4_carbon_has_its_own_price(self):
+        """It costs a third more than Neon, whose price it would borrow."""
+        model = get_model("gemini/gemini-4-carbon")
+        assert model.model == "gemini-4-carbon"
+        assert (model.price_input, model.price_output, model.price_cache_read) == (
+            4,
+            20,
+            0.20,
+        )
+
     @pytest.mark.parametrize("prompt_tokens", [200_000, 200_001])
     def test_gemini_25_pro_uses_redirect_target_rates(self, prompt_tokens):
         """Google serves gemini-2.5-pro as gemini-3.8-flash at Flash rates."""
@@ -966,6 +976,21 @@ class TestGetModelIntegration:
         # Still selectable, and the ID sent to Google is unchanged.
         assert model.model == "gemini-2.5-pro"
         assert not model.deprecated
+
+    @pytest.mark.parametrize(
+        "model_id",
+        # gemini-2.5-pro is served by gemini-3.8-flash since 2026-12-01
+        # (gptme/gptme#5557), so it carries the same rates.
+        ["gemini-3.8-flash", "gemini-2.5-pro"],
+    )
+    def test_gemini_flash_carries_2027_standard_rates(self, model_id):
+        """Google's introductory rate ended 2027-01-01; standard is 1.50/7.50/0.15."""
+        model = get_model(f"gemini/{model_id}")
+        assert model.effective_prices(200_000) == (1.50, 7.50, 0.15)
+        # The cache rate stays at a tenth of the input rate.
+        assert model.effective_prices(200_000)[2] == pytest.approx(
+            model.effective_prices(200_000)[0] / 10
+        )
 
     def test_xai_model(self):
         """xAI/Grok models resolve correctly."""

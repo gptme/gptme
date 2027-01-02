@@ -1,21 +1,26 @@
 """Tests for the save and append tools."""
 
 import os
+import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import ConfirmationResult, HookType
 from gptme.message import Message
 from gptme.tools import save as save_tool
 from gptme.tools.base import ToolUse, detect_newline
 from gptme.tools.save import (
+    _READ_CHUNK_BYTES,
+    _AppendTarget,
     _get_preview_lang,
-    _inspect_line_endings,
     _read_text_safe,
+    _SaveBaseline,
     execute_append,
     execute_append_impl,
     execute_save,
@@ -73,7 +78,7 @@ def test_save_preserves_line_endings(
     assert path.read_bytes() == newline.join([b"third", b"fourth", b""])
 
 
-@pytest.mark.parametrize("original", [None, b"", b"\xff\xfe\r\n"])
+@pytest.mark.parametrize("original", [None, b""])
 @pytest.mark.parametrize("content", ["first\nsecond\n", "first\r\nsecond\r\n"])
 def test_save_without_text_convention(
     tmp_path: Path, original: bytes | None, content: str
@@ -295,11 +300,13 @@ def test_empty_save_missing_parent(
     )
     prompts: list[str] = []
 
-    def confirm(prompt: str) -> bool:
-        prompts.append(prompt)
-        return approve_parent
+    def confirm(preview: str) -> ConfirmationResult:
+        prompts.append(preview)
+        if approve_parent:
+            return ConfirmationResult.confirm()
+        return ConfirmationResult.skip()
 
-    monkeypatch.setattr(save_tool, "confirm", confirm)
+    monkeypatch.setattr(save_tool, "get_confirmation", confirm)
     messages = list(execute_save(None, None, {"path": str(path), "content": ""}))
 
     assert len(prompts) == 1
@@ -308,7 +315,7 @@ def test_empty_save_missing_parent(
         assert "created missing folder" in messages[0].content
     else:
         assert not path.parent.exists()
-        assert "refused to create a missing folder" in messages[0].content
+        assert [m.content for m in messages] == [DECLINED_CONTENT]
 
 
 def test_save_tool_placeholders(tmp_path: Path):
@@ -466,6 +473,26 @@ def test_append_tool_path_traversal_relative(tmp_path: Path):
         os.chdir(original_cwd)
 
 
+def test_append_outside_the_workspace_reads_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The refusal must not tell what is in the file, or that there is one."""
+    outside = tmp_path / "bank.csv"
+    outside.write_bytes("Käse\n".encode("cp1252"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    def no_read(*args, **kwargs):
+        raise AssertionError("read before the path was checked")
+
+    monkeypatch.setattr("gptme.tools.save._read_tail_text", no_read)
+    monkeypatch.setattr("gptme.tools.save._AppendTarget.inspect", no_read)
+    (message,) = execute_append("Brötchen", ["../bank.csv"], None)
+    assert "Path traversal detected" in message.content
+    assert "UTF-8" not in message.content
+
+
 def test_append_tool_path_traversal_symlink(tmp_path: Path, requires_symlinks):
     """Test that symlink-based path traversal is blocked for append."""
     import os
@@ -581,20 +608,57 @@ def test_line_endings_are_counted_across_chunks(
     monkeypatch.setattr("gptme.tools.save._READ_CHUNK_BYTES", chunk)
     path = tmp_path / "f"
     path.write_bytes(data)
-    newline, ended = _inspect_line_endings(path)
-    assert newline == (detect_newline(data) if data else "")
-    assert ended == (not data or data.endswith(b"\n"))
+    target = _AppendTarget.inspect(path)
+    assert target.newline == (detect_newline(data) if data else "")
+    assert target.last_line_ended == (not data or data.endswith(b"\n"))
 
 
-def test_save_overwrites_binary_file(tmp_path: Path):
-    """Test that save can overwrite a binary file without crashing."""
-    path = tmp_path / "binary.bin"
-    path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
-    messages = list(execute_save("new content", [str(path)], None))
+@pytest.mark.parametrize(
+    "original",
+    [
+        # Read as Windows-1252, the "ž" is a "¾", and a save would keep it that way.
+        "žltý kôň\r\n".encode("iso8859-2"),
+        b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"),
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe",
+    ],
+)
+def test_save_refuses_file_in_other_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original: bytes
+) -> None:
+    """Saving text read through a guessed encoding would make its errors permanent."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(original)
+
+    def confirm(**kwargs):
+        pytest.fail("asked to approve a save that is refused")
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(
+        execute_save(original.decode("cp1252", "replace"), [str(path)], None)
+    )
+
+    assert path.read_bytes() == original
     assert len(messages) == 1
-    assert messages[0].role == "system"
-    assert "Saved to" in messages[0].content
-    assert path.read_text() == "new content\n"
+    assert "Save aborted" in messages[0].content
+    assert "not valid UTF-8" in messages[0].content
+    assert messages[0].metadata is not None
+    assert messages[0].metadata["tool_status"] == "failed"
+
+
+def test_save_refuses_other_encoding_before_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def hook(*args, **kwargs):
+        pytest.fail("ran a hook for a save that is refused")
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    messages = list(save_tool.execute_save_impl("Empfänger", path))
+
+    assert "Save aborted" in messages[0].content
+    assert path.read_bytes() == b"Empf\xe4nger\r\n"
 
 
 def test_append_to_binary_file(tmp_path: Path):
@@ -632,11 +696,172 @@ def test_append_to_non_utf8_file_separates_and_preserves_line_endings(
     assert path.read_bytes() == expected
 
 
+@pytest.mark.parametrize(
+    ("original", "content", "reason"),
+    [
+        ("Empfänger;Betrag\r\n".encode("cp1252"), "Bäckerei;-7,40", "not valid UTF-8"),
+        ("Получатель\n".encode("cp1251"), "Кафе", "not valid UTF-8"),
+        (b"\xff\xfe" + "Empfänger\r\n".encode("utf-16-le"), "Bäckerei", "utf-16-le"),
+        (b"\xfe\xff" + "plain\r\n".encode("utf-16-be"), "plain", "utf-16-be"),
+        (b"\xff\xfe\0\0" + "plain\n".encode("utf-32-le"), "plain", "utf-32-le"),
+        (b"\0\0\xfe\xff" + "plain\n".encode("utf-32-be"), "plain", "utf-32-be"),
+        # The byte that isn't UTF-8 comes late, behind a character cut by a chunk.
+        (b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\xe4\n", "ä", "not valid UTF-8"),
+    ],
+)
+def test_append_does_not_mix_encodings(
+    tmp_path: Path, original: bytes, content: str, reason: str
+) -> None:
+    """UTF-8 text at the end of a file in another encoding is garbled for its reader."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(original)
+
+    messages = list(execute_append(content, [str(path)], None))
+
+    assert path.read_bytes() == original
+    assert len(messages) == 1
+    assert "Append aborted" in messages[0].content
+    assert reason in messages[0].content
+    assert messages[0].metadata is not None
+    assert messages[0].metadata["tool_status"] == "failed"
+
+
+def test_append_to_large_utf8_file_with_characters_across_chunks(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "log.txt"
+    original = b"x" + "ä".encode() * _READ_CHUNK_BYTES + b"\n"
+    path.write_bytes(original)
+
+    messages = list(execute_append("ö", [str(path)], None))
+
+    assert "Appended to" in messages[0].content
+    assert path.read_bytes() == original + "ö\n".encode()
+
+
+def test_append_refuses_other_encoding_before_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def confirm(**kwargs):
+        pytest.fail("asked to approve an append that is refused")
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(execute_append("Bäckerei", [str(path)], None))
+
+    assert "Append aborted" in messages[0].content
+
+
+def test_append_refuses_other_encoding_before_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the text only became a problem by an edit at the prompt."""
+    path = tmp_path / "bank.csv"
+    path.write_bytes(b"Empf\xe4nger\r\n")
+
+    def hook(*args, **kwargs):
+        pytest.fail("ran a hook for an append that is refused")
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    seen = _AppendTarget.inspect(path)
+    assert seen.encoding_conflict("Baeckerei") is None
+    messages = list(execute_append_impl("Bäckerei", path, seen=seen))
+
+    assert len(messages) == 1
+    assert "Append aborted" in messages[0].content
+    assert path.read_bytes() == b"Empf\xe4nger\r\n"
+
+
+@pytest.mark.parametrize(
+    ("rewritten", "expected"),
+    [
+        # The same size, and the times don't move either: only the content tells.
+        (b"K\xe4se\n", None),
+        (b"abc\r\n", b"abc\r\n" + "Öl\r\n".encode()),
+        # Another size.
+        (b"abcd", b"abcd\n" + "Öl\n".encode()),
+    ],
+)
+def test_append_looks_again_when_a_hook_changed_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rewritten: bytes,
+    expected: bytes | None,
+) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"abcd\n")
+    real_fstat = os.fstat
+    long_ago = int(time.time()) - 10
+
+    def fstat(fd: int) -> SimpleNamespace:
+        """Times that stay in the past, as on a share whose clock is behind."""
+        stat = real_fstat(fd)
+        fields: dict[str, Any] = {
+            n: getattr(stat, n) for n in ("st_mode", "st_dev", "st_ino", "st_size")
+        }
+        for name in ("st_mtime", "st_ctime"):
+            fields |= {name: long_ago, f"{name}_ns": long_ago * 10**9}
+        return SimpleNamespace(**fields)
+
+    monkeypatch.setattr(save_tool.os, "fstat", fstat)
+
+    def hook(hook_type: HookType, **kwargs: object) -> Iterator[Message]:
+        if hook_type == HookType.FILE_SAVE_PRE:
+            path.write_bytes(rewritten)
+        yield from ()
+
+    monkeypatch.setattr("gptme.hooks.trigger_hook", hook)
+    messages = list(execute_append("Öl", [str(path)], None))
+
+    assert path.read_bytes() == (expected or rewritten)
+    assert ("Append aborted" in messages[0].content) == (expected is None)
+
+
+def test_append_looks_again_when_the_file_changed_during_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"abcd\n")
+
+    def confirm(**kwargs: object) -> ConfirmationResult:
+        path.write_bytes(b"K\xe4se\n")
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", confirm)
+    messages = list(execute_append("Öl", [str(path)], None))
+
+    assert "Append aborted" in messages[0].content
+    assert path.read_bytes() == b"K\xe4se\n"
+
+
+@pytest.mark.parametrize("content", ["plain", "Bäckerei"])
+def test_append_reads_the_whole_file_before_the_approval_and_before_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """Each time once, for the encoding and the line endings together."""
+    path = tmp_path / "big.log"
+    path.write_bytes("Käse\n".encode() * 1000)
+    reads: list[str] = []
+    real_decoder = save_tool.codecs.getincrementaldecoder
+
+    def decoder(encoding: str) -> Any:
+        reads.append(encoding)
+        return real_decoder(encoding)
+
+    monkeypatch.setattr(save_tool.codecs, "getincrementaldecoder", decoder)
+    messages = list(execute_append(content, [str(path)], None))
+
+    assert "Appended to" in messages[0].content
+    assert len(reads) == 2
+
+
 @pytest.mark.parametrize("original", [b"old", b"first\r\nold"])
 def test_append_refuses_unreadable_existing_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original: bytes
 ) -> None:
-    """An inspection failure must not change existing bytes or run the post hook."""
+    """An inspection failure must not change existing bytes or run a hook."""
     path = tmp_path / "unreadable.txt"
     path.write_bytes(original)
     real_open = Path.open
@@ -651,14 +876,18 @@ def test_append_refuses_unreadable_existing_file(
         events.append(hook_type)
         yield from ()
 
+    def refuse(path: Path) -> int:
+        raise PermissionError("denied")
+
     monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(save_tool, "_open_without_waiting", refuse)
     monkeypatch.setattr("gptme.hooks.trigger_hook", record_hook)
 
     messages = list(execute_append("more", [str(path)], None))
 
     with real_open(path, "rb") as f:
         assert f.read() == original
-    assert events == [HookType.FILE_SAVE_PRE]
+    assert events == []
     assert len(messages) == 1
     assert "cannot inspect" in messages[0].content
     metadata = messages[0].metadata
@@ -687,7 +916,7 @@ def test_execute_save_skips_diff_preview_for_binary_file(tmp_path: Path, monkeyp
         save_tool, "execute_with_confirmation", fake_execute_with_confirmation
     )
 
-    messages = list(save_tool.execute_save("new content", [str(path)], None))
+    messages = list(save_tool.execute_save("", [str(path)], None))
 
     assert len(messages) == 1
     assert messages[0].content == "stub"
@@ -735,12 +964,27 @@ def test_append_rechecks_target_after_create_confirmation(tmp_path: Path, monkey
     """A FIFO created during append's second confirmation is refused."""
     target = tmp_path / "pipe"
 
-    def create_fifo(_prompt: str) -> bool:
+    def create_fifo(preview: str) -> ConfirmationResult:
         os.mkfifo(target)
-        return True
+        return ConfirmationResult.confirm()
 
-    monkeypatch.setattr(save_tool, "confirm", create_fifo)
+    monkeypatch.setattr(save_tool, "get_confirmation", create_fifo)
     messages = list(execute_append_impl("hello\n", target))
+    assert len(messages) == 1
+    assert "not a regular file" in messages[0].content
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs not supported on Windows")
+def test_append_does_not_wait_for_a_fifo_swapped_in_before_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first check saw a regular file; the inspection must not open a FIFO."""
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(save_tool, "_is_non_regular", lambda path: False)
+    monkeypatch.setattr(save_tool, "_get_preview_lang", lambda *args: None)
+    messages = list(execute_append("hello\n", [str(fifo)], None))
     assert len(messages) == 1
     assert "not a regular file" in messages[0].content
 
@@ -785,3 +1029,28 @@ def test_execute_with_confirmation_marks_swallowed_error_failed(
     )
     assert messages[-1].content.startswith("Error during execution:")
     assert (messages[-1].metadata or {}).get("tool_status") == "failed"
+
+
+def test_save_keeps_the_byte_order_mark(tmp_path: Path):
+    """Windows PowerShell 5.1 and Excel need the mark to read a file as UTF-8."""
+    path = tmp_path / "a.ps1"
+    path.write_bytes("\ufeffWrite-Host 'Grüße'\r\nexit 0\r\n".encode())
+    content = "Write-Host 'Grüße'\nexit 1\n"
+
+    # The first line hasn't changed, so neither preview shows it as removed
+    for preview in (
+        preview_save(content, path),
+        _SaveBaseline.capture(path).preview(content, path),
+    ):
+        assert preview and "+exit 1" in preview
+        assert "-\ufeffWrite-Host" not in preview
+
+    list(execute_save(content, [str(path)], None))
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße'\r\nexit 1\r\n".encode()
+
+    # The mark itself is not doubled, and a new file gets none
+    list(execute_save("\ufeff" + content, [str(path)], None))
+    assert path.read_bytes() == "\ufeffWrite-Host 'Grüße'\r\nexit 1\r\n".encode()
+    new = tmp_path / "b.ps1"
+    list(execute_save(content, [str(new)], None))
+    assert new.read_bytes() == content.encode()

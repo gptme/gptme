@@ -37,9 +37,9 @@ the shell complete it.
 
 PDF, Word, Excel and PowerPoint files (and their OpenDocument twins) are
 attached as their text: a PDF by page, a spreadsheet by sheet with dates shown
-as dates, a presentation by slide. Nothing extra needs installing. A scanned PDF
-has no text layer; gptme says so instead of sending an empty page. The ``read``
-tool reads the same files the same way.
+as dates, a presentation by slide with its speaker notes. Nothing extra needs
+installing. A scanned PDF has no text layer; gptme says so instead of sending an
+empty page. The ``read`` tool reads the same files the same way.
 
 Inside a chat, wrap the reference in backticks: ```@my notes.txt```. Clipboard
 image paste in the CLI inserts an explicit attachment.
@@ -121,6 +121,19 @@ prompts: ``gptme --resume "continue"`` sends a follow-up to the latest
 conversation. An apparent positional conversation ID is rejected with
 guidance instead of silently sending it to a different conversation; use
 ``gptme --resume -- my-refactor`` if you really intend the ID as prompt text.
+
+A resumed conversation keeps its system prompt. Pass ``--system`` with another
+value to replace it from then on; the earlier messages stay. The same goes for
+``--tools``: the model is told about the tools you resume with.
+``--no-workspace`` and ``--context`` also replace the project files in the prompt,
+but not what earlier messages already contain.
+
+Resuming with ``-w`` or ``--agent-path`` moves the conversation to that
+workspace or agent, and the model gets its instructions (``AGENTS.md`` and the
+rest of the project or agent context). The previous workspace's context is
+no longer sent; the earlier messages stay.
+A conversation from an older gptme, which didn't record how its prompt was made,
+keeps that prompt and shows a warning; add ``--system full`` to replace it.
 
 Separate invocations in the same terminal can create separate conversations.
 Check the startup ``Using logdir`` line when choosing which history to resume.
@@ -280,6 +293,8 @@ Use ``--tools`` to control which tools are available.
 
 - ``--tools read,append`` replaces defaults with exactly those tools.
 - ``--tools +computer`` adds the ``computer`` tool on top of defaults.
+  The ``+``/``-`` expression is what the conversation remembers; resume
+  re-resolves it against the current defaults.
 
 .. code-block:: bash
 
