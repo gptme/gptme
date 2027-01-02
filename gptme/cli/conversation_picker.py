@@ -6,6 +6,7 @@ import codecs
 import importlib
 import os
 import sys
+from collections.abc import Container
 from itertools import islice
 from typing import TYPE_CHECKING
 
@@ -24,11 +25,12 @@ def _ask_number(count: int) -> int:
         print(f"Enter a number from 0 to {count - 1}.")
 
 
-class _TypedQuestion:
+class _TypedQuestion(Container[int]):
     """The menu's ``quit_keys``: a question typed into the menu ends it.
 
-    The menu asks for each key whether it is in here. ``j`` and ``k`` alone move
-    the cursor, so they count only once another letter follows ("just ...").
+    The menu asks for each key whether it is in here. ``j`` and ``k`` move the
+    cursor. One of them belongs to the question if a small letter follows
+    ("just ..."), but not in "jjjWhat ...".
     """
 
     def __init__(self) -> None:
@@ -36,7 +38,9 @@ class _TypedQuestion:
         self._decoder = codecs.getincrementaldecoder("utf-8")("ignore")
         self._escape = ""  # a key the menu doesn't know, such as ESC [ 1 ; 5 A
 
-    def __contains__(self, key: int) -> bool:
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, int):
+            return False
         if not 32 <= key < 256 or key == 127:  # arrows, Enter, Backspace
             self._escape = "ESC" if key == 27 else ""
             self.text = ""
@@ -50,7 +54,12 @@ class _TypedQuestion:
             return False
         self._escape = ""
         self.text += self._decoder.decode(bytes([key]))
-        return bool(self.text.strip(" jk"))
+        if not self.text.strip(" jk"):
+            return False
+        moves, letter = self.text[:-1].strip(), self.text[-1]
+        if len(moves) != 1 or not letter.islower():
+            self.text = letter
+        return True
 
     def add_waiting_input(self) -> None:
         """Add what is already typed, so that no line of a paste is sent alone."""
@@ -74,7 +83,7 @@ def pick_log(limit: int = 20) -> Path:
 
     Skips the menu when there is nothing to load.
     """
-    return _pick(limit, None)
+    return _pick(limit, None) or _new_logdir()
 
 
 def pick_log_or_question() -> tuple[Path, str]:
@@ -85,16 +94,25 @@ def pick_log_or_question() -> tuple[Path, str]:
     """
     typed = _TypedQuestion()
     logdir = _pick(20, typed)
-    if not typed.text:
-        return logdir, ""
-    from ..util.prompt import get_input
+    question = ""
+    if typed.text:
+        from ..util.prompt import get_input
 
-    typed.add_waiting_input()
-    question = get_input("New conversation:", default=typed.text)
-    return logdir, question.strip() if isinstance(question, str) else ""
+        typed.add_waiting_input()
+        answer = get_input("New conversation:", default=typed.text)
+        question = answer.strip() if isinstance(answer, str) else ""
+    # Created only now: Ctrl-C at the question leaves no directory behind.
+    return logdir or _new_logdir(), question
 
 
-def _pick(limit: int, typed: _TypedQuestion | None) -> Path:
+def _new_logdir() -> Path:
+    from .main import get_logdir
+
+    return get_logdir("random")
+
+
+def _pick(limit: int, typed: _TypedQuestion | None) -> Path | None:
+    """Show the menu. None means a new conversation."""
     from ..logmanager import get_user_conversations
     from ..util import epoch_to_age
     from .main import get_logdir
@@ -102,7 +120,7 @@ def _pick(limit: int, typed: _TypedQuestion | None) -> Path:
     # one more than we show, to know whether there is anything left to load
     convs = list(islice(get_user_conversations(), limit + 1))
     if not convs:
-        return get_logdir("random")
+        return None
     has_more = len(convs) > limit
     convs = convs[:limit]
 
@@ -144,7 +162,7 @@ def _pick(limit: int, typed: _TypedQuestion | None) -> Path:
     else:
         _, index = pick(options, title, quit_keys=typed)
     if index <= 0:  # -1: typed a question
-        return get_logdir("random")
+        return None
     if index > len(convs):
         return _pick(limit + 100, typed)
     return get_logdir(convs[index - 1].id)

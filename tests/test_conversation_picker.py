@@ -122,9 +122,12 @@ DOWN, ENTER, ESC = 258, 10, 27
         # the text starts a new conversation, whatever its letters did before
         (b"What", -1, "W"),
         (b"just", -1, "ju"),
-        (b"kk ok", -1, "kk o"),
+        (b"k What", -1, "W"),
+        (b"jjjWhat", -1, "W"),
+        (b"jjwhat", -1, "w"),
+        (b"jWhat", -1, "W"),
         ("über".encode(), -1, "ü"),
-        ([DOWN, *b"jW"], -1, "jW"),
+        ([DOWN, *b"ju"], -1, "ju"),
         # moving and choosing works as before
         ([ENTER], 0, ""),
         ([*b"jj", ENTER], 2, ""),
@@ -174,3 +177,23 @@ def test_typed_text_becomes_the_first_question(logs, monkeypatch):
 
     assert question == "What is\nnew, Zoë?"
     assert not logdir.name.startswith("conv-")
+
+
+def test_ctrl_c_at_the_question_leaves_no_directory(logs, monkeypatch):
+    make_convs(logs, 1)
+
+    def pick(options, title, quit_keys):
+        assert ord("W") in quit_keys
+        return None, -1
+
+    def get_input(prompt, default=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(sys.modules, "pick", SimpleNamespace(pick=pick))
+    monkeypatch.setattr(_TypedQuestion, "add_waiting_input", lambda self: None)
+    monkeypatch.setattr("gptme.util.prompt.get_input", get_input)
+
+    with pytest.raises(KeyboardInterrupt):
+        pick_log_or_question()
+
+    assert [path.name for path in logs.iterdir()] == ["conv-000"]
