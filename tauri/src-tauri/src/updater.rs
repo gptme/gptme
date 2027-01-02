@@ -72,24 +72,37 @@ pub(crate) struct UpdaterState {
     installing: std::sync::atomic::AtomicBool,
 }
 
-/// Holds `UpdaterState::installing` for one install; releases it on drop.
+/// Holds `UpdaterState::installing` and its progress for one install.
 #[cfg(desktop)]
-struct InstallGuard<'a>(&'a std::sync::atomic::AtomicBool);
+struct InstallGuard<'a>(&'a UpdaterState);
 
 #[cfg(desktop)]
 impl<'a> InstallGuard<'a> {
-    fn acquire(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+    fn acquire(state: &'a UpdaterState) -> Option<Self> {
         use std::sync::atomic::Ordering;
-        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self(flag))
+        // Status reads take this lock too: installing and its initial progress
+        // must become visible together. A refused duplicate must change neither.
+        let mut progress = state.progress.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .installing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        *progress = Some(UpdateProgressPayload {
+            downloaded: 0,
+            total: None,
+        });
+        Some(Self(state))
     }
 }
 
 #[cfg(desktop)]
 impl Drop for InstallGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+        let mut progress = self.0.progress.lock().unwrap_or_else(|e| e.into_inner());
+        *progress = None;
+        self.0
+            .installing
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -211,22 +224,21 @@ pub(crate) fn get_app_version(app: tauri::AppHandle) -> String {
 
 #[cfg(desktop)]
 #[tauri::command]
-pub(crate) fn get_update_status(
-    app: tauri::AppHandle,
+pub(crate) fn get_update_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: tauri::State<'_, UpdaterState>,
 ) -> UpdateStatusResponse {
     // Under the offer's lock, which is also held while an offer event is sent,
     // so this is never older than the last such event.
     let offer = state.offer();
+    let progress = state.progress.lock().unwrap_or_else(|e| e.into_inner());
     let installing = state.installing.load(std::sync::atomic::Ordering::Acquire);
     UpdateStatusResponse {
         current_version: app.package_info().version.to_string(),
         available: offer.info(),
         ready_version: state.ready_version.lock().ok().and_then(|g| g.clone()),
         installing,
-        progress: installing
-            .then(|| state.progress.lock().ok().and_then(|g| g.clone()))
-            .flatten(),
+        progress: installing.then(|| progress.clone()).flatten(),
     }
 }
 
@@ -417,7 +429,7 @@ pub(crate) async fn install_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
 ) -> Result<(), String> {
-    let Some(installing) = InstallGuard::acquire(&state.installing) else {
+    let Some(installing) = InstallGuard::acquire(&state) else {
         return Err("An update is already being installed.".to_string());
     };
     let update = state
@@ -428,12 +440,6 @@ pub(crate) async fn install_update(
         .ok_or_else(|| "No update is currently pending. Check for updates first.".to_string())?;
     let version = update.version.clone();
     log::info!("Downloading update v{}", version);
-    if let Ok(mut guard) = state.progress.lock() {
-        *guard = Some(UpdateProgressPayload {
-            downloaded: 0,
-            total: None,
-        });
-    }
 
     let result = download_and_install(&app, &state, update).await;
     if result.is_ok() {
@@ -616,11 +622,59 @@ mod tests {
     #[cfg(desktop)]
     #[test]
     fn second_install_is_refused_until_the_first_ends() {
-        let flag = std::sync::atomic::AtomicBool::new(false);
-        let first = InstallGuard::acquire(&flag).expect("first install starts");
-        assert!(InstallGuard::acquire(&flag).is_none());
+        let state = UpdaterState::new();
+        let first = InstallGuard::acquire(&state).expect("first install starts");
+        assert!(InstallGuard::acquire(&state).is_none());
         drop(first);
-        assert!(InstallGuard::acquire(&flag).is_some());
+        assert!(InstallGuard::acquire(&state).is_some());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_finished_install_clears_its_progress_before_a_retry_starts() {
+        let app = tauri::test::mock_builder()
+            .manage(UpdaterState::new())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<UpdaterState>();
+        let first = InstallGuard::acquire(&state).unwrap();
+        // The real download callback stores this before an install fails.
+        *state.progress.lock().unwrap() = Some(UpdateProgressPayload {
+            downloaded: 100,
+            total: Some(100),
+        });
+        drop(first);
+        assert_eq!(*state.progress.lock().unwrap(), None);
+        let finished = get_update_status(app.handle().clone(), app.state());
+        assert!(!finished.installing);
+        assert_eq!(finished.progress, None);
+
+        let _retry = InstallGuard::acquire(&state).unwrap();
+        // The command a reloaded page calls, before looking up the offer or
+        // receiving any download chunks.
+        let retry = get_update_status(app.handle().clone(), app.state());
+        assert!(retry.installing);
+        assert_eq!(
+            retry.progress,
+            Some(UpdateProgressPayload {
+                downloaded: 0,
+                total: None,
+            })
+        );
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_refused_duplicate_install_does_not_reset_the_running_download() {
+        let state = UpdaterState::new();
+        let _first = InstallGuard::acquire(&state).unwrap();
+        let progress = UpdateProgressPayload {
+            downloaded: 50,
+            total: Some(100),
+        };
+        *state.progress.lock().unwrap() = Some(progress.clone());
+        assert!(InstallGuard::acquire(&state).is_none());
+        assert_eq!(*state.progress.lock().unwrap(), Some(progress));
     }
 
     #[cfg(desktop)]
