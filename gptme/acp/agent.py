@@ -263,6 +263,24 @@ PromptResponse: type | None = None
 Client: type | None = None
 
 
+def _command_output(captured: Any, response_msgs: list[Message]) -> str:
+    """What a slash command printed and yielded, as one text for the editor.
+
+    Hidden messages are for the model: /model yields a whole new system prompt.
+    """
+    parts: list[str] = []
+    stdout_output = captured.getvalue()
+    if stdout_output:
+        # Wrap multi-line stdout in a code block to preserve formatting
+        # (e.g. /help, /tools output rendered as Markdown in ACP panels)
+        text = stdout_output.rstrip()
+        if "\n" in text:
+            text = md_codeblock("", text)
+        parts.append(text)
+    parts.extend(m.content for m in response_msgs if m.content and not m.hide)
+    return "\n".join(parts)
+
+
 def _check_acp_import(cls: type | None, name: str) -> type:
     """Verify a lazy-imported ACP class is available.
 
@@ -1520,8 +1538,22 @@ class GptmeAgent:
                     log.append(resp)
                     response_msgs.append(resp)
         except Exception as e:
-            logger.exception("Error executing slash command %r: %s", msg.content, e)
-            error_text = f"Error executing command: {e}"
+            # What input() raises: the command asked a question on the terminal,
+            # and an editor chat has none. Truncated files raise EOFError too.
+            asked = isinstance(e, EOFError) and str(e) == "EOF when reading a line"
+            if asked:
+                error_text = (
+                    f"/{cmd_name} asks for more input, which an editor chat can't "
+                    "give. Add it after the command, or see /help."
+                )
+                # What it printed or yielded before asking is already in the log,
+                # so show it: it is what tells the user what to add.
+                shown = _command_output(captured, response_msgs)
+                if shown:
+                    error_text = f"{shown}\n\n{error_text}"
+            else:
+                logger.exception("Error executing slash command %r: %s", msg.content, e)
+                error_text = f"Error executing command: {e}"
             error_chunk = update_agent_message(text_block(error_text))
             if self._conn:
                 await self._conn.session_update(
@@ -1530,7 +1562,7 @@ class GptmeAgent:
                     source="gptme",
                 )
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
-            return _PromptResponse(stop_reason="cancelled")
+            return _PromptResponse(stop_reason="end_turn" if asked else "cancelled")
 
         # /model sets the default of this task's context only; the next prompt
         # reads the session's model.
@@ -1540,22 +1572,8 @@ class GptmeAgent:
 
         # Combine captured stdout with any yielded system messages. Hidden ones
         # are for the model: /model yields a whole new system prompt.
-        output_parts: list[str] = []
-        stdout_output = captured.getvalue()
-        if stdout_output:
-            # Wrap multi-line stdout in a code block to preserve formatting
-            # (e.g. /help, /tools output rendered as Markdown in ACP panels)
-            text = stdout_output.rstrip()
-            if "\n" in text:
-                text = md_codeblock("", text)
-            output_parts.append(text)
-        output_parts.extend(
-            resp_msg.content
-            for resp_msg in response_msgs
-            if resp_msg.content and not resp_msg.hide
-        )
-
-        output = "\n".join(output_parts) if output_parts else f"/{cmd_name}: done"
+        output_parts = _command_output(captured, response_msgs)
+        output = output_parts or f"/{cmd_name}: done"
 
         chunk = update_agent_message(text_block(output))
         if self._conn:
