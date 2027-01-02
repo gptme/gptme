@@ -2016,7 +2016,7 @@ class BouncingError(Static):
     def _show_recovery(self) -> None:
         self.update(
             Text.from_markup(
-                f"{markup_escape(self.error_text)}\\n[dim]Recovery:[/dim] edit the command and resubmit, "
+                f"{markup_escape(self.error_text)}\n[dim]Recovery:[/dim] edit the command and resubmit, "
                 "or retry the action."
             )
         )

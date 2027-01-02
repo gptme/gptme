@@ -372,7 +372,8 @@ def chat(
             stream = False
 
         if not is_output_json() and not is_output_quiet():
-            console.log(f"Using logdir: {path_with_tilde(logdir)}")
+            # markup=False: "[slug]" in a path is a folder name, not a Rich tag.
+            console.log(f"Using logdir: {path_with_tilde(logdir)}", markup=False)
         manager = LogManager.load(logdir, initial_msgs=initial_msgs, create=True)
         if on_open is not None:
             on_open(manager)
@@ -398,7 +399,7 @@ def chat(
 
         # Initialize workspace
         if not is_output_json() and not is_output_quiet():
-            console.log(f"Using workspace: {path_with_tilde(workspace)}")
+            console.log(f"Using workspace: {path_with_tilde(workspace)}", markup=False)
         require_workspace_exists(workspace)
         os.chdir(workspace)
 
@@ -450,7 +451,7 @@ def chat(
                 manager.append(msg)
         manager.write(sync=True)
         if not is_output_json() and not is_output_quiet():
-            console.log(f"Autonomous mode: {e}. Exiting.")
+            console.log(f"Autonomous mode: {e}. Exiting.", markup=False)
     finally:
         skill_lifecycle.close()
         # Safety-net sentinel write for exit paths not handled at the break/raise
@@ -755,7 +756,9 @@ def _run_chat_loop_inner(
                         break
                     prompt_queue.append(msg)
                     if not is_output_json() and not is_output_quiet():
-                        console.log(f"[Loop control] {msg.content[:100]}...")
+                        console.log(
+                            f"[Loop control] {msg.content[:100]}...", markup=False
+                        )
                 continue  # Process the queued messages
 
         except SessionCompleteException as exc:
