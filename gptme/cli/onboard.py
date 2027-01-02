@@ -533,17 +533,27 @@ def _connect_provider() -> bool:
     # The sign-ins save a default themselves. A custom provider does not, and
     # the next start would not find it. Keep a default that already fits.
     try:
-        model, _ = _current_default_model()
-        if not model or not model.startswith(f"{provider}/"):
+        current, _ = _current_default_model()
+        if current and current.startswith(f"{provider}/"):
+            model = current
+        else:
             model = get_model(provider).model
             if not model.startswith(f"{provider}/"):
                 model = f"{provider}/{model}"
-            save_default_model(model)
+            # The current default may work: custom providers are not detected.
+            if not current or Confirm.ask(
+                f"Your default model is {escape(current)}. "
+                f"Replace it with {escape(model)}?",
+                default=True,
+            ):
+                save_default_model(model)
+            else:
+                model = current
     except Exception as e:
         # The credentials are saved: don't send the user through sign-in again.
         console.print(
             f"[green]✅ Connected to {escape(provider)}.[/green]\n"
-            f"[yellow]⚠️ Could not save a default model: {escape(str(e))}[/yellow]\n"
+            f"[yellow]⚠️ Could not save a default model: {escape(str(e) or type(e).__name__)}[/yellow]\n"
             f"Start with: gptme -m {escape(provider)}/MODEL-NAME"
         )
         return True

@@ -503,11 +503,16 @@ class TestNoProvider:
         return _run
 
     @pytest.mark.parametrize(
-        ("current", "saves"),
-        [(None, True), ("openai/gpt-5", True), ("openrouter/some/model", False)],
+        ("current", "answer", "saves"),
+        [
+            (None, None, True),
+            ("openrouter/some/model", None, False),
+            ("mine/model", True, True),
+            ("mine/model", False, False),
+        ],
     )
     def test_connects_and_saves_a_default_the_next_start_finds(
-        self, run, capsys, monkeypatch, current, saves
+        self, run, capsys, monkeypatch, current, answer, saves
     ):
         """Without a default model, the next start would not find a custom provider."""
         saved: list[str] = []
@@ -515,10 +520,14 @@ class TestNoProvider:
             "gptme.cli.onboard._current_default_model", lambda: (current, False)
         )
         monkeypatch.setattr("gptme.config.save_default_model", saved.append)
+        confirm = MagicMock(return_value=answer)
+        monkeypatch.setattr("gptme.cli.onboard.Confirm.ask", confirm)
         assert run(lambda: ("openrouter", "key")) == 0
         out = capsys.readouterr().out
         assert "Connected to openrouter" in out
         assert "Option 1" not in out
+        # Asked only when another provider's default would be replaced.
+        assert confirm.called == (answer is not None)
         assert len(saved) == saves
         assert all(m.startswith("openrouter/") for m in saved)
 
