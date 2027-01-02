@@ -349,3 +349,27 @@ def test_normalize_dsml_no_reasoning_prose_between_dsml_not_executed():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(" not in out
+
+
+def test_normalize_dsml_extra_branches():
+    from gptme.llm.dsml import new_dsml_call_lines
+
+    assert normalize_dsml_tool_calls("<｜DSML｜", "tool") == "<｜DSML｜"
+    bad_native = (
+        "<think>\n"
+        "@shell(call_bad): {bad: 1}\n"
+        + _block("shell", _param("command", "echo hi", "true"))
+        + "\n</think>\n"
+    )
+    out = normalize_dsml_tool_calls(bad_native, "tool")
+    assert "@shell(call_dsml_" in out
+    first = _block("shell", _param("command", "echo one", "true"))
+    second = _block("shell", _param("command", "echo two", "true"))
+    content = f"<think>\n{first}\nbetween prose\n{second}\n</think>\n"
+    out = normalize_dsml_tool_calls(content, "tool")
+    tooluses = list(ToolUse.iter_from_content(out, tool_format_override="tool"))
+    assert [t.kwargs for t in tooluses] == [{"command": "echo two"}]
+    assert (
+        new_dsml_call_lines("a", 'a\n@shell(call_dsml_x): {"command": "echo hi"}')
+        == '@shell(call_dsml_x): {"command": "echo hi"}'
+    )
