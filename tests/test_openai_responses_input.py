@@ -439,6 +439,7 @@ def test_result_pairs_only_with_a_call_from_its_own_turn(first_answered: bool) -
     assert second[0]["content"] == "Tool result:\nSECOND-RESULT-42"
 
 
+@pytest.mark.parametrize("route", ["responses", "chat"])
 @pytest.mark.parametrize(
     ("tool_format", "overview", "expect_note"),
     [
@@ -448,31 +449,42 @@ def test_result_pairs_only_with_a_call_from_its_own_turn(first_answered: bool) -
         ("markdown", "", False),  # a title or summary request has no tools in it
     ],
 )
-def test_api_route_tells_the_model_its_tools_are_in_the_prompt(
-    tool_format: str, overview: str, expect_note: bool
+def test_api_routes_tell_the_model_its_tools_are_in_the_prompt(
+    route: str, tool_format: str, overview: str, expect_note: bool
 ):
     """gpt-6-luna said "no tool is available" when the API's tool list was empty."""
-    from gptme.llm.llm_openai import _prepare_messages_for_responses_api
+    from gptme.llm import llm_openai
     from gptme.tools import clear_tools, get_tool_format, init_tools, set_tool_format
 
+    messages = [
+        Message("system", f"You are gptme.\n\n{overview}".strip()),
+        Message("user", "hello"),
+    ]
     previous_format = get_tool_format()
     init_tools(["shell"])
     set_tool_format(tool_format)  # type: ignore[arg-type]
     try:
-        instructions, _, tools = _prepare_messages_for_responses_api(
-            [
-                Message(role="system", content=f"You are gptme.\n\n{overview}".strip()),
-                Message(role="user", content="hello"),
-            ],
-            "openai/gpt-6-luna",
-            None,
-        )
+        if route == "responses":
+            prompt, _, tools = llm_openai._prepare_messages_for_responses_api(
+                messages, "openai/gpt-6-luna", None
+            )
+        else:
+            sent = llm_openai._prepare_messages_for_api(
+                messages, "openrouter/openai/gpt-6-luna", None
+            )[0]
+            assert "hello" in str(sent[-1]["content"])
+            prompt, tools = str(sent), None
+            # Models it was not measured on don't get it.
+            other = llm_openai._prepare_messages_for_api(
+                messages, "openrouter/openai/gpt-oss-120b", None
+            )[0]
+            assert TEXT_TOOL_FORMAT_NOTE not in str(other)
     finally:
         # The format lives in a context variable that outlasts the test.
         set_tool_format(previous_format)
         clear_tools()
 
     assert tools is None
-    assert instructions is not None
-    assert instructions.startswith("You are gptme.")
-    assert instructions.endswith(TEXT_TOOL_FORMAT_NOTE) is expect_note
+    assert prompt is not None
+    assert "You are gptme." in prompt
+    assert (TEXT_TOOL_FORMAT_NOTE in prompt) is expect_note

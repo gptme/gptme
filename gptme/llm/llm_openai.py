@@ -4292,6 +4292,15 @@ def _prepare_messages_for_api(
         else None
     )
 
+    # The Responses route sends this note too. Only measured on GPT-5 and later.
+    if re.search(r"(^|/)gpt-([5-9]|\d\d)", model_meta.model):
+        leading = list(takewhile(lambda m: m.role == "system", messages))
+        prompt = "\n\n".join(m.content for m in leading)
+        if note := text_tool_format_note(tools, prompt):
+            # Last, next to the request: in the first message it helped less (9 of 20
+            # evals passed, against 29 of 40).
+            messages = [*leading, Message("system", note), *messages[len(leading) :]]
+
     # o1 models need _prep_o1 applied to ALL messages (including first), but no merging
     if any(
         model_meta.model.startswith(om) for om in ["o1", "o3", "o4"]
