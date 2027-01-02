@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 # The vertical bar is U+FF5C FULLWIDTH VERTICAL LINE.
 _MARKER = "<\uff5cDSML\uff5c"
-_DSML_TAG_RE = re.compile(r"</?\uff5cDSML\uff5c\s*[^>]*>")
+_DSML_TAG_RE = re.compile(r"</?\uff5cDSML\uff5c[^>\n]*>")
 _INVOKE_RE = re.compile(
     r'<\uff5cDSML\uff5c\s*invoke\s+name="([^"]+)"\s*>'
     r"((?:(?!<\uff5cDSML\uff5c\s*invoke\b).)*?)"

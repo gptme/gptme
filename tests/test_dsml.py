@@ -384,3 +384,8 @@ def test_normalize_dsml_example_inside_reasoning_not_executed():
     out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
     assert f"<{MARK}DSML{MARK}" not in out
     assert "@shell(" not in out
+
+
+def test_normalize_dsml_malformed_opener_does_not_eat_later_code_fence():
+    content = '<｜DSML｜ invoke name="x"\nRun:\n```sh\necho a > out\n```\n'
+    assert normalize_dsml_tool_calls(content, "tool") == content
