@@ -3,6 +3,7 @@
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 
@@ -44,14 +45,26 @@ def test_idle_cleanup_waits_for_a_running_job(idle_job, client):
     deadline = time.monotonic() + 10
     while not job._completion_notified and time.monotonic() < deadline:
         time.sleep(0.01)
-    # The result waits in the queue: dropping the session would lose it.
+    # The agent may still be woken with the result.
     SessionManager.clean_inactive_sessions()
     assert SessionManager.get_sessions_for_conversation(cid)
 
-    sb._purge_completion_queue({cid})
+    # Nothing delivered it for an hour, for example because the user pressed Stop.
+    job._end_time = time.time() - timedelta(minutes=61).total_seconds()
     SessionManager.clean_inactive_sessions()
     assert not SessionManager.get_sessions_for_conversation(cid)
-    assert "cleaned up" not in _last_message(client, cid)
+    assert "job #1 finished" in _last_message(client, cid)
+
+
+def test_idle_cleanup_waits_for_a_job_that_has_just_ended(idle_job):
+    """Its reader has not queued the result yet, so nothing could report it."""
+    cid, job = idle_job
+    job.start_time = time.time() - timedelta(hours=25).total_seconds()
+    with patch.object(sb, "_notify_completion"):
+        job.process.kill()
+        job.process.wait(timeout=10)
+        SessionManager.clean_inactive_sessions()
+        assert SessionManager.get_sessions_for_conversation(cid)
 
 
 def test_idle_cleanup_names_a_job_it_stops_after_a_day(idle_job, client):
@@ -62,14 +75,14 @@ def test_idle_cleanup_names_a_job_it_stops_after_a_day(idle_job, client):
     assert "#1: sleep 60" in _last_message(client, cid)
 
 
-def test_idle_cleanup_after_a_day_keeps_an_undelivered_result(idle_job, client):
-    cid, _ = idle_job
+def test_idle_cleanup_reports_a_result_beside_a_stopped_job(idle_job, client):
+    cid, job = idle_job
     done = sb.start_background_job("echo built")
     deadline = time.monotonic() + 10
     while not done._completion_notified and time.monotonic() < deadline:
         time.sleep(0.01)
-    for job in sb.list_background_jobs():
-        job.start_time = time.time() - timedelta(hours=25).total_seconds()
+    done._end_time = time.time() - timedelta(minutes=61).total_seconds()
+    job.start_time = time.time() - timedelta(hours=25).total_seconds()
     SessionManager.clean_inactive_sessions()
     log = client.get(f"/api/v2/conversations/{cid}").get_json()["log"]
     result, note = [m["content"] for m in log[-2:]]

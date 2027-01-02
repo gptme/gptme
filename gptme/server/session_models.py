@@ -1437,7 +1437,7 @@ class SessionManager:
         return True
 
     _STUCK_GENERATING_TIMEOUT_MINUTES = 10
-    # How long a background shell job keeps its idle conversation alive.
+    # How long a running background shell job keeps its idle conversation alive.
     _BACKGROUND_JOB_KEEPALIVE = timedelta(hours=24)
 
     @classmethod
@@ -1457,11 +1457,11 @@ class SessionManager:
 
         Sessions with an executing tool are retained until the worker exits,
         even past the generating timeout, so cleanup cannot kill a live kernel.
-        A background shell job keeps its conversation's idle sessions for
-        ``_BACKGROUND_JOB_KEEPALIVE``, until its end was delivered: ending the
-        last one kills the job or drops its result, and the agent waiting for
-        it would never be woken. The limit is there because a dev server left
-        running never ends.
+        A running background shell job keeps its conversation's idle sessions
+        for ``_BACKGROUND_JOB_KEEPALIVE``: ending the last one kills the job,
+        and the agent waiting for it would never be woken. The limit is there
+        because a dev server left running never ends. A job that ended counts
+        as activity until its result was delivered.
 
         Also detects sessions stuck in generating=True state: if a session has
         been generating for longer than _STUCK_GENERATING_TIMEOUT_MINUTES, its
@@ -1480,12 +1480,13 @@ class SessionManager:
         from .a2a_peers import awaiting_approval
 
         now = datetime.now(tz=timezone.utc)
+        cutoff = now - timedelta(minutes=max_age_minutes)
         # Before taking _lock, so that the job lock is never nested inside it.
         # A job started after this belongs to a session that is active anyway.
         waiting_for_job = conversations_awaiting_jobs(
-            started_after=(now - cls._BACKGROUND_JOB_KEEPALIVE).timestamp()
+            started_after=(now - cls._BACKGROUND_JOB_KEEPALIVE).timestamp(),
+            ended_after=cutoff.timestamp(),
         )
-        cutoff = now - timedelta(minutes=max_age_minutes)
         stuck_cutoff = now - timedelta(minutes=cls._STUCK_GENERATING_TIMEOUT_MINUTES)
 
         # Collect post-lock cleanup work, including each session's skill ownership.
