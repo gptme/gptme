@@ -122,7 +122,7 @@ from ..logmanager.metadata import (
     validate_metadata_patch,
 )
 from ..message import Message
-from ..profiles import get_profile
+from ..profiles import get_profile, is_read_only_profile
 from ..prompt_queue import (
     PromptQueueError,
     append_steer_prompts,
@@ -133,7 +133,15 @@ from ..prompt_queue import (
     queue_prompt,
     withdraw_queued_client_id,
 )
-from ..tools import clear_tools, get_toolchain, get_tools, init_tools
+from ..tools import (
+    clear_tools,
+    get_toolchain,
+    get_tools,
+    init_tools,
+    restrict_tools_for_read_only,
+    set_read_only_session,
+    with_direct_function_calls,
+)
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -3154,6 +3162,11 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last; this conversation's own profile decides, below.
+    # Reset before any tool resolution, which filters by it.
+    set_read_only_session(False)
+
     # Rejected here rather than after the conversation's directory is created,
     # so a request that can never succeed doesn't allocate its lock. This lets
     # the 403/400 precede the 409 for an existing id, as the checks above do.
@@ -3272,9 +3285,16 @@ def _create_conversation(
         # does not reset this ContextVar, so a set bound by an earlier conversation
         # would otherwise be mutated here and shared with this one (gptme#5982).
         _loaded_agent_files_var.set(set())
+        prompt_tools = list(get_toolchain(chat_config.tools, strict=False))
+        if is_read_only_profile(chat_config.agent_profile):
+            # The steps will not load these tools, so do not describe them.
+            # Without ipython, function-only tools are called directly, as in init_tools().
+            prompt_tools = with_direct_function_calls(
+                restrict_tools_for_read_only(prompt_tools)
+            )
         msgs = list(
             get_prompt(
-                tools=list(get_toolchain(chat_config.tools, strict=False)),
+                tools=prompt_tools,
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
                 model=_effective_model(chat_config),
@@ -3654,11 +3674,11 @@ def api_conversation_post(conversation_id: str):
         chat_config = _load_execution_config(logdir)
         if isinstance(chat_config, tuple):
             return chat_config
-        if tool_allowlist is None:
-            # A plain message needs no tools, a command its conversation's own, as
-            # a step does: this thread can still have those of another conversation.
-            if error := _init_request_tools(chat_config):
-                return error
+        # A plain message needs no tools, a command its conversation's own, as a
+        # step does: this thread can still have the config (agent profile) and
+        # tools of another conversation.
+        if error := _init_request_tools(chat_config, tool_allowlist):
+            return error
         shown = list(log.log.messages)  # what an open page shows
         msg = log.append(msg)
         _remember_client_id(conversation_id, client_id, branch, None)
@@ -5052,6 +5072,11 @@ def api_conversation_config_patch(conversation_id: str):
             workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
         ) is not None:
             return flask.jsonify({"error": workspace_error}), 400
+
+    # A reused request thread still holds the read-only state of the conversation
+    # it served last. Reset before resolving patterns: get_toolchain drops
+    # writers while that flag is set, so ``sh*`` would 403 on an ordinary chat.
+    set_read_only_session(False)
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:

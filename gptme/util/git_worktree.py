@@ -461,11 +461,15 @@ def commit_leftovers(worktree_path: Path) -> bool:
         ).stdout
 
     try:
-        branch = _worktree_branch_marker(worktree_path).read_text(encoding="utf-8")
+        branch = _owned_branch(worktree_path)
         head = git("symbolic-ref", "--quiet", "HEAD").strip()
         # `git add` runs `git status` in a submodule, under its own config.
-        if head != f"refs/heads/{branch.strip()}" or _submodules_have_files(
-            worktree_path
+        # The marker's first line is the branch. A later line is the opening
+        # commit, and must not become part of the name.
+        if (
+            not branch
+            or head != f"refs/heads/{branch}"
+            or _submodules_have_files(worktree_path)
         ):
             return False
         # Committing would complete the operation the subagent left unfinished.
@@ -632,12 +636,209 @@ def create_worktree(
     )
 
     try:
-        _worktree_branch_marker(worktree_path).write_text(branch_name, encoding="utf-8")
+        marker = _worktree_branch_marker(worktree_path)
+        # The second line is the commit this worktree was opened on. Cleanup
+        # compares against it. The primary worktree's HEAD is a different
+        # commit when this was called from another worktree. The branch name
+        # is still recorded when that commit cannot be read.
+        body = branch_name
+        try:
+            opened = subprocess.run(
+                [*git_inspect_cmd(), "rev-parse", "--verify", "HEAD^{commit}"],
+                cwd=worktree_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+                env=git_inspect_env(),
+            ).stdout.strip()
+            if opened:
+                body = f"{branch_name}\n{opened}\n"
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+            pass
+        marker.write_text(body, encoding="utf-8")
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.warning(f"Could not record worktree branch ownership: {e}")
 
     logger.info(f"Created git worktree at {worktree_path} (branch: {branch_name})")
     return worktree_path
+
+
+def _marker_lines(worktree_path: Path) -> list[str]:
+    return (
+        _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").splitlines()
+    )
+
+
+def _owned_branch(worktree_path: Path) -> str | None:
+    """Branch gptme created, the first line of the ownership marker."""
+    lines = _marker_lines(worktree_path)
+    name = lines[0].strip() if lines else ""
+    return name or None
+
+
+def _opening_commit(worktree_path: Path) -> str | None:
+    """The commit this worktree was created from, if the marker recorded one.
+
+    The first line is the branch name. A marker written before the opening
+    commit was recorded has no second line.
+    """
+    try:
+        lines = _marker_lines(worktree_path)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    if len(lines) < 2 or not lines[1].strip():
+        return None
+    return lines[1].strip()
+
+
+def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
+    """Return the branch that holds what was committed in the worktree.
+
+    Usually that is *owned*, the branch gptme created. A subagent can also check
+    out a branch of its own, rename the one it got, or commit on a detached HEAD.
+    No branch holds the commits of a detached HEAD, and removing the worktree
+    would lose them, so they are put on *owned*, or on a new branch beside it
+    when *owned* has other commits. A branch the subagent only looked at isn't
+    its work.
+
+    Returns None if there are no commits to keep. Raises when git fails.
+    """
+
+    def git(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            [*git_inspect_cmd(), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        if result.returncode not in ok:
+            raise subprocess.CalledProcessError(
+                result.returncode, result.args, stderr=result.stderr
+            )
+        return result
+
+    def contains(commit: str, ancestor: str) -> bool:
+        args = ("merge-base", "--is-ancestor", ancestor, commit)
+        return git(*args, ok=(0, 1)).returncode == 0
+
+    # A recreated branch's reflog starts at the new tip, and deleting HEAD's
+    # log makes `git reflog HEAD` show that same line. Neither is the commit
+    # this worktree was opened on, and neither is the primary worktree's HEAD
+    # when the caller was another worktree. The marker records that commit.
+    # An older marker has no second line: fall back to has_changes.
+    opened = _opening_commit(worktree_path)
+
+    def already_here(commit: str) -> bool:
+        if not opened:
+            return True
+        return contains(opened, commit)
+
+    def commits_left_behind() -> str | None:
+        """A branch checked out here that holds a commit made here.
+
+        Going back to the opening branch, or on to another one, leaves those
+        commits where they are. A commit no branch contains, such as one an
+        amend or a rebase replaced, is not given a new branch.
+        """
+        made: list[str] = []
+        seen: list[str] = []
+        reflog = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+        for move in reflog:
+            sha, _, subject = move.partition(" ")
+            if subject.startswith("checkout:"):
+                rest = subject.removeprefix("checkout: moving from ")
+                left, _, right = rest.partition(" to ")
+                for name in (left.strip(), right.strip()):
+                    if name and name != "HEAD" and name not in seen:
+                        seen.append(name)
+                continue
+            if sha and sha not in made and not already_here(sha):
+                made.append(sha)
+        if not made:
+            return None
+        for name in seen:
+            ref = f"refs/heads/{name}"
+            tip = git("rev-parse", "--verify", "--quiet", ref, ok=(0, 1)).stdout.strip()
+            if not tip or already_here(tip):
+                continue
+            if any(contains(tip, sha) for sha in made):
+                return name
+        return None
+
+    owned_ref = f"refs/heads/{owned}"
+    head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
+    head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    if head_ref == owned_ref:
+        if has_changes(worktree_path) or not already_here(head):
+            return owned
+        # A detached commit that was then checked out away from is only in the
+        # HEAD reflog, where an amend also leaves the commit it replaced.
+        return commits_left_behind()
+    tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
+    # A renamed branch takes its reflog along. Without one, assume commits.
+    start_ref = owned_ref if tip else head_ref
+    log = (
+        git("reflog", "show", "--format=%H", start_ref).stdout.split()
+        if start_ref
+        else []
+    )
+    on_owned = (
+        owned if tip and (not log or log[-1] != tip or not already_here(tip)) else None
+    )
+
+    # How HEAD got to this commit: only by checkouts means nothing was made there.
+    moves = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+    subjects = [move.partition(" ")[2] for move in moves if move.startswith(head)]
+    only_visited = bool(subjects) and all(
+        subject.startswith("checkout:") for subject in subjects
+    )
+    if only_visited or (log and log[-1] == head and already_here(head)):
+        return on_owned or commits_left_behind()
+    holder = head_ref or (
+        # Only branches: a tag or stash keeps the commits, but nobody is told of it.
+        git(
+            "for-each-ref",
+            "--count=1",
+            f"--contains={head}",
+            "--format=%(refname)",
+            "refs/heads",
+        ).stdout.strip()
+    )
+    if holder:
+        # Two branches with work: both stay, and the one gptme made is named.
+        if on_owned and not contains(head, tip):
+            return on_owned
+        return holder.removeprefix("refs/heads/")
+    target = owned if not tip or contains(head, tip) else f"{owned}-detached"
+    git("update-ref", f"refs/heads/{target}", head, tip if target == owned else "")
+    return target
+
+
+def _is_merged(repo_path: Path, branch: str | None, into: str) -> bool:
+    """Return True if *into* has every commit of *branch*."""
+    try:
+        result = subprocess.run(
+            [
+                *git_inspect_cmd(),
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                f"refs/heads/{into}",
+            ],
+            env=git_inspect_env(),
+            cwd=repo_path,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return result.returncode == 0
 
 
 def cleanup_worktree(
@@ -660,8 +861,10 @@ def cleanup_worktree(
             merge the changes later.
 
     Returns:
-        The preserved branch name when ``keep_branch_if_changed=True`` and
-        the worktree had changes; ``None`` otherwise.
+        The branch that holds the work when ``keep_branch_if_changed=True`` and
+        the worktree had changes; ``None`` otherwise. It can be another branch
+        than the one gptme created, see :func:`_branch_with_work`.
+        If git can't say, nothing is removed and the worktree's path is returned.
     """
     if not worktree_path.exists():
         logger.debug(f"Worktree already removed: {worktree_path}")
@@ -671,10 +874,7 @@ def cleanup_worktree(
     # basename nor the current HEAD identifies the branch gptme created.
     branch_name: str | None = None
     try:
-        branch_name = (
-            _worktree_branch_marker(worktree_path).read_text(encoding="utf-8").strip()
-            or None
-        )
+        branch_name = _owned_branch(worktree_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(
             f"Worktree branch ownership unavailable; leaving branch refs alone: {e}"
@@ -699,14 +899,21 @@ def cleanup_worktree(
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             repo_path = get_git_root(worktree_path)
 
-    # Smart cleanup: preserve the branch when the worktree has local changes.
-    # The working-tree directory is always removed; only the branch ref is kept.
+    # Smart cleanup: preserve the branch that holds the work. Only the branch ref
+    # is kept; the directory goes unless git can't tell.
     preserved_branch: str | None = None
-    if branch_name and keep_branch_if_changed and has_changes(worktree_path):
-        preserved_branch = branch_name
+    if branch_name and keep_branch_if_changed:
+        try:
+            preserved_branch = _branch_with_work(worktree_path, branch_name)
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(
+                f"Keeping {worktree_path}: no branch is sure to hold it: {e}"
+            )
+            return str(worktree_path)
+    if preserved_branch:
         logger.info(
-            f"Worktree {worktree_path} has changes — preserving branch {branch_name!r} "
-            "for inspection/merge. Directory will still be removed."
+            f"Worktree {worktree_path} has changes — preserving branch "
+            f"{preserved_branch!r} for inspection/merge. Directory will still be removed."
         )
 
     # Try git worktree remove (clean approach)
@@ -730,7 +937,10 @@ def cleanup_worktree(
             except OSError as e2:
                 logger.warning(f"Failed to remove worktree directory: {e2}")
 
-        if preserved_branch:
+        if preserved_branch and (
+            preserved_branch == branch_name
+            or not _is_merged(repo_path, branch_name, preserved_branch)
+        ):
             # Keep the branch — skip deletion so changes remain accessible.
             return preserved_branch
 
@@ -776,4 +986,4 @@ def cleanup_worktree(
         except OSError as e:
             logger.warning(f"Failed to remove worktree directory: {e}")
 
-    return None
+    return preserved_branch

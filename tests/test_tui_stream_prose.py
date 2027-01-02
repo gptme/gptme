@@ -176,3 +176,13 @@ async def test_text_that_is_not_a_continuation_starts_over():
         await app.rendered(pilot)
         rows = [row.strip(" ┃▌█") for row in app.rows()]
         assert [row for row in rows if row] == ["Something else.", "Entirely."]
+
+
+@pytest.mark.asyncio
+async def test_tags_are_shown_while_streaming():
+    text = "Replace <name> with yours.\n\n<Button>\n\nUse Vec<String> here"
+    app = ProseApp()
+    async with app.run_test(size=(90, 20)) as pilot:
+        await stream(app, pilot, text, 7)
+        shown = "\n".join(app.rows())
+    assert all(part in shown for part in text.split("\n\n")), shown

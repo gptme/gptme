@@ -34,8 +34,10 @@ def record_sent_key(client: T) -> T:
 
 
 def sent_keys(error: BaseException) -> tuple[str, ...]:
-    """The keys that were sent by the request that raised *error*."""
-    keys: Any = getattr(error, SENT_KEYS_ATTR, ())
+    """Keys attached to *error*, or sent in its still-active generation scope."""
+    keys: Any = getattr(error, SENT_KEYS_ATTR, None)
+    if keys is None:
+        keys = _sent.get() or ()
     return tuple(keys)
 
 

@@ -25,6 +25,7 @@ from ..tools import (
 )
 from ..tools._allowlist import (
     TOOL_PRESETS,
+    apply_spec_to_configured_tools,
     apply_spec_to_profile_tools,
     canonicalize_relative_spec,
     excludes_complete,
@@ -194,8 +195,19 @@ def _tools_after_leaving(
     if profile_tool_spec is None:
         return False, saved
     try:
-        profile_selection = _saved_form_strict(profile_tools) or []
-        if saved != _apply_to_own_tools(profile_tool_spec, profile_selection):
+        profile_selection = _saved_form_strict(profile_tools)
+        if profile_selection is None:
+            # "+" means the defaults, and those are stored as None. An empty
+            # list would not match, so leaving would keep the defaults instead
+            # of the tools the user had chosen.
+            expected = (
+                [canonicalize_relative_spec(profile_tool_spec)]
+                if profile_tool_spec
+                else None
+            )
+        else:
+            expected = _apply_to_own_tools(profile_tool_spec, profile_selection)
+        if saved != expected:
             return False, saved
     except ValueError:
         return False, saved
@@ -376,6 +388,8 @@ def setup_config_from_cli(
     tools_for_this_run: bool = False,
     # True when a plain text answer ends a non-interactive run.
     stop_on_answer: bool = False,
+    # A profile supplies its own base, even for a command-line +x/-x override.
+    tools_from_profile: bool = False,
     # How tool_allowlist came from agent_profile's tools: "" unchanged, or the
     # ``+x``/``-x`` --tools applied to them. None when the caller chose the list.
     profile_tool_spec: str | None = None,
@@ -454,6 +468,9 @@ def setup_config_from_cli(
     # choice and must stay distinct from None (never set).
     saved_tools = existing_chat_config.tools if existing_chat_config else None
     left_profile_tools = False
+    # Entries already on disk when a relative edit rewrites a profile's list.
+    # None unless that rewrite happened: only then are they not a new selection.
+    preserved_saved_tools: list[str] | None = None
     # Where the tools to save came from (see ChatConfig.profile_tool_spec).
     saved_profile_tool_spec = (
         existing_chat_config.profile_tool_spec if existing_chat_config else None
@@ -487,6 +504,15 @@ def setup_config_from_cli(
                     tool_allowlist = apply_spec_to_profile_tools(
                         tool_allowlist, current
                     )
+                    if existing_chat_config.tools is not None:
+                        kept_names = {
+                            part for part in tool_allowlist.split(",") if part
+                        }
+                        preserved_saved_tools = [
+                            name
+                            for name in existing_chat_config.tools
+                            if name in kept_names
+                        ]
                 except ValueError as e:
                     raise ValueError(f"Profile {own.name!r}: {e}") from e
         # A typed list takes ownership even when it equals the profile's list.
@@ -548,6 +574,25 @@ def setup_config_from_cli(
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
     allowlist_spec = tool_allowlist
+    if allowlist_spec is not None and allowlist_spec.startswith(("+", "-")):
+        try:
+            if any(
+                any(char in name for char in "*?[")
+                for name in relative_spec_exclusions(allowlist_spec)
+            ):
+                raise ValueError("Exclusions must name tools exactly, not patterns")
+            # A preset is an exclusive selection, not an addition to any base.
+            if presets := [
+                name
+                for name in relative_spec_additions(allowlist_spec)
+                if name in TOOL_PRESETS
+            ]:
+                raise ValueError(
+                    f"Tool preset(s) {', '.join(presets)} "
+                    "cannot be combined with other tools"
+                )
+        except ValueError as e:
+            raise ValueError(f"Invalid tool selection {tool_allowlist!r}: {e}") from e
     if allowlist_spec is None and saved_tools is None:
         if tools_env := config.get_env("TOOL_ALLOWLIST"):
             if not any(token.strip() for token in tools_env.split(",")):
@@ -556,6 +601,27 @@ def setup_config_from_cli(
                 allowlist_spec = ""
             else:
                 allowlist_spec = _parse_tool_setting(tools_env)
+    elif (
+        allowlist_spec is not None
+        and allowlist_spec.startswith(("+", "-"))
+        and not tools_for_this_run
+        and not tools_from_profile
+        and saved_tools is None
+    ):
+        # ``--tools=-x`` changes the configured tools, not the built-in defaults:
+        # those would bring back tools that the setting leaves out. A resumed
+        # conversation's own tools outrank the setting, so it is no base there.
+        if tools_env := resolution_config.get_env("TOOL_ALLOWLIST"):
+            _parse_tool_setting(tools_env)  # names the setting if it is invalid
+            try:
+                allowlist_spec = apply_spec_to_configured_tools(
+                    allowlist_spec, tools_env
+                )
+            except ValueError as e:
+                raise ToolSettingError(
+                    f"Cannot apply tool selection {tool_allowlist!r} to "
+                    f"TOOL_ALLOWLIST {tools_env!r}: {e}"
+                ) from e
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -574,7 +640,12 @@ def setup_config_from_cli(
     if allowlist_spec is not None:
         # Resolve registry plugins before expanding relative defaults or
         # validating plugin names; TUI init() otherwise discovers them too late.
-        if not discover_plugins and allowlist_spec.startswith(("+", "-")):
+        # A flag composed with an exact setting is no longer relative here, but
+        # its names still come from the registry.
+        if not discover_plugins and (
+            allowlist_spec.startswith(("+", "-"))
+            or (tool_allowlist or "").startswith(("+", "-"))
+        ):
             from ..init import _init_plugins
             from ..util.env_file import load_user_dotenv
 
@@ -775,12 +846,27 @@ def setup_config_from_cli(
             # as a newly typed selection here.
             config.chat.tools = resolved_tool_allowlist
             config.chat._saved_tools = tuple(resolved_tool_allowlist or ())
+        elif preserved_saved_tools is not None:
+            # The edit is new input; the saved entries are not. A file deleted
+            # since the last run must not stop this resume, as a plain one
+            # would not. init_tools warns and skips that file.
+            saved_names = set(preserved_saved_tools)
+            resolved = list(resolved_tool_allowlist or [])
+            kept = [name for name in resolved if name in saved_names]
+            fresh = [name for name in resolved if name not in saved_names]
+            config.chat.tools = list(
+                dict.fromkeys([*kept, *(_normalize_tool_allowlist(fresh) or [])])
+            )
+            config.chat._saved_tools = tuple(kept)
         else:
             config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
         if saved_additions:
             config.chat.tools = [*(config.chat.tools or []), *not_here]
             config.chat._saved_tools = saved_additions
     config.chat.implicit_watch = implicit_watch
+    # ``--tools=-complete`` on an exact configured list is not recorded: the list
+    # cannot spell it, so it holds for this run only.
+    run_excludes_complete = excludes_complete(tool_allowlist)
     config.chat.profile_tool_spec = saved_profile_tool_spec
     config.chat.tools_before_profile = (
         _tools_before_profile(existing_chat_config, agent_profile)
@@ -882,9 +968,12 @@ def setup_config_from_cli(
         # `complete` can get called instead of answering.
         answer_only = stop_on_answer and not tools
         # ``-complete`` on a profile's list is no longer visible in the result.
+        # ``--tools=-complete`` on an exact configured list is not recorded either.
         change = profile_tool_spec if tools_for_this_run else saved_profile_tool_spec
         if not answer_only and not (
-            excludes_complete(allowlist_spec) or excludes_complete(change)
+            excludes_complete(allowlist_spec)
+            or excludes_complete(change)
+            or run_excludes_complete
         ):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with

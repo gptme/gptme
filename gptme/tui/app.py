@@ -42,8 +42,9 @@ from uuid import uuid4
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
+from rich.cells import get_character_cell_size
 from rich.console import Console as RichConsole
-from rich.control import Control
+from rich.control import STRIP_CONTROL_CODES, Control
 from rich.markdown import Markdown as RichMarkdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
@@ -1166,12 +1167,30 @@ class _UserMarkdownIt(MarkdownIt):
         return _keep_line_breaks(super().parse(_end_lists(src), env))
 
 
+# Neither Textual nor Rich draws HTML: "replace <name>" would lose its `<name>`, and
+# an unfenced `<Button>` its whole block. Read it as the text it is instead.
+_HTML_AS_TEXT = {"html": False}
+
+
+def _parser() -> MarkdownIt:
+    return MarkdownIt("gfm-like", _HTML_AS_TEXT)  # what Textual's Markdown uses
+
+
 def _user_parser() -> MarkdownIt:
-    return _UserMarkdownIt("gfm-like")  # what Textual's Markdown uses
+    return _UserMarkdownIt("gfm-like", _HTML_AS_TEXT)
+
+
+def _rich_markdown(content: str) -> RichMarkdown:
+    markdown = RichMarkdown("")
+    markdown.markup = content
+    # the parser Rich uses, except for HTML
+    parser = MarkdownIt("commonmark", _HTML_AS_TEXT).enable(["strikethrough", "table"])
+    markdown.parsed = parser.parse(content)
+    return markdown
 
 
 def _user_rich_markdown(content: str) -> RichMarkdown:
-    markdown = RichMarkdown(_end_lists(content))
+    markdown = _rich_markdown(_end_lists(content))
     _keep_line_breaks(markdown.parsed)
     return markdown
 
@@ -1208,6 +1227,7 @@ class ChatMarkdown(Markdown):
     """
 
     def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("parser_factory", _parser)
         super().__init__(*args, **kwargs)
         self.rendered = asyncio.Event()
 
@@ -1501,7 +1521,7 @@ class _ContinuedMarkdownIt(MarkdownIt):
     """Parses the rest of a text whose start defined these link addresses."""
 
     def __init__(self, references: dict) -> None:
-        super().__init__("gfm-like")  # what Textual's Markdown uses
+        super().__init__("gfm-like", _HTML_AS_TEXT)
         self._references = references
 
     def parse(self, src, env=None):
@@ -1591,7 +1611,7 @@ class StreamProse(Vertical):
             self._finished += finished
             if "]:" in finished:
                 env = {"references": self._references}
-                MarkdownIt("gfm-like").parse(finished, env)  # adds the new ones
+                _parser().parse(finished, env)  # adds the new ones
         else:  # not a continuation: start over
             self._finished = ""
             self._references = {}
@@ -2037,19 +2057,19 @@ def renderables_for_message(
         has_thinking = any(is_think for is_think, _ in think_segs)
 
         if not has_tool_calls and not has_thinking:
-            items.append(Padding(RichMarkdown(content), (0, 0, 0, 2)))
+            items.append(Padding(_rich_markdown(content), (0, 0, 0, 2)))
         else:
             for is_think, text in think_segs:
                 if is_think and not show_thinking:
                     items.append(Text(_thinking_stub(text), style="dim"))
                 elif is_think:
                     items.append(
-                        Panel(RichMarkdown(text), title="Thinking", expand=False)
+                        Panel(_rich_markdown(text), title="Thinking", expand=False)
                     )
                 else:
                     for is_tool, fmt, seg in _split_all_tool_calls(text):
                         if not is_tool:
-                            items.append(Padding(RichMarkdown(seg), (0, 0, 0, 2)))
+                            items.append(Padding(_rich_markdown(seg), (0, 0, 0, 2)))
                         elif fmt == "tool":
                             title, code, lang = _tool_call_renderable(seg)
                             items.append(
@@ -2099,7 +2119,7 @@ def renderables_for_message(
     summary.stylize("dim")
     renderables: list = [summary]
     if expanded:
-        body = Text(content) if "\n" not in content else RichMarkdown(content)
+        body = Text(content) if "\n" not in content else _rich_markdown(content)
         renderables.append(Padding(body, (0, 0, 0, 2)))
     renderables.append(Text())
     return renderables
@@ -2313,7 +2333,11 @@ class ChatInput(TextArea):
         # terminals send CR or CRLF line breaks in pastes; TextArea's insert
         # normalizes them, so the stored text must too
         text = re.sub(r"\r\n?", "\n", text)
-        label = _paste_label(len(self._pastes) + 1, text)
+        number = len(self._pastes) + 1
+        label = _paste_label(number, text)
+        while label in self.text or label in self._pastes:
+            number += 1
+            label = _paste_label(number, text)
         self._pastes[label] = text
         result = self.replace(label, *self.selection)
         self.move_cursor(result.end_location)
@@ -2420,7 +2444,8 @@ class ChatInput(TextArea):
         if self._tab_candidates:
             self._clear_completions()
         if event.key == "up":
-            row, _ = self.cursor_location
+            # rows as shown: one long line can be several
+            row = self.wrapped_document.location_to_offset(self.cursor_location).y
             if row == 0 and self._history:
                 event.stop()
                 event.prevent_default()
@@ -2445,9 +2470,8 @@ class ChatInput(TextArea):
                     self._set_text(self._history_edits.get(orig, orig))
                 return
         if event.key == "down":
-            lines = self.text.split("\n")
-            row, _ = self.cursor_location
-            if row == len(lines) - 1 and self._history_idx >= 0:
+            row = self.wrapped_document.location_to_offset(self.cursor_location).y
+            if row == self.wrapped_document.height - 1 and self._history_idx >= 0:
                 event.stop()
                 event.prevent_default()
                 history = self._history_filter or self._history
@@ -2515,9 +2539,11 @@ class ChatInput(TextArea):
             if len(candidates) == 1:
                 self._set_text(candidates[0])
                 self._tab_candidates = []
-            elif prefix and prefix != self.text:
+            elif len(prefix) > len(self.text):
                 self._set_text(prefix)
             else:
+                # Nothing to add. The common part can even be shorter than what was
+                # typed: names with a space are quoted, and "./" goes before others.
                 self._tab_index = 0
                 self._set_text(candidates[0])
         completed = (
@@ -3181,6 +3207,45 @@ class AnswerInput(Input):
 
     submitted_at = 0.0
 
+    @property
+    def _value(self) -> Text:
+        # Keep real newlines in the value; only their display is one-line. A
+        # literal ␤ in an answer must not be decoded as a pasted line break.
+        # Rich drops bell, backspace, VT, FF and CR from drawn text, which would
+        # move every later index off the value: draw each as its own sign.
+        if self.password:
+            return super()._value
+        shown = self.value.replace("\n", "\N{SYMBOL FOR NEWLINE}")
+        for code in STRIP_CONTROL_CODES:
+            shown = shown.replace(chr(code), chr(0x2400 + code))
+        text = Text(shown, no_wrap=True, overflow="ignore", end="")
+        if self.highlighter is not None:
+            text = self.highlighter(text)
+        return text
+
+    def _position_to_cell(self, position: int) -> int:
+        text = self._value[:position]
+        text.expand_tabs(4)
+        return text.cell_len
+
+    def _cell_offset_to_index(self, offset: int) -> int:
+        # Mouse selection must count the displayed newline sign, too.
+        offset += self.scroll_offset.x
+        cell = 0
+        for index, char in enumerate(self._value.plain):
+            width = 4 - cell % 4 if char == "\t" else get_character_cell_size(char)
+            if cell <= offset < cell + width:
+                return index
+            cell += width
+        return 0 if offset < 0 else len(self.value)
+
+    def _on_paste(self, event: events.Paste) -> None:
+        text = re.sub(r"\r\n?", "\n", event.text.strip("\r\n"))
+        # prevent_default: else Input's own handler pastes the first line as well
+        event.prevent_default()
+        self.replace(text, *self.selection)
+        event.stop()
+
     async def action_submit(self) -> None:
         self.submitted_at = getattr(self.app, "pressed_at", 0.0)
         await super().action_submit()
@@ -3424,7 +3489,9 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
         enter_at = cast(AnswerInput, event.input).submitted_at
         if untouched and self._is_pressed_again(enter_at=enter_at):
             return
-        value = event.value if self.request.type == "secret" else event.value.strip()
+        value = event.value
+        if self.request.type != "secret":
+            value = value.strip()
         if not value and self.request.default is not None:
             value = str(self.request.default)
         self.dismiss(

@@ -17,7 +17,12 @@ from .commands import init_commands
 from .config import ChatConfig, Config, get_config, resolve_model_source
 from .hooks import init_hooks
 from .lessons.skill_commands import register_skill_commands
-from .llm import guess_provider_from_config, init_llm, is_custom_provider
+from .llm import (
+    guess_provider_from_config,
+    init_llm,
+    is_custom_provider,
+    is_plugin_provider,
+)
 from .llm.llm_gptme import GptmeAuthError
 from .llm.models import (
     MODEL_ALIASES,
@@ -270,8 +275,8 @@ def init_model(
         # Check if it's a built-in provider or custom provider
         if provider_part in PROVIDERS:
             provider, model_name = cast(tuple[Provider, str], model.split("/", 1))
-        elif is_custom_provider(provider_part):
-            # Custom provider - use full model string, provider is extracted
+        elif is_custom_provider(provider_part) or is_plugin_provider(provider_part):
+            # Custom or plugin provider - use full model string, provider is extracted
             provider = CustomProvider(provider_part)
             model_name = "/".join(model.split("/")[1:])  # Rest after provider
         else:

@@ -1491,3 +1491,75 @@ def test_cli_profile_adjustment_restores_a_missing_saved_tool(tmp_path: Path) ->
             str(tool),
             "todo",
         ]
+
+
+@pytest.mark.slow
+def test_cli_leaving_a_defaults_profile_restores_the_tools_chosen_before_it(
+    tmp_path: Path,
+) -> None:
+    """A profile of ``["+"]`` means the defaults, stored as no tool list.
+
+    Leaving it must bring back ``--tools read``, not the default tools.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\ntools = ["+"]\n'
+    )
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read")
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert _saved(logdir)["tools"] == ["read"]
+
+    entered = _run_cli(tmp_path, "--agent-profile", "custom", "again", tools=None)
+    assert entered.returncode == 0, entered.stderr
+    assert "tools" not in _saved(logdir)
+    assert _saved(logdir)["tools_before_profile"] == ["read"]
+
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == ["read"]
+        assert "tools_before_profile" not in _saved(logdir)
+        context = _provider_context(tmp_path)
+        assert "## read" in context
+        assert "## shell" not in context
+        assert "## save" not in context
+
+
+@pytest.mark.slow
+def test_cli_relative_edit_of_a_profile_keeps_a_missing_saved_tool(
+    tmp_path: Path,
+) -> None:
+    """``--tools +todo`` on a saved profile list must not revalidate its files.
+
+    Excluding a name next to a tool file is refused separately: the file may
+    still export that name.
+    """
+    tool = tmp_path / "mine.py"
+    tool.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        f'name = "custom"\ndescription = "test"\ntools = ["read", "{tool}"]\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    before = _saved(logdir)["tools"]
+    assert before == ["read", str(tool)]
+    tool.unlink()
+
+    edited = _run_cli(tmp_path, "again", tools="+todo")
+    assert edited.returncode == 0, edited.stderr
+    assert "Tool file does not exist:" not in edited.stderr
+    assert _saved(logdir)["tools"] == [*before, "todo"]
+    context = _provider_context(tmp_path)
+    assert "## read" in context
+    assert "## todo" in context
+    assert "## shell" not in context

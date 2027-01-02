@@ -1476,7 +1476,9 @@ def _transparent_system_notice(msg: Message) -> bool:
     return (
         "compaction_reminder_view" in meta
         or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
+        # The model never sees these, so there is nothing in them to answer.
+        # Output of a command is kept: it ends the turn of the command's line.
+        or (msg.ui_only and not meta.get("command_output"))
     )
 
 

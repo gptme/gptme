@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -651,6 +652,46 @@ class TestPluginRouting:
             top_p=None,
             max_tokens_explicit=False,
         )
+
+
+class TestStartWithPluginModel:
+    """``gptme --model <plugin>/<model>`` goes through ``init_model``."""
+
+    @pytest.mark.parametrize("model", ["acme/turbo-v1", "acme/not-in-the-list"])
+    def test_init_model_accepts_plugin_model(self, model, monkeypatch):
+        from gptme.init import init_model
+        from gptme.llm.llm_openai import clients, get_client
+        from gptme.llm.models import get_default_model
+        from gptme.llm.models.types import CustomProvider
+
+        monkeypatch.setenv("ACME_API_KEY", "acme-key")
+        plugin = ProviderPlugin(
+            name="acme",
+            api_key_env="ACME_API_KEY",
+            base_url="https://api.acme.test/v1",
+            models=[
+                ModelMeta(provider="unknown", model="acme/turbo-v1", context=32_000)
+            ],
+        )
+
+        def start():
+            with patch(
+                "importlib.metadata.entry_points",
+                return_value=[_make_entry_point(plugin)],
+            ):
+                init_model(model, interactive=False)
+                return get_default_model(), get_client(CustomProvider("acme"))
+
+        try:
+            # The default model and its selection trace are context variables:
+            # set them in a copy, so later tests don't see this plugin's model.
+            default, client = copy_context().run(start)
+            assert default is not None
+            assert default.full == model
+            assert client.api_key == "acme-key"
+            assert str(client.base_url).startswith("https://api.acme.test/v1")
+        finally:
+            clients.pop(CustomProvider("acme"), None)
 
 
 class TestPluginModelListing:

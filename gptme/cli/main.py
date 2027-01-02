@@ -874,7 +874,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
         metavar="TOOL",
         tool_allowlist_semantics=True,
     ),
-    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
+    help="Tools to allow. Comma-separated or repeated. Use '+tool' to add to defaults (e.g., '-t +subagent'). Use '-tool' to exclude from defaults (e.g., '-t=-browser'). If TOOL_ALLOWLIST is set, both start from it instead. Use 'none' to disable all tools. Supports .py file paths for custom tools (e.g., '-t path/to/tool.py'). See 'Available tools' above for the list.",
 )
 @click.option(
     "--agent-profile",
@@ -1136,6 +1136,7 @@ def main(
     # Apply agent profile if specified. profile_tool_spec: how the tools came
     # from it, "" unchanged or the +x/-x --tools applied (see ChatConfig).
     selected_profile, profile_tool_spec = None, None
+    tools_from_profile = False
     if agent_profile:
         from ..profiles import get_profile
 
@@ -1157,13 +1158,13 @@ def main(
         ):
             # An empty list allows no tools, it does not mean "use the defaults"
             tool_allowlist = tuple(selected_profile.tools) or ("none",)
+            tools_from_profile = True
             profile_tool_spec = ""
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
 
     tool_allowlist_str: str | None
-    tools_from_profile = False
     if (
         ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
         and not selected_profile
@@ -1453,6 +1454,8 @@ def main(
                     logdir=stats_logdir,
                     model=model,
                     tool_allowlist=tool_allowlist_str,
+                    tools_for_this_run=tools_for_this_run,
+                    tools_from_profile=tools_from_profile,
                     profile_tool_spec=profile_tool_spec,
                     tool_format=tool_format,
                     prune_tool_output=prune_tool_output,
@@ -1634,6 +1637,7 @@ def main(
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
             tools_for_this_run=tools_for_this_run,
+            tools_from_profile=tools_from_profile,
             stop_on_answer=stop_on_answer,
         )
     except ValueError as e:

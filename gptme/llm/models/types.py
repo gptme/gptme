@@ -102,11 +102,14 @@ def infer_supports_mid_system(*names: str) -> bool:
 
     Qwen3.5's stock chat template raises ``System message must be at the beginning.``
     Match ``qwen3.5`` / ``qwen3_5`` only — not the earlier Qwen3 family.
-    Returns False if any name looks like Qwen3.5.
+
+    Amazon Bedrock, one of OpenRouter's hosts for Llama, refuses a conversation
+    that ends with a system message: "requires the last turn in the conversation
+    to be a user message". That is every request after a tool call.
     """
     for name in names:
         normalized = name.lower().replace("_", ".")
-        if "qwen3.5" in normalized:
+        if "qwen3.5" in normalized or "meta-llama/" in normalized:
             return False
     return True
 

@@ -21,16 +21,6 @@ def mock_manager():
     return manager
 
 
-@pytest.fixture(autouse=True)
-def reset_pending_warning():
-    """Reset pending warning before each test."""
-    import gptme.hooks.cost_awareness as module
-
-    module._pending_warning_var.set(None)
-    yield
-    module._pending_warning_var.set(None)
-
-
 def test_warning_printed_but_not_injected_immediately(mock_manager, capsys):
     """Test that warning is stored but not injected as message immediately."""
     # Setup: Create a session with cost that crosses threshold
