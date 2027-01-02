@@ -251,7 +251,6 @@ def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
 @command("models")
 def cmd_models(ctx: CommandContext) -> None:
     """List available models, of one provider if named."""
-    ctx.manager.undo(1, quiet=True)
     _print_available_models(ctx.args[0] if ctx.args else None)
 
 

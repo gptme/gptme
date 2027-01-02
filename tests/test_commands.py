@@ -693,6 +693,19 @@ class TestBuiltinCommands:
         list(handle_cmd("/rename spring budget", manager))
         assert ChatConfig.from_logdir(manager.logdir).name == "spring budget"
 
+    def test_models_preserves_previous_reply(self, tmp_path):
+        manager = LogManager(
+            [Message("user", "hello"), Message("assistant", "hi")],
+            logdir=tmp_path,
+            lock=False,
+        )
+        msg = Message("user", "/models")
+        manager.append(msg)
+        with patch("gptme.commands.llm._print_available_models") as show:
+            assert execute_cmd(msg, manager, from_user=True)
+        show.assert_called_once_with(None)
+        assert [m.content for m in manager.log] == ["hello", "hi"]
+
     def test_undo_command_default(self, mock_manager):
         """The /undo command should undo 1 message (plus auto-undo of itself)."""
         list(handle_cmd("/undo", mock_manager))
