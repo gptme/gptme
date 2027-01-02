@@ -29,12 +29,10 @@ _initialized = False
 _registry_generation = 0
 _initialized_plugins: set[str] = set()
 _initializing_plugins: set[str] = set()
-# Serializes discovery so concurrent callers (e.g. gptme-server request threads)
-# cannot both pass the ``_initialized_plugins`` check and run a plugin's
-# ``init()`` twice. Reentrant so a plugin ``init()`` that itself triggers
-# discovery or ``clear_registry()`` on the same thread cannot deadlock.
-# Callbacks must not join a worker that calls discovery or clear_registry():
-# that worker would wait for this lock while the callback waits for the worker.
+# Protects short registry state transitions (plugin scanning, init claims,
+# result publication, and resets). Never held while running external
+# ``p.init(config)`` callbacks so callbacks can join worker threads that call
+# ``discover_all_plugins()`` or ``clear_registry()`` without deadlocking.
 _discovery_lock = threading.RLock()
 
 
@@ -43,7 +41,8 @@ def get_all_plugins() -> list[GptmePlugin]:
 
     Returns an empty list if :func:`discover_all_plugins` has not been called.
     """
-    return list(_all_plugins)
+    with _discovery_lock:
+        return list(_all_plugins)
 
 
 def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
@@ -102,9 +101,22 @@ def discover_all_plugins(
 ) -> list[GptmePlugin]:
     """Run all discovery mechanisms and merge results.
 
-    Initialization callbacks run synchronously under the discovery lock.
-    Same-thread reentry is supported; callbacks must not wait for another
-    thread that calls discovery or registry clearing, which would deadlock.
+    Short registry state transitions (descriptor discovery, init claims, and
+    result publication) are serialized under the discovery lock, while plugin
+    ``init()`` callbacks run outside the lock so callbacks can safely join
+    worker threads that call :func:`discover_all_plugins` or
+    ``clear_registry()`` without deadlocking.
+
+    Both same-thread reentry and cross-thread concurrent discovery are
+    wait-free with respect to in-flight ``init()`` callbacks: any plugin
+    already initializing is skipped without blocking or running a second
+    ``init()``, is not marked initialized until its callback returns, and
+    is omitted from the returned list while its ``init()`` is still
+    running. The caller running that ``init()`` publishes the plugin once
+    it finishes (or the next :func:`discover_all_plugins` call does after
+    a ``clear_registry()`` reset). Calling ``clear_registry()`` advances
+    the registry generation without waiting on in-flight callbacks and
+    invalidates their stale results.
 
     Args:
         folder_paths: Paths to search for folder-based plugins.
@@ -122,17 +134,66 @@ def discover_all_plugins(
     Returns:
         List of all discovered :class:`GptmePlugin` instances.
     """
+    global _initialized
+    from ..config import get_config
+
     with _discovery_lock:
-        return _discover_all_plugins_locked(folder_paths, enabled_plugins, errors)
+        generation = _registry_generation
+        plugins = _collect_plugins_locked(folder_paths, enabled_plugins, errors)
+        config = get_config()
+        if generation != _registry_generation:
+            return list(_all_plugins)
+
+    for p in plugins:
+        if not p.init:
+            continue
+
+        with _discovery_lock:
+            if generation != _registry_generation:
+                return list(_all_plugins)
+            if p.name in _initialized_plugins or p.name in _initializing_plugins:
+                continue
+            # Claim initialization outside the lock so concurrent/reentrant
+            # callers skip this plugin without blocking or double-initializing.
+            _initializing_plugins.add(p.name)
+
+        init_succeeded = False
+        aborted_by_reset = False
+        try:
+            p.init(config)
+            init_succeeded = True
+        except Exception as exc:
+            logger.warning("Plugin %r init failed: %s", p.name, exc)
+            if errors is not None:
+                errors.append((p.name, exc))
+        finally:
+            with _discovery_lock:
+                _initializing_plugins.discard(p.name)
+                if generation != _registry_generation:
+                    aborted_by_reset = True
+                elif init_succeeded:
+                    _initialized_plugins.add(p.name)
+
+        # A reset during init invalidates this discovery, including its init
+        # success. Do not continue initializing or overwrite post-reset state.
+        if aborted_by_reset:
+            with _discovery_lock:
+                return list(_all_plugins)
+
+    with _discovery_lock:
+        if generation != _registry_generation:
+            return list(_all_plugins)
+        ready = [p for p in plugins if p.name not in _initializing_plugins]
+        _all_plugins[:] = ready
+        _initialized = True
+        return list(ready)
 
 
-def _discover_all_plugins_locked(
+def _collect_plugins_locked(
     folder_paths: list[Path] | None,
     enabled_plugins: list[str] | None,
     errors: list[tuple[str, Exception]] | None,
 ) -> list[GptmePlugin]:
-    global _initialized
-    generation = _registry_generation
     plugins: list[GptmePlugin] = []
     enabled_set = frozenset(enabled_plugins) if enabled_plugins is not None else None
     # Folder plugins match the allowlist like entry-point plugins do:
@@ -187,50 +248,18 @@ def _discover_all_plugins_locked(
             and (enabled_set is None or p.name in enabled_set)
         )
 
-    # Call plugin-level init (deferred to avoid circular import)
-    from ..config import get_config
-
-    config = get_config()
-    if generation != _registry_generation:
-        return get_all_plugins()
-    for p in plugins:
-        if (
-            p.init
-            and p.name not in _initialized_plugins
-            and p.name not in _initializing_plugins
-        ):
-            # Nested discovery must skip this plugin until its init returns.
-            _initializing_plugins.add(p.name)
-            try:
-                p.init(config)
-                if generation == _registry_generation:
-                    _initialized_plugins.add(p.name)
-            except Exception as exc:
-                logger.warning("Plugin %r init failed: %s", p.name, exc)
-                if errors is not None:
-                    errors.append((p.name, exc))
-            finally:
-                _initializing_plugins.remove(p.name)
-            # A reentrant reset invalidates this discovery, including its
-            # init success. Do not overwrite any post-reset nested discovery.
-            if generation != _registry_generation:
-                return get_all_plugins()
-
-    _all_plugins[:] = plugins
-    _initialized = True
     return plugins
 
 
 def clear_registry() -> None:
     """Clear the plugin registry.  Useful in tests.
 
-    Takes the discovery lock, so a reset cannot interleave with a running
-    discovery. A reset triggered from inside a plugin ``init()`` runs on the
-    same thread (the lock is reentrant) and deliberately leaves that plugin's
-    in-progress marker alone, so a nested discovery cannot re-enter its init
-    while it is still on the stack; the marker is dropped when the ``init()``
-    returns. That init's result and the enclosing discovery are invalidated;
-    a later discovery retries initialization in the new registry generation.
+    Takes the discovery lock briefly to advance the registry generation and
+    clear published state without waiting on any in-flight plugin ``init()``
+    callbacks (which execute outside the lock). Any in-progress init markers
+    remain until their callbacks return so concurrent/nested discovery does
+    not re-enter an active callback; their pre-reset results are discarded and
+    later discovery retries initialization in the new registry generation.
     """
     global _initialized, _registry_generation
     from .entrypoints import clear_entrypoint_cache
