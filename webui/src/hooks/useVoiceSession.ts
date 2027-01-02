@@ -450,8 +450,7 @@ export function useVoiceSession(target: VoiceTarget): UseVoiceSessionReturn {
           };
 
           connect(session.ws, () => {
-            setState('ended');
-            cleanup();
+            fail('Voice connection closed before the call started');
           });
         } catch (err) {
           if (ownSession && sessionRef.current === ownSession) {
