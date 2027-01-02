@@ -4,6 +4,7 @@ import io
 import os
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -190,3 +191,18 @@ def test_acp_transcript_keeps_ordinary_text():
     assert _transcript_text(text) == f"all:\n\tgo build {family}"
     # what could redraw or reorder the screen stays visible
     assert _transcript_text("a\rb \x1b[2J \u202e") == "a\\x0db \\x1b[2J \\u202e"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [1, 2, 100])
+async def test_acp_line_ends_do_not_depend_on_the_chunks(tmp_path, size):
+    pytest.importorskip("acp")
+    from gptme.tui.acp import AcpApp
+
+    app = AcpApp(["agent"], tmp_path, None, [])
+    text = "one\r\ntwo\rthree\r\n"
+    with patch.object(app._chat, "mount"):
+        for start in range(0, len(text), size):
+            app._append("agent", text[start : start + size])
+    assert app._message is not None
+    assert str(app._message.content) == "Agent\none\ntwo\\x0dthree\n"

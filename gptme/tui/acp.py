@@ -70,7 +70,6 @@ def _transcript_text(text: str) -> str:
     As strict as a confirmation prompt about what can redraw or reorder the screen,
     but tabs, Windows line ends and joined emoji are ordinary text here.
     """
-    # a chunk can end between the two characters of a line end
     text = re.sub(r"\r(?=\n|\Z)", "", text)
     return "".join(
         part
@@ -174,6 +173,7 @@ class AcpApp(App[None]):
         self._dialog: PermissionScreen | None = None
         self._calls: dict[str, tuple[Static, Any]] = {}
         self._message: Static | None = None
+        self._held_cr = ""
         self._chat = ChatScroll()
         self._composer = ChatInput()
         self._status = Static(markup=False, id="status")
@@ -326,6 +326,11 @@ class AcpApp(App[None]):
                 classes=role,
             )
             self._chat.mount(self._message)
+            self._held_cr = ""
+        # A chunk can end between the two characters of a line end: what a "\r" is
+        # depends on what follows it.
+        text = self._held_cr + text
+        self._held_cr = "\r" if text.endswith("\r") else ""
         self._message.update(str(self._message.content) + _transcript_text(text))
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:

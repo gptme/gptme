@@ -1446,7 +1446,7 @@ class _ContinuedMarkdownIt(MarkdownIt):
     """Parses the rest of a text whose start defined these link addresses."""
 
     def __init__(self, references: dict) -> None:
-        super().__init__("gfm-like")  # what Textual's Markdown uses
+        super().__init__("gfm-like", _HTML_AS_TEXT)
         self._references = references
 
     def parse(self, src, env=None):
