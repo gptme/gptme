@@ -1,5 +1,6 @@
 """Publish a complete single-file replacement without truncating its original."""
 
+import difflib
 import errno
 import io
 import os
@@ -152,35 +153,126 @@ def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
     return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
 
 
+_AMBIGUOUS_ENDINGS = (
+    "cannot tell which line ending (CRLF or LF), or which literal CR before "
+    "an ending, belongs to which new line: lines with different endings are "
+    "replaced by a different number of lines, or a repeated line could be "
+    "either copy. Nothing was written. Patch fewer lines at a time, e.g. "
+    "change lines one for one and insert or delete lines in a separate patch."
+)
+
+
+def _line_opcodes(
+    old: list[str], new: list[str], *, reverse: bool
+) -> list[tuple[str, int, int, int, int]]:
+    """Line opcodes; ``reverse`` matches the last copy of a repeated line, not the first."""
+    if not reverse:
+        matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+        return list(matcher.get_opcodes())
+    matcher = difflib.SequenceMatcher(None, old[::-1], new[::-1], autojunk=False)
+    blocks = sorted(
+        (len(old) - i - n, len(new) - j - n, n)
+        for i, j, n in matcher.get_matching_blocks()
+        if n
+    )
+    opcodes: list[tuple[str, int, int, int, int]] = []
+    i = j = 0
+    for bi, bj, n in [*blocks, (len(old), len(new), 0)]:
+        if i < bi and j < bj:
+            opcodes.append(("replace", i, bi, j, bj))
+        elif i < bi:
+            opcodes.append(("delete", i, bi, j, j))
+        elif j < bj:
+            opcodes.append(("insert", i, i, j, bj))
+        if n:
+            opcodes.append(("equal", bi, bi + n, bj, bj + n))
+        i, j = bi + n, bj + n
+    return opcodes
+
+
+def _restore_lines(
+    old: list[str], endings: list[str], new: list[str], after: str, *, reverse: bool
+) -> list[str]:
+    """Give each new terminated line its raw ending, aligned by content.
+
+    ``old``/``new`` are LF-normalized lines without their LF; a line that ends
+    in CR there had a literal CR before its (CRLF) ending. An unchanged line
+    keeps its own ending and literal CR. Changed lines take the ending of the
+    line they replace (one for one, or all the same ending). A new line ending
+    in CR is an explicit CRLF, unless it replaces a line with a literal CR.
+    """
+    restored = []
+    for tag, i1, i2, j1, j2 in _line_opcodes(old, new, reverse=reverse):
+        if tag == "delete":
+            continue
+        block = new[j1:j2]
+        if tag == "equal":
+            restored += [line + ending for line, ending in zip(block, endings[i1:i2])]
+            continue
+        if tag == "insert":
+            ending = endings[i1] if i1 < len(endings) else after
+            restored += [
+                line + ("\n" if line.endswith("\r") else ending) for line in block
+            ]
+            continue
+        replaced = old[i1:i2]
+        old_endings = endings[i1:i2]
+        old_cr = [line.endswith("\r") for line in replaced]
+        if len(replaced) == len(block):
+            new_endings, literal = old_endings, old_cr
+        else:
+            if len(set(old_endings)) > 1:
+                raise ValueError(_AMBIGUOUS_ENDINGS)
+            new_endings = old_endings[:1] * len(block)
+            new_cr = [line.endswith("\r") for line in block]
+            # Literal CRs must carry over one for one, or it is unclear which
+            # new CR is content and which is part of an explicit CRLF.
+            if any(old_cr) and any(new_cr) and sum(old_cr) != sum(new_cr):
+                raise ValueError(_AMBIGUOUS_ENDINGS)
+            literal = new_cr if any(old_cr) else [False] * len(block)
+        restored += [
+            line + ("\n" if line.endswith("\r") and not is_literal else ending)
+            for line, ending, is_literal in zip(
+                block, new_endings, literal, strict=True
+            )
+        ]
+    return restored
+
+
 def splice_line_endings(content: str, start: int, end: int, updated: str) -> str:
     """Splice an LF-normalized match span into raw text, keeping all other bytes.
 
-    Only the replacement's LF characters need endings. Reuse those inside the
-    matched span by position, extending its last internal ending for extra lines.
+    Only the replacement's LF characters need endings. Lines are aligned with
+    the lines of the matched span by content, so a line that moves keeps its
+    own ending and literal CR (see `_restore_lines`); a span that cannot be
+    read one way is refused before anything is written (ValueError).
     A terminating ending outside the span is never touched (e.g. a CSV record's
     CRLF after an edited multiline cell). Callers must write with ``newline=""``.
     """
-    # Context supplied in ORIGINAL/UPDATED is not itself an edit. Trim identical
-    # ends inside this known span, retaining even literal CR content verbatim.
+    # Context supplied in ORIGINAL/UPDATED is not itself an edit. Trim whole
+    # identical lines off both ends of this known span, so the lines that stay
+    # keep their bytes, literal CR content included. Cutting only at line
+    # boundaries never separates a literal CR from the ending after it.
     matched = content.replace("\r\n", "\n")[start:end]
-    common = min(len(matched), len(updated))
+    *old_lines, old_tail = matched.split("\n")
+    *lines, tail = updated.split("\n")
+    common = min(len(old_lines), len(lines))
     prefix = 0
-    while prefix < common and matched[prefix] == updated[prefix]:
+    while prefix < common and old_lines[prefix] == lines[prefix]:
         prefix += 1
-    # Never leave half of an explicit replacement CRLF outside the splice.
-    if prefix and updated[prefix - 1 : prefix + 1] == "\r\n":
-        prefix -= 1
-    suffix = 0
-    while suffix < common - prefix and matched[-1 - suffix] == updated[-1 - suffix]:
-        suffix += 1
-    boundary = len(updated) - suffix
-    if suffix and updated[boundary - 1 : boundary + 1] == "\r\n":
-        suffix -= 1
-    start += prefix
-    end -= suffix
-    updated = updated[prefix : len(updated) - suffix]
-    matched = matched[prefix : len(matched) - suffix]
-    content_cr = [line.endswith("\r") for line in matched.split("\n")[:-1]]
+    suffix = trailing = 0
+    if old_tail == tail:
+        while suffix < common - prefix and old_lines[-1 - suffix] == lines[-1 - suffix]:
+            suffix += 1
+        trailing = len(tail) + sum(
+            len(line) + 1 for line in lines[len(lines) - suffix :]
+        )
+        tail = ""
+    leading = sum(len(line) + 1 for line in lines[:prefix])
+    start += leading
+    end -= trailing
+    old_lines = old_lines[prefix : len(old_lines) - suffix]
+    lines = lines[prefix : len(lines) - suffix]
 
     raw_start, raw_end = start, end
     for removed, match in enumerate(re.finditer("\r\n", content)):
@@ -196,23 +288,17 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
         return "\r\n" if offset > 0 and content[offset - 1] == "\r" else "\n"
 
     endings = [ending_at(i) for i in range(raw_start, raw_end) if content[i] == "\n"]
-    # A one-line replacement inherits that line's ending. At EOF, inherit the
-    # last terminated line instead. A file with no endings starts with LF.
-    next_lf = content.find("\n", raw_start)
-    fallback = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
-    *lines, tail = updated.split("\n")
-    assigned = endings[: len(lines)]
-    assigned += [endings[-1] if endings else fallback] * (len(lines) - len(assigned))
-    if endings and updated.endswith("\n") and content[raw_start:raw_end].endswith("\n"):
-        # When both spans contain the closing break, keep the old block's close.
-        assigned[-1] = endings[-1]
-    # Literal replacements can supply CRLF themselves. Do not double that CR,
-    # unless the corresponding old line had a literal CR before its ending.
-    restored = []
-    for i, (line, ending) in enumerate(zip(lines, assigned, strict=True)):
-        if line.endswith("\r") and not (i < len(content_cr) and content_cr[i]):
-            ending = "\n"
-        restored.append(line + ending)
+    # Inserted lines inherit the ending of the line they precede. After the
+    # span that is the line it ends in; at EOF, the last terminated line. A
+    # file with no endings starts with LF.
+    next_lf = content.find("\n", raw_end)
+    after = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
+    forward = _restore_lines(old_lines, endings, lines, after, reverse=False)
+    # Repeated lines can be aligned in more than one way. If that choice
+    # decides which ending survives, refuse rather than guess.
+    if forward != _restore_lines(old_lines, endings, lines, after, reverse=True):
+        raise ValueError(_AMBIGUOUS_ENDINGS)
+    restored = forward
     replacement = "".join(restored) + tail
     return content[:raw_start] + replacement + content[raw_end:]
 

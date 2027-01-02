@@ -138,9 +138,15 @@ def test_diff_file_still_applies_to_crlf_source(tmp_path: Path, tool: str):
         ("a\r\nb\nc\r\n", 2, 4, "", "a\r\nc\r\n"),
         ("a\r\nb\r\n", 2, 2, "x\n", "a\r\nx\r\nb\r\n"),
         ("a\nb\n", 2, 2, "x\n", "a\nx\nb\n"),
-        ("a\r\nb\nc\r\n", 0, 6, "A\nC\n", "A\r\nC\r\n"),
+        ("a\r\nb\nc\r\n", 0, 6, "A\nB\nC\n", "A\r\nB\nC\r\n"),
+        ("a\r\nb\nc\r\n", 0, 6, "a\nb\nnew\nc\n", "a\r\nb\nnew\r\nc\r\n"),
+        ("a\nb\r\r\nc\n", 0, 7, "A\nnew\nb\r\nC\n", "A\nnew\nb\r\r\nC\n"),
         ("a\r\nb\nc\r\n", 2, 3, "B\r\nC", "a\r\nB\r\nC\nc\r\n"),
         ("head\nold\nX\r\nend\n", 5, 10, "new\r\nX", "head\nnew\r\nX\r\nend\n"),
+        # Shared context is trimmed at line boundaries only, never between a
+        # literal CR and its ending, nor in a way that shifts a kept line.
+        ("y\r\nx\r\r\n", 0, 5, "N\nx\r\nx\n", "N\r\nx\r\r\nx\r\n"),
+        ("x\r\nz\r\r\n\n", 0, 6, "M\nx\n", "M\r\nx\r\n"),
     ],
 )
 def test_splice_line_endings(
@@ -151,7 +157,8 @@ def test_splice_line_endings(
     assert splice_line_endings(original, start, end, replacement) == expected
 
 
-def test_random_edits_keep_every_byte_outside_the_matched_span():
+@pytest.mark.parametrize("replacement", ["new\ntext\n", "new\n", "x\nnew\n}\n"])
+def test_random_edits_keep_every_byte_outside_the_matched_span(replacement: str):
     from gptme.util.file_write import splice_line_endings
 
     rng = random.Random(4)
@@ -165,11 +172,17 @@ def test_random_edits_keep_every_byte_outside_the_matched_span():
         last = rng.randrange(first + 1, 31)
         start = sum(map(len, normalized[:first]))
         end = sum(map(len, normalized[:last]))
-        result = splice_line_endings("".join(raw), start, end, "new\ntext\n")
+        try:
+            result = splice_line_endings("".join(raw), start, end, replacement)
+        except ValueError:
+            # Only refused when the ending to reuse really is in doubt: the
+            # replaced lines, or the line new ones go before, differ in it.
+            assert len({line[-2:] == "\r\n" for line in raw[first : last + 1]}) == 2
+            continue
         assert result.startswith("".join(raw[:first]))
         assert result.endswith("".join(raw[last:]))
         assert result.replace("\r\n", "\n") == (
-            "".join(normalized[:first]) + "new\ntext\n" + "".join(normalized[last:])
+            "".join(normalized[:first]) + replacement + "".join(normalized[last:])
         )
 
 
@@ -179,3 +192,79 @@ def test_edits_far_apart_in_a_repetitive_file():
     result = Patch("first", "FIRST").apply(original, preserve_line_endings=True)
     result = Patch("last", "LAST").apply(result, preserve_line_endings=True)
     assert result == "FIRST\r\n" + "".join(lines[1:-1]) + "LAST\n"
+
+
+def _execute_refused(tool: str, target: Path, code: str) -> str:
+    if tool == "patch":
+        messages = list(execute_patch(code, [str(target)], None))
+    elif tool == "patch_many":
+        payload = f"=== PATH: {target} ===\n{code}"
+        messages = list(execute_patch_many(payload, [], None))
+    else:
+        payload = json.dumps([{"path": str(target), "patch": code}])
+        messages = list(execute_patch_many(None, None, {"patches": payload}))
+    text = "\n".join(msg.content for msg in messages)
+    assert "cannot tell which line ending" in text, messages
+    return text
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize(
+    ("before", "original", "updated", "after"),
+    [
+        # gptme/gptme#8371: an inserted line shifts a line with a literal CR.
+        (b"a\nb\r\r\nc\n", "a\nb\r\nc", "A\nnew\nb\r\nC", b"A\nnew\nb\r\r\nC\n"),
+        (
+            b"a\r\nb\r\r\nc\r\n",
+            "a\nb\r\nc",
+            "A\nnew\nb\r\nC",
+            b"A\r\nnew\r\nb\r\r\nC\r\n",
+        ),
+        # A deleted line before it.
+        (b"a\nx\nb\r\r\nc\n", "a\nx\nb\r\nc", "A\nb\r\nC", b"A\nb\r\r\nC\n"),
+        (b"a\r\nx\nb\r\r\nc\n", "a\nx\nb\r\nc", "A\nb\r\nC", None),
+        # Changed CR-bearing content, one literal CR before and after.
+        (
+            b"a\r\nb\r\r\nc\r\n",
+            "a\nb\r\nc",
+            "A\nnew\nB\r\nC",
+            b"A\r\nnew\r\nB\r\r\nC\r\n",
+        ),
+        (
+            b"a\r\nb\r\r\nc\r\n",
+            "a\nb\r\nc",
+            "a\nnew\nB\r\nc",
+            b"a\r\nnew\r\nB\r\r\nc\r\n",
+        ),
+        # Unchanged mixed-ending lines keep theirs when others move around them.
+        (
+            b"a\r\nb\nc\r\nd\n",
+            "a\nb\nc\nd",
+            "A\nb\nnew\nc\nD",
+            b"A\r\nb\nnew\r\nc\r\nD\n",
+        ),
+        # Ambiguous: which new line took over the LF, or the literal CR?
+        (b"a\nb\r\r\nc\n", "a\nb\r\nc", "A\nnew\nB\r\nC", None),
+        (b"a\r\r\nb\r\r\nc\r\n", "a\r\nb\r\nc", "A\r\nx\r\nB\r\nC", None),
+        # Ambiguous: which copy of the repeated line was deleted?
+        (b"a\nx\nx\r\nb\n", "a\nx\nx\nb", "A\nx\nB", None),
+        (b"a\nx\nx\nb\n", "a\nx\nx\nb", "A\nx\nB", b"A\nx\nB\n"),
+    ],
+)
+def test_lines_keep_their_own_ending_when_the_replacement_shifts_them(
+    tmp_path: Path,
+    tool: str,
+    before: bytes,
+    original: str,
+    updated: str,
+    after: bytes | None,
+):
+    target = tmp_path / "target.txt"
+    target.write_bytes(before)
+    code = _patch(original, updated)
+    if after is None:
+        _execute_refused(tool, target, code)
+        assert target.read_bytes() == before
+    else:
+        _execute(tool, target, code)
+        assert target.read_bytes() == after
