@@ -235,15 +235,24 @@ def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | No
     return list(TOOL_PRESETS[presets[0]])
 
 
-def apply_spec_to_profile_tools(spec: str | None, profile_tools: list[str]) -> str:
+def apply_spec_to_profile_tools(
+    spec: str | None, profile_tools: list[str], *, saved: bool = False
+) -> str | None:
     """Resolve a ``+a``/``-a`` spec against a profile's tools.
+
+    With ``saved`` the tools come from a conversation, where ``-a,b`` excludes
+    both names; in a profile's own list that is an error.
 
     Raises:
         ValueError: if the profile's list is invalid, or an exclusion cannot be
             applied without a surviving selector potentially re-adding the tool.
     """
+    selector = relative_tool_selector(profile_tools) if saved else None
+    parsed = selector or parse_tool_specs(profile_tools)
+    if parsed is None and profile_tools:
+        return spec  # a lone sign: the defaults
     # Returning '' for an empty profile means no tools, not defaults (None).
-    base = parse_tool_specs(profile_tools) or ""
+    base = parsed or ""
     # parse_tool_specs deliberately treats a bare '+' as a no-op.
     if spec is None:
         return base

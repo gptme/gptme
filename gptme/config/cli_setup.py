@@ -160,18 +160,13 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
     return list(dict.fromkeys(normalized))
 
 
-def _saved_form_strict(
-    profile_tools: list[str], adjustment: str | None = None
-) -> list[str] | None:
-    """A profile's ``tools``, with a ``+x``/``-x`` from --tools applied, as saved.
+def _saved_form_strict(profile_tools: list[str]) -> list[str] | None:
+    """A profile's ``tools``, as saved.
 
     Patterns become names and file paths absolute. None if they name the
     defaults. Raises ValueError for tools that do not resolve.
     """
-    if adjustment:
-        spec: str | None = apply_spec_to_profile_tools(adjustment, profile_tools)
-    else:
-        spec = parse_tool_specs(profile_tools or ["none"])
+    spec = parse_tool_specs(profile_tools or ["none"])
     if spec is None:
         return None
     if spec.startswith(("+", "-")):
@@ -208,7 +203,7 @@ def _tools_after_leaving(
             )
         else:
             expected = _apply_to_own_tools(profile_tool_spec, profile_selection)
-        if saved != expected:
+        if not _same_tools(saved, expected):
             return False, saved
     except ValueError:
         return False, saved
@@ -220,6 +215,22 @@ def _tools_after_leaving(
         return True, _apply_to_own_tools(profile_tool_spec, before)
     except ValueError:
         return False, saved
+
+
+def _same_tools(a: list[str] | None, b: list[str] | None) -> bool:
+    """Whether two saved selections name the same tools, in any order.
+
+    Taking a tool out and adding it again moves it to the end of the list.
+    """
+    if a is None or b is None:
+        return a is b
+    spec_a, spec_b = relative_tool_selector(a), relative_tool_selector(b)
+    if spec_a is None or spec_b is None:
+        return spec_a is spec_b and set(a) == set(b)
+    return all(
+        set(names(spec_a)) == set(names(spec_b))
+        for names in (relative_spec_additions, relative_spec_exclusions)
+    )
 
 
 def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
@@ -244,7 +255,7 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
         return list(
             dict.fromkeys([*base, *(t for t in normalized_added if t not in base)])
         )
-    return _saved_form_strict(tools, spec)
+    return [canonicalize_relative_spec(apply_spec_to_saved_tools(spec, tools))]
 
 
 def _merge_profile_adjustments(previous: str, change: str) -> str:
@@ -515,16 +526,22 @@ def setup_config_from_cli(
                     if existing_chat_config.implicit_watch:
                         current = [t for t in current if t != "watch"]
                     tool_allowlist = apply_spec_to_profile_tools(
-                        tool_allowlist, current
+                        tool_allowlist,
+                        current,
+                        saved=existing_chat_config.tools is not None,
                     )
                     if existing_chat_config.tools is not None:
-                        kept_names = {
-                            part for part in tool_allowlist.split(",") if part
-                        }
+                        # A relative selection is one entry; its additions count.
+                        selector = relative_tool_selector(existing_chat_config.tools)
+                        changed_spec = tool_allowlist or ""
+                        if selector:
+                            kept_names = set(relative_spec_additions(changed_spec))
+                            saved_names = list(relative_spec_additions(selector))
+                        else:
+                            kept_names = set(changed_spec.split(","))
+                            saved_names = existing_chat_config.tools
                         preserved_saved_tools = [
-                            name
-                            for name in existing_chat_config.tools
-                            if name in kept_names
+                            name for name in saved_names if name in kept_names
                         ]
                 except ValueError as e:
                     raise ValueError(
@@ -699,7 +716,11 @@ def setup_config_from_cli(
         resolved_tool_allowlist, implicit_watch = resolve_tool_allowlist_spec(
             allowlist_spec,
             interactive=interactive,
-            strict=not (resumed_selector or changes_saved_tools),
+            strict=not (
+                resumed_selector
+                or changes_saved_tools
+                or preserved_saved_tools is not None
+            ),
         )
         if allowlist_spec.startswith(("+", "-")):
             persist_relative_spec = canonicalize_relative_spec(allowlist_spec)
@@ -914,10 +935,9 @@ def setup_config_from_cli(
             # The edit is new input; the saved entries are not. A file deleted
             # since the last run must not stop this resume, as a plain one
             # would not. init_tools warns and skips that file.
-            saved_names = set(preserved_saved_tools)
             resolved = list(resolved_tool_allowlist or [])
-            kept = [name for name in resolved if name in saved_names]
-            fresh = [name for name in resolved if name not in saved_names]
+            kept = [name for name in resolved if name in preserved_saved_tools]
+            fresh = [name for name in resolved if name not in preserved_saved_tools]
             config.chat.tools = list(
                 dict.fromkeys([*kept, *(_normalize_tool_allowlist(fresh) or [])])
             )
