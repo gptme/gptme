@@ -1,6 +1,6 @@
-"""What LibreOffice draws or keeps beside the words of a text document (.odt).
+"""What LibreOffice draws or keeps beside the words of a document.
 
-List numbers, crossed-out text, the addresses of links and comments are not part of
+In a text document (.odt), list numbers, crossed-out text, the addresses of links and comments are not part of
 the paragraphs in the file. The functions here write them into the paragraphs.
 """
 
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, TypeAlias
 from .docx_numbers import _attr, _docx_count, _local, _one_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterator
     from xml.etree import ElementTree as ET
 
 _MAX_LEVEL = 10  # of a list, as in LibreOffice
@@ -300,6 +300,40 @@ def odt_mark_links(
             link.text = (link.text or "") + address
 
 
+def odf_comment(
+    el: ET.Element, text_of: Callable[[ET.Element], str]
+) -> tuple[str | None, str, bool]:
+    """Who wrote a comment, its text, and whether it is resolved."""
+    said = [text_of(e) for e in el if _local(e.tag) in ("p", "list")]
+    author = next((e.text for e in el if _local(e.tag) == "creator"), None)
+    return author, "\n".join(said).strip(), _attr(el, "resolved") == "true"
+
+
+def ods_comments(
+    table: ET.Element, text_of: Callable[[ET.Element], str], max_columns: int
+) -> list[tuple[str, tuple[str | None, str, bool]]]:
+    """The comments of a sheet, each with its cell and what stands there."""
+    comments: list[tuple[str, tuple[str | None, str, bool]]] = []
+    row = 0
+    for line in table.iter():
+        if _local(line.tag) != "table-row":
+            continue
+        col = 0
+        for cell in line:
+            if _local(cell.tag) not in ("table-cell", "covered-table-cell"):
+                continue
+            found = [el for el in cell if _local(el.tag) == "annotation"]
+            if found and col < max_columns:
+                # Columns are letters that count like a list: Z, AA, AB.
+                where = f"{_shown(col + 1, _Level(fmt='upperLetter'))}{row + 1}"
+                if value := text_of(cell).strip()[:100]:
+                    where += f" ({value})"
+                comments += [(where, odf_comment(el, text_of)) for el in found]
+            col += _number(cell, "number-columns-repeated", 1)
+        row += _number(line, "number-rows-repeated", 1)
+    return comments
+
+
 def odt_take_comments(
     root: ET.Element, text_of: Callable[[ET.Element], str]
 ) -> list[str]:
@@ -309,12 +343,10 @@ def odt_take_comments(
     }
     comments: list[str] = []
     for el in [e for e in root.iter() if _local(e.tag) == "annotation"]:
-        said: Iterable[ET.Element] = [e for e in el if _local(e.tag) in ("p", "list")]
-        text = "\n".join(text_of(e) for e in said).strip()
-        author = next((e.text for e in el if _local(e.tag) == "creator"), None)
+        author, text, resolved = odf_comment(el, text_of)
         mark = f"[^c{len(comments) + 1}]"
         label = f"{mark}: Comment by {_one_line(author or 'unknown')[:200]}"
-        if _attr(el, "resolved") == "true":
+        if resolved:
             label += " (resolved)"
         comments.append(f"{label}: {text}")
         end = ends.get(_attr(el, "name")) if _attr(el, "name") else None
@@ -328,3 +360,22 @@ def odt_take_comments(
         else:
             end.text = (end.text or "") + mark
     return comments
+
+
+def odt_take_notes(root: ET.Element, text_of: Callable[[ET.Element], str]) -> list[str]:
+    """Move foot- and endnotes out of the text they interrupt.
+
+    A note stands inside its paragraph, right behind the word or the amount it
+    belongs to. Leaves a mark like ``[^1]`` there and returns the notes.
+    """
+    texts: dict[str, list[str]] = {"": [], "e": []}
+    for note in [el for el in root.iter() if _local(el.tag) == "note"]:
+        kind = "e" if _attr(note, "note-class") == "endnote" else ""
+        mark = f"[^{kind}{len(texts[kind]) + 1}]"
+        body = next((e for e in note if _local(e.tag) == "note-body"), None)
+        text = text_of(body).strip() if body is not None else ""
+        texts[kind].append(f"{mark}: {text}")
+        tail = note.tail
+        note.clear()
+        note.text, note.tail = mark, tail
+    return texts[""] + texts["e"]

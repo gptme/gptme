@@ -18,13 +18,15 @@ _NS = (
 )
 
 
-def _lines(tmp_path: Path, body: str, styles: str = "", shared: str = "") -> list[str]:
-    path = tmp_path / "a.odt"
+def _lines(
+    tmp_path: Path, body: str, styles: str = "", shared: str = "", kind: str = "text"
+) -> list[str]:
+    path = tmp_path / {"text": "a.odt", "spreadsheet": "a.ods"}.get(kind, "a.odp")
     with zipfile.ZipFile(path, "w") as z:
         z.writestr(
             "content.xml",
             f"<office:document-content {_NS}><office:automatic-styles>{styles}"
-            f"</office:automatic-styles><office:body><office:text>{body}</office:text>"
+            f"</office:automatic-styles><office:body><office:{kind}>{body}</office:{kind}>"
             "</office:body></office:document-content>",
         )
         z.writestr(
@@ -255,3 +257,41 @@ def test_endless_addresses_leave_room_for_the_text(tmp_path: Path) -> None:
     lines = _lines(tmp_path, f"<text:p>{link * 1500}</text:p><text:p>Total 5</text:p>")
     assert lines[0].count("t (https") > 100
     assert lines[1] == "Total 5"
+
+
+_COMMENT = (
+    "<office:annotation><dc:creator>Eva</dc:creator><dc:date>2027-01-01</dc:date>"
+    "<text:p>Too high</text:p><text:p>Ask Bo</text:p></office:annotation>"
+)
+
+
+def test_comments_of_a_sheet_name_their_cell(tmp_path: Path) -> None:
+    def cell(text: str, more: str = "", repeat: int = 1) -> str:
+        columns = f'table:number-columns-repeated="{repeat}"'
+        text = f"<text:p>{text}</text:p>" if text else ""
+        return f"<table:table-cell {columns}>{more}{text}</table:table-cell>"
+
+    def row(*cells: str, repeat: int = 1) -> str:
+        rows = f'table:number-rows-repeated="{repeat}"'
+        return f"<table:table-row {rows}>{''.join(cells)}</table:table-row>"
+
+    table = (
+        row(cell("Item"), cell("Cost"))
+        + row(cell(""), repeat=3)
+        + row(cell("", repeat=27), cell("500", _COMMENT))
+        + row(cell("", _COMMENT))
+    )
+    body = f'<table:table table:name="Budget">{table}</table:table>'
+    lines = _lines(tmp_path, body, kind="spreadsheet")
+    assert lines[-5:] == [
+        *("[Comments]", "AB5 (500): Eva: Too high", "Ask Bo"),
+        *("A6: Eva: Too high", "Ask Bo"),
+    ]
+
+
+def test_comment_on_a_slide_is_not_text_of_the_slide(tmp_path: Path) -> None:
+    draw = 'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"'
+    body = f"<draw:page {draw}>{_COMMENT}<text:p>Results</text:p></draw:page>"
+    assert _lines(tmp_path, body, kind="presentation") == [
+        *("--- Slide 1 ---", "Results", "[Comments]", "Eva: Too high", "Ask Bo"),
+    ]

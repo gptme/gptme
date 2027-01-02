@@ -48,10 +48,13 @@ from .docx_numbers import (
 )
 from .images import on_white
 from .odt_marks import (
+    odf_comment,
+    ods_comments,
     odt_mark_links,
     odt_mark_struck,
     odt_numberer,
     odt_take_comments,
+    odt_take_notes,
 )
 
 if TYPE_CHECKING:
@@ -1797,25 +1800,6 @@ def _odf_row(row: ET.Element) -> list[str]:
     return values
 
 
-def _odf_take_notes(root: ET.Element) -> list[str]:
-    """Move foot- and endnotes out of the text they interrupt.
-
-    A note stands inside its paragraph, right behind the word or the amount it
-    belongs to. Leaves a mark like ``[^1]`` there and returns the notes.
-    """
-    texts: dict[str, list[str]] = {"": [], "e": []}
-    for note in [el for el in root.iter() if _local(el.tag) == "note"]:
-        kind = "e" if _attr(note, "note-class") == "endnote" else ""
-        mark = f"[^{kind}{len(texts[kind]) + 1}]"
-        body = next((e for e in note if _local(e.tag) == "note-body"), None)
-        text = _odf_text(body).strip() if body is not None else ""
-        texts[kind].append(f"{mark}: {text}")
-        tail = note.tail
-        note.clear()
-        note.text, note.tail = mark, tail
-    return texts[""] + texts["e"]
-
-
 def _odf_style_of(el: ET.Element) -> tuple[str, str | None]:
     """A style name means something only with its family: a table can have the
     name of a paragraph style."""
@@ -1935,11 +1919,22 @@ def _odf(r: _ZipReader) -> DocumentText:
                             out.truncated = True
                         if out.truncated or not out.add_row(values):
                             return
+                if comments := ods_comments(child, _odf_text, _MAX_COLUMNS):
+                    out.add("\n[Comments]")
+                for where, said in comments:
+                    out.add(f"{where}: {_said(*said)}")
                 out.add("")
             elif tag == "page":
                 slides += 1
                 out.add(f"--- Slide {slides} ---")
                 walk(child)
+                notes = [e for e in child if _local(e.tag) == "annotation"]
+                if notes:
+                    out.add("[Comments]")
+                for note in notes:
+                    out.add(_said(*odf_comment(note, _odf_text)))
+            elif tag == "annotation":
+                continue  # shown below its slide
             elif tag == "notes" and _odf_text(child).strip():
                 out.add("[Speaker notes]")
                 walk(child)
@@ -1982,7 +1977,7 @@ def _odf(r: _ZipReader) -> DocumentText:
             odt_mark_links(part, _address_behind, MAX_CHARS // 2)
         number(root)
         comments = odt_take_comments(root, _odf_text)
-        notes = _odf_take_notes(root) + comments
+        notes = odt_take_notes(root, _odf_text) + comments
         headers, footers = _odf_headers_footers(shared, root, number)
         header_lines = page_parts("[Page header]", headers)
         footer_lines = page_parts("[Page footer]", footers)
