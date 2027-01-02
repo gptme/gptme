@@ -2031,6 +2031,11 @@ class TestPromptTurnLoop:
         assert seen["max_tokens"] == 64
 
 
+def _only_final_send(monkeypatch):
+    """Leave streamed text for prompt()'s own send, also when a step starts slowly."""
+    monkeypatch.setattr("gptme.acp.agent._FLUSH_INTERVAL_S", 60.0)
+
+
 def _make_prompt_agent():
     """An agent with one registered session "s1" ready for prompt()."""
     agent = GptmeAgent()
@@ -2639,6 +2644,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, log = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         sending = asyncio.Event()
         release = asyncio.Event()
         finished = asyncio.Event()
@@ -2740,6 +2746,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, _ = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         create_task = agent._create_background_task
         stopped: list[bool] = []
 
@@ -3099,6 +3106,7 @@ class TestPromptCancel:
         from gptme.message import Message
 
         agent, _ = _make_prompt_agent()
+        _only_final_send(monkeypatch)
         monkeypatch.setattr("gptme.acp.agent._CANCELLED_SEND_DRAIN_S", 0.2)
         sending = asyncio.Event()
         release = asyncio.Event()

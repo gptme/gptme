@@ -154,6 +154,9 @@ class _TurnCancelled(BaseException):
 _CANCEL_GRACE_S = 1.0
 _REPLAY_SEND_TIMEOUT_S = 5.0
 
+# Seconds between two sends of streamed text.
+_FLUSH_INTERVAL_S = 0.1
+
 # How long an update still being written when Stop arrives keeps its session
 # from being reopened. A client that stopped reading may never finish the write.
 _CANCELLED_SEND_DRAIN_S = 5.0
@@ -1806,7 +1809,6 @@ class GptmeAgent:
 
             # Build a batching on_token callback that sends incremental session_update
             # calls during generation, enabling per-token streaming to the client.
-            FLUSH_INTERVAL = 0.1  # seconds
             FLUSH_SIZE = 50  # characters (measured across buffer items)
 
             last_flush: list[float] = [
@@ -1833,7 +1835,7 @@ class GptmeAgent:
                 )
                 try:
                     # Timeout matches flush interval to bound worst-case stall per attempt
-                    future.result(timeout=FLUSH_INTERVAL)
+                    future.result(timeout=_FLUSH_INTERVAL_S)
                     batch_buffer.clear()  # Only clear after confirmed successful send
                     last_flush[0] = time.monotonic()  # Only advance timer on success
                     last_attempt[0] = last_flush[
@@ -1851,7 +1853,7 @@ class GptmeAgent:
                     future.cancel()
                     last_attempt[0] = (
                         time.monotonic()
-                    )  # Throttle retry: enforce FLUSH_INTERVAL between attempts
+                    )  # Throttle retry: enforce _FLUSH_INTERVAL_S between attempts
                     if already_sent:
                         # Coroutine completed despite our timeout — safe to clear, no retry needed
                         batch_buffer.clear()
@@ -1884,11 +1886,11 @@ class GptmeAgent:
                 now = time.monotonic()
                 # last_flush[0] is intentionally not updated on failure, so the
                 # time-based trigger stays open after a failed flush.
-                # last_attempt[0] alone throttles retry cadence to FLUSH_INTERVAL.
+                # last_attempt[0] alone throttles retry cadence to _FLUSH_INTERVAL_S.
                 if (
                     sum(len(t) for t in batch_buffer) >= FLUSH_SIZE
-                    or (now - last_flush[0]) >= FLUSH_INTERVAL
-                ) and (now - last_attempt[0]) >= FLUSH_INTERVAL:
+                    or (now - last_flush[0]) >= _FLUSH_INTERVAL_S
+                ) and (now - last_attempt[0]) >= _FLUSH_INTERVAL_S:
                     _flush_batch()
 
             def _send_from_worker(send: Callable[[], Awaitable[None]]) -> None:
