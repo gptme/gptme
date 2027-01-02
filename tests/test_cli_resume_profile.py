@@ -4,6 +4,7 @@ Its instructions and tools change together, and a start that fails undoes both.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -1042,8 +1043,12 @@ def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
 
 
 def _said(run) -> str:
-    """stderr as one line: the console wraps long warnings."""
-    return " ".join(run.stderr.split())
+    """stderr as one line: the console wraps long warnings.
+
+    A wrap also inserts ANSI resets between words, which would split the phrase.
+    """
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", run.stderr)
+    return " ".join(plain.split())
 
 
 def _sent_during_last_run(tmp_path: Path) -> str:
@@ -1233,6 +1238,128 @@ def test_env_profile_over_an_old_resume_message_does_not_warn(tmp_path):
     assert run.returncode == 0, run.stderr
     assert "holds the instructions" not in _said(run)
     assert "EXPLORER mode" not in _sent_during_last_run(tmp_path)
+
+
+def _drop_tool_format_stamp(tmp_path: Path) -> None:
+    """A prompt from before ``prompt_tool_format``, with its other metadata kept."""
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    rows = _log_rows(tmp_path)
+    for row in rows:
+        meta = dict(row.get("metadata") or {})
+        meta.pop("prompt_tool_format", None)
+        row["metadata"] = meta or None
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+@pytest.mark.slow
+def test_failed_headless_start_does_not_warn_about_custom_system(tmp_path):
+    """A headless first start that dies before its prompt logs the error as a
+    system message. Retrying with ``-m`` rebuilds a prompt, but there was no
+    old one, so it must not say a custom ``--system`` was lost."""
+    failed = _run_cli(tmp_path, "-m", "openai/gpt-4o", "hi")
+    assert failed.returncode != 0
+    rows = _log_rows(tmp_path)
+    assert rows, "a headless failure logs the error"
+    assert all(not row.get("pinned") for row in rows)
+    assert any((row.get("metadata") or {}).get("error") for row in rows)
+    assert not any(
+        (row.get("metadata") or {}).get("prompt_tool_format") for row in rows
+    )
+
+    retry = _run_cli(tmp_path, "-m", "mock/echo", "hi")
+    assert retry.returncode == 0, retry.stderr
+    assert "did not record" not in _said(retry)
+    assert _generations(_log_rows(tmp_path)), "the model change still builds a prompt"
+
+
+@pytest.mark.slow
+def test_recorded_absence_of_system_does_not_warn_on_an_old_prompt(tmp_path):
+    """``--no-workspace`` records ``prompt_args`` with no ``--system``. A prompt
+    from before ``prompt_tool_format`` still has that record, so a rebuild must
+    not say gptme never wrote down whether ``--system`` was used."""
+    first = _run_cli(tmp_path, "--no-workspace", "-m", "mock/echo", "hi", tools=None)
+    assert first.returncode == 0, first.stderr
+    recorded = _log_rows(tmp_path)[0]["metadata"]["prompt_args"]
+    assert "system_prompt" in recorded
+    assert not recorded["system_prompt"]
+    _drop_tool_format_stamp(tmp_path)
+
+    rebuilt = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools=None)
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert "did not record" not in _said(rebuilt)
+    assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+@pytest.mark.slow
+def test_instructionless_env_profile_on_an_old_prompt_does_not_warn(tmp_path):
+    """``GPTME_AGENT_PROFILE=default`` adds no instructions. On an unmarked old
+    prompt it is not sent, and the run is a plain resume: no warning that the
+    user gets both profiles."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    logdir = tmp_path / "logs" / "resume-fmt"
+
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "older gptme" not in _said(run)
+    # Nothing was appended for this run, so the model sees the saved prompt only.
+    context = _provider_context(tmp_path)
+    assert "EXPLORER mode" in context
+    assert "This profile adds no instructions" not in context
+    assert _saved(logdir)["agent_profile"] == "explorer"
+
+
+def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
+    tmp_path, caplog
+):
+    """The warning is about a message this run sends. A second apply of the
+    same one is skipped, so it must not warn again."""
+    from gptme.commands.resume_prompt import (
+        _apply_resume_msgs,
+        profile_resume_message,
+    )
+    from gptme.message import Message
+    from gptme.profiles import Profile
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    saved = ChatConfig.from_logdir(logdir)
+    saved.agent_profile = "explorer"
+    saved.save()
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir)
+    assert cfg._cli_resume_saved_profile == "explorer"
+
+    class Manager:
+        def __init__(self) -> None:
+            self.log = [
+                Message(
+                    "system",
+                    "You are in EXPLORER mode. The old prompt still holds this.",
+                    pinned=True,
+                    hide=True,
+                )
+            ]
+
+        def append(self, msg: Message) -> None:
+            self.log.append(msg)
+
+    msg = profile_resume_message(
+        Profile(name="other", description="test", system_prompt="OTHER-RULES"),
+        this_run_only=True,
+    )
+    manager = Manager()
+    _apply_resume_msgs(manager, [msg])
+    assert "holds the instructions of profile 'explorer'" in caplog.text
+    assert any("OTHER-RULES" in m.content for m in manager.log)
+    caplog.clear()
+    _apply_resume_msgs(manager, [msg])
+    assert "holds the instructions" not in caplog.text
+    assert sum("OTHER-RULES" in m.content for m in manager.log) == 1
 
 
 def test_no_custom_system_warning_without_an_old_prompt(tmp_path, caplog):

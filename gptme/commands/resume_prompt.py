@@ -151,6 +151,17 @@ def saved_prompt_args(
     return ResumePromptArgs()
 
 
+def _prompt_args_were_recorded(log: "Iterable[Message]") -> bool:
+    """Whether a prompt in ``log`` recorded its ``--system`` choice.
+
+    ``stamp_prompt_args`` writes ``prompt_args`` whenever any choice differs
+    from the defaults, including ``system_prompt`` set to nothing. That record
+    says no custom ``--system`` was used. A log with no ``prompt_args`` at all
+    does not.
+    """
+    return any((msg.metadata or {}).get("prompt_args") for msg in log)
+
+
 def is_resume_only_prompt(msg: "Message") -> bool:
     """True for a prompt appended after the saved turns on resume.
 
@@ -427,12 +438,16 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
             )
         config._cli_resume_undo = None
         return
-    has_old_prompt = any(m.role == "system" for m in manager.log)
+    # A startup prompt is the leading pinned system run. A headless failure
+    # logs an unpinned error before any prompt exists, and tool output is a
+    # system message later on. Neither is an old prompt.
+    has_old_prompt = any(m.pinned for m in _leading_system_messages(manager.log))
     if (
         unstamped
         and has_old_prompt
         and not args.system_prompt
         and not saved.system_prompt
+        and not _prompt_args_were_recorded(manager.log)
     ):
         # gptme#8269: nothing says whether this prompt came from a custom
         # --system. The old prompt stays in the log, but the model stops getting it.
@@ -585,16 +600,6 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
         content = msg.content if isinstance(msg.content, str) else ""
         msg = with_replaced_section(manager.log, msg)
         replaces = (msg.metadata or {}).get("resume_replaces")
-        if kept := _profile_left_in_old_prompt(manager.log, msg):
-            logger.warning(
-                "This conversation's system prompt is from an older gptme and "
-                "holds the instructions of profile '%s', which gptme cannot take "
-                "out of it. This run gets those as well as the instructions of "
-                "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
-                "--agent-profile NAME: that saves it with the conversation and "
-                "replaces the old prompt.",
-                kept,
-            )
 
         latest = next(
             (
@@ -629,6 +634,23 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
             for m in _leading_system_messages(manager.log)
         ):
             continue
+
+        # Only a profile message this run sends, and only when that profile
+        # has instructions of its own. A duplicate, an instruction-less
+        # profile, or text already in the startup prompt must not say the
+        # run gets both.
+        if not only_replaces and (
+            kept := _profile_left_in_old_prompt(manager.log, msg)
+        ):
+            logger.warning(
+                "This conversation's system prompt is from an older gptme and "
+                "holds the instructions of profile '%s', which gptme cannot take "
+                "out of it. This run gets those as well as the instructions of "
+                "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
+                "--agent-profile NAME: that saves it with the conversation and "
+                "replaces the old prompt.",
+                kept,
+            )
 
         manager.append(msg)
 
