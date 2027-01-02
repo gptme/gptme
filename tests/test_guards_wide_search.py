@@ -349,6 +349,7 @@ def test_gptme_refuses_by_default(
     mode: str | None, call: ToolUse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     if mode:
         monkeypatch.setenv("GPTME_GUARDRAILS", mode)
     # Not a policy block, which forbids another way to the same answer and counts
@@ -365,6 +366,7 @@ def test_gptme_refuses_by_default(
 
 def test_gptme_lets_a_person_search_everything(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     call = ToolUse("shell", [], "find / -name foo")
     assert advice_hook(replace(call, _human_approved=True)) is None
     # The card that asks for the approval says what it will cost.
@@ -376,6 +378,7 @@ def test_gptme_lets_a_person_search_everything(monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_other_rules_still_only_warn(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     call = ToolUse("shell", [], "git add . && cat ~/.ssh/id_rsa; ls")
     assert advice_hook(call) is None
     assert guardrail_hook(call) is None
@@ -542,7 +545,11 @@ def test_a_project_can_be_where_homes_are(
     assert detect("rg foo .", "/root", "/root")
     assert detect("find /home/kim -name x", REPO, HOME)
     assert detect("ssh host 'find /home/kim -name x'", REPO, "/root")
-    # A container's user whose home folder is the checkout.
+    # A container whose project is the home folder, with and without its .git.
+    for command in ("rg foo .", "find ~ -name x", "cd; grep -rn foo ."):
+        assert detect(command, "/app", "/app") is None
+    assert detect("find / -name x", "/app", "/app")
+    assert detect("rg foo .", "/srv/sam", "/srv/sam")
     home = str(tmp_path)
     assert detect("rg foo .", home, home)
     (tmp_path / ".git").mkdir()

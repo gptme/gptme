@@ -333,8 +333,10 @@ def _broad_name(path: str, home: str) -> str | None:
         return "every home folder"
     # In a container /home/app is often the project: a home is a folder next to the
     # user's own, and one that is itself a repository is searched like any other.
+    # So is a home at the top of the disk, such as Heroku's /app.
     beside = posixpath.dirname(path) in ("/Users", posixpath.dirname(home))
-    if path in ("/root", home) or (beside and _HOME_RE.fullmatch(path)):
+    own = path == home and posixpath.dirname(home) != "/"
+    if path == "/root" or own or (beside and _HOME_RE.fullmatch(path)):
         here = home != _REMOTE_HOME
         in_git = here and os.path.exists(os.path.join(path, ".git"))
         return None if in_git else "the home folder"
