@@ -290,8 +290,16 @@ def hold_thread_interrupt() -> Generator[None, None, None]:
             _held[thread_id] = None
         yield
     finally:
-        with _held_lock:
-            exc = _held.pop(thread_id, None)
+        exc: type[BaseException] | None = None
+        while True:
+            try:
+                with _held_lock:
+                    exc = _held.pop(thread_id, None) or exc
+                break
+            except KeyboardInterrupt as e:
+                # A Ctrl-C in here must not leave the entry behind: every later
+                # raise into this thread would then wait forever.
+                exc = type(e)
         if exc is not None:
             raise exc
 

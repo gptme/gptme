@@ -262,6 +262,26 @@ def test_held_interrupt_lands_after_the_block(error):
     assert not interrupt._held
 
 
+def test_ctrl_c_while_a_hold_ends_does_not_block_later_interrupts(monkeypatch):
+    from gptme.util import interrupt
+
+    class CtrlCOnSecondUse:
+        uses = 0
+
+        def __enter__(self):
+            self.uses += 1
+            if self.uses == 2:
+                raise KeyboardInterrupt
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(interrupt, "_held_lock", CtrlCOnSecondUse())
+    with pytest.raises(KeyboardInterrupt), interrupt.hold_thread_interrupt():
+        pass
+    assert threading.get_ident() not in interrupt._held
+
+
 def test_clear_pending_leaves_an_empty_slot_alone(monkeypatch):
     """On Python 3.11 clearing an empty slot hangs the thread under --profile."""
     import ctypes
