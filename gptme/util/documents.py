@@ -171,7 +171,13 @@ class _ZipReader:
         data = self.raw(name)
         try:
             _refuse_doctype(data)
-            return ET.fromstring(data)
+            root = ET.fromstring(data)
+            # These annotations belong to this reader, never to the saved file.
+            # Clear on ingestion, including notes, headers and damaged-list fallbacks.
+            for element in root.iter():
+                for key in (_DOCX_NUMBER, _DOCX_LEVEL, _DOCX_NOTE_MARK):
+                    element.attrib.pop(key, None)
+            return root
         except (ET.ParseError, expat.ExpatError) as e:
             raise DocumentError(f"The document is damaged ({name}: {e}).") from None
 
@@ -721,11 +727,14 @@ def _docx_comments(
     resolved: set[str | None] = set()
     part = next((t for kind, t in rels.values() if kind == "commentsExtended"), None)
     if found and part is not None:
-        resolved = {
-            _attr(e, "paraId")
-            for e in r.xml(part)
-            if _attr(e, "done") in ("1", "true", "on")
-        }
+        try:
+            resolved = {
+                _attr(e, "paraId")
+                for e in r.xml(part)
+                if _attr(e, "done") in ("1", "true", "on")
+            }
+        except DocumentError:
+            pass  # Optional status metadata must not discard readable comments.
     comments = []
     for mark, comment in found:
         label = f"{mark}: Comment by {(_attr(comment, 'author') or 'unknown')[:200]}"
@@ -856,10 +865,10 @@ def _docx_number_paragraphs(
         prop = _docx_prop(p, "pPr", "pStyle")
         style_id = _attr(prop, "val") if prop is not None else default_style
         from_style = num_id is None
-        seen: set[str | None] = set()
+        seen: dict[str | None, None] = {}
         name = style_id
         while name in own and name not in seen and (num_id is None or ilvl is None):
-            seen.add(name)
+            seen[name] = None
             num_id = num_id if num_id is not None else own[name][0]
             ilvl = ilvl if ilvl is not None else own[name][1]
             name = based[name]
@@ -871,9 +880,16 @@ def _docx_number_paragraphs(
         levels = abstracts.get(abstract, {}) | overrides
         level = _docx_ilvl(ilvl)
         if from_style:
-            # Heading 2 is the second level because the list says so.
+            # Prefer the paragraph's style over its ancestors, not level order.
             level = next(
-                (n for n, lvl in levels.items() if lvl.style in seen - {None}), level
+                (
+                    n
+                    for name in seen
+                    if name is not None
+                    for n, lvl in levels.items()
+                    if lvl.style == name
+                ),
+                level,
             )
         rule = levels.get(level)
         if rule is None:

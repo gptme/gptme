@@ -156,7 +156,7 @@ def _is_multi_frame(path: Path) -> bool:
 def _para_to_md(para: DocxParagraph) -> str:
     """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
-    Headings become ``#``, list paragraphs ``-`` or their number, bold and italic runs
+    Headings become ``#``, bullets ``-``, numbers literal labels, bold and italic runs
     ``**text**`` and ``*text*``; every other character stays literal. Links
     contribute their label, not their target. A paragraph without text becomes
     an empty line.
@@ -177,14 +177,11 @@ def _para_to_md(para: DocxParagraph) -> str:
         inline,
         flags=re.MULTILINE,
     )
-    # "1." and "1)" are Markdown's own; "1.1", "a)" or "§ 2" are literal text.
-    is_marker = re.fullmatch(r"\d{1,9}[.)]", para.number)
+    # Keep all numbers literal: Markdown renumbers adjacent restarted/sublevel lists.
     number = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", para.number)
     if para.heading:
         return "#" * para.heading + " " + (number + " " if number else "") + inline
-    if is_marker:
-        indent = " " * (len(para.number) + 1)
-        return para.number + " " + inline.replace("\n", "\n" + indent)
+
     if number:
         return number + " " + inline
     if para.is_list:

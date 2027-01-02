@@ -15,7 +15,7 @@ _NS = (
     'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
     'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
 )
-_PARTS = ("numbering", "styles", "comments", "commentsExtended")
+_PARTS = ("numbering", "styles", "comments", "commentsExtended", "header", "footnotes")
 
 
 def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
@@ -55,7 +55,8 @@ def _word(path: Path, body: str, link: str = "", **parts: str) -> Path:
             f"<w:document {_NS}><w:body>{body}</w:body></w:document>",
         )
         for name, xml in parts.items():
-            z.writestr(f"word/{name}.xml", f"<w:{name} {_NS}>{xml}</w:{name}>")
+            root = "hdr" if name == "header" else name
+            z.writestr(f"word/{name}.xml", f"<w:{root} {_NS}>{xml}</w:{root}>")
     return path
 
 
@@ -286,9 +287,144 @@ def test_converted_files_keep_the_numbers(tmp_path):
         + _num(1, 0),
     )
     for suffix, expected in {
-        ".md": ["1. one", "2. two", r"2\.1 deep"],
+        ".md": [r"1\. one", r"2\. two", r"2\.1 deep"],
         ".txt": ["1. one", "2. two", "2.1 deep"],
     }.items():
         out = tmp_path / f"out{suffix}"
         assert convert_file(path, out).success
         assert [line for line in out.read_text().splitlines() if line] == expected
+
+
+@pytest.mark.parametrize("child_props", ["", '<w:numPr><w:ilvl w:val="1"/></w:numPr>'])
+def test_heading_number_uses_the_most_specific_inherited_style(
+    tmp_path: Path, child_props: str
+) -> None:
+    path = _word(
+        tmp_path / "headings.docx",
+        _p("First", style="Heading1")
+        + _p("Child", style="Heading2")
+        + _p("Grandchild", style="CustomChild")
+        + _p("Second", style="Heading1")
+        + _p("Child again", style="Heading2"),
+        numbering=_abstract(
+            0,
+            _level(0, "upperRoman", "Article %1", '<w:pStyle w:val="Heading1"/>'),
+            _level(1, "decimal", "%1.%2", '<w:pStyle w:val="Heading2"/><w:isLgl/>'),
+        )
+        + _num(1, 0),
+        styles='<w:style w:type="paragraph" w:styleId="Heading1">'
+        '<w:name w:val="heading 1"/><w:pPr><w:numPr><w:numId w:val="1"/>'
+        "</w:numPr></w:pPr></w:style>"
+        '<w:style w:type="paragraph" w:styleId="Heading2">'
+        '<w:name w:val="heading 2"/><w:basedOn w:val="Heading1"/>'
+        f"<w:pPr>{child_props}</w:pPr></w:style>"
+        '<w:style w:type="paragraph" w:styleId="CustomChild">'
+        '<w:basedOn w:val="Heading2"/></w:style>',
+    )
+    assert _lines(path) == [
+        "# Article I First",
+        "## 1.1 Child",
+        "1.2 Grandchild",
+        "# Article II Second",
+        "## 2.1 Child again",
+    ]
+
+
+@pytest.mark.parametrize("suffix", [".", ")"])
+def test_rendered_markdown_keeps_restarts_and_sublevel_numbers(
+    tmp_path: Path, suffix: str
+) -> None:
+    from markdown_it import MarkdownIt
+
+    path = _word(
+        tmp_path / "restarts.docx",
+        _p("first", 1)
+        + _p("second", 1)
+        + _p("sub first", 1, 1)
+        + _p("sub second", 1, 1)
+        + _p("third", 1)
+        + _p("restart", 2)
+        + _p("continued", 2),
+        numbering=_abstract(
+            0,
+            _level(0, "decimal", "%1" + suffix),
+            _level(1, "decimal", "%2" + suffix),
+        )
+        + _num(1, 0)
+        + _num(
+            2,
+            0,
+            '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>',
+        ),
+    )
+    out = tmp_path / "restarts.md"
+    assert convert_file(path, out).success
+    tokens = MarkdownIt("commonmark").parse(out.read_text())
+    # Literal labels cannot be silently renumbered by a Markdown renderer.
+    assert not any(t.type == "ordered_list_open" for t in tokens)
+    assert [
+        "".join(c.content for c in t.children or [])
+        for t in tokens
+        if t.type == "inline"
+    ] == [
+        f"1{suffix} first",
+        f"2{suffix} second",
+        f"1{suffix} sub first",
+        f"2{suffix} sub second",
+        f"3{suffix} third",
+        f"1{suffix} restart",
+        f"2{suffix} continued",
+    ]
+
+
+def test_damaged_comment_status_keeps_readable_comments(tmp_path: Path) -> None:
+    path = _word(
+        tmp_path / "comment-status.docx",
+        '<w:p><w:r><w:t>Fee</w:t><w:commentReference w:id="4"/></w:r></w:p>'
+        '<w:p><w:r><w:t>Term</w:t><w:commentReference w:id="2"/></w:r></w:p>',
+        comments='<w:comment w:id="4" w:author="Ann"><w:p w14:paraId="00000004">'
+        "<w:r><w:t>Per month?</w:t></w:r></w:p></w:comment>"
+        '<w:comment w:id="2" w:author="Bo"><w:p>'
+        "<w:r><w:t>Make it two.</w:t></w:r></w:p></w:comment>",
+        commentsExtended="<w15:commentEx",
+    )
+    assert _lines(path) == [
+        "Fee[^c1]",
+        "Term[^c2]",
+        "[^c1]: Comment by Ann: Per month?",
+        "[^c2]: Comment by Bo: Make it two.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("numbering", "expected"),
+    [
+        (None, "- numbered"),
+        ("<w:num", "- numbered"),
+        (_abstract(0, _level(0, "decimal", "%1.")) + _num(1, 0), "1. numbered"),
+    ],
+)
+def test_file_metadata_does_not_replace_computed_numbers(
+    tmp_path: Path, numbering: str | None, expected: str
+) -> None:
+    body = _p("ordinary") + _p("numbered", 1)
+    body = body.replace("<w:p>", '<w:p gptme-number="old" gptme-level="2">')
+    path = _word(
+        tmp_path / "metadata.docx",
+        body,
+        **({"numbering": numbering} if numbering is not None else {}),
+    )
+    assert _lines(path) == ["ordinary", expected]
+
+
+def test_saved_metadata_is_not_used_in_page_parts_or_notes(tmp_path: Path) -> None:
+    paragraph = '<w:p gptme-number="old" gptme-level="2"><w:r><w:t>{}</w:t></w:r></w:p>'
+    path = _word(
+        tmp_path / "parts.docx",
+        '<w:p><w:r><w:t>Main</w:t><w:footnoteReference w:id="7" '
+        'gptme-note-mark="old"/></w:r></w:p>'
+        '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>',
+        header=paragraph.format("Letterhead"),
+        footnotes='<w:footnote w:id="7">' + paragraph.format("Terms") + "</w:footnote>",
+    )
+    assert _lines(path) == ["[Page header]", "Letterhead", "Main[^1]", "[^1]: Terms"]
