@@ -7,6 +7,7 @@ and the Flask API endpoints for task management.
 import errno
 import json
 import os
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -24,6 +25,7 @@ from gptme.server.tasks_api import (
     _find_git_workspace,
     _last_tool_in,
     determine_task_status,
+    get_git_status,
     is_status_progression,
     list_tasks,
     load_task,
@@ -1162,6 +1164,47 @@ class TestTasksCreateWorkspace:
         assert resp.json["workspace"] == str(project.resolve())
         setup.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("target_repo", "cloned"),
+        [
+            ("acme/widgets", True),
+            ("acme/widgets", False),
+            ("widgets", False),
+            ("acme/..", False),
+        ],
+    )
+    def test_first_message_says_when_the_clone_failed(
+        self, client, logs_dir: Path, target_repo: str, cloned: bool
+    ):
+        run = subprocess.run
+
+        def fake_clone(cmd, *args, **kwargs):
+            if "clone" not in cmd:
+                return run(cmd, *args, **kwargs)
+            # A missing repository must not wait for a login on the terminal.
+            assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+            if not cloned:
+                raise subprocess.CalledProcessError(128, cmd)
+            return run(["git", "init", "-q", cmd[-1]], check=True)
+
+        with patch("gptme.server.tasks_api.subprocess.run", fake_clone):
+            resp = client.post(
+                "/api/v2/tasks",
+                json={
+                    "content": "Fix it",
+                    "target_type": "pr",
+                    "target_repo": target_repo,
+                },
+            )
+        assert resp.status_code == 201, resp.json
+        folder = "workspace/widgets" if cloned else "workspace"
+        assert resp.json["workspace"].endswith(f"/{resp.json['id']}/{folder}")
+        (conversation_id,) = resp.json["conversation_ids"]
+        log = (logs_dir / conversation_id / "conversation.jsonl").read_text()
+        first = json.loads(log.splitlines()[-1])
+        assert first["role"] == "user"
+        assert (f"could not clone {target_repo}" in first["content"]) is not cloned
+
     @pytest.mark.parametrize("workspace", [None, "", "."])
     def test_own_folder_when_none_is_chosen(self, client, tmp_path: Path, workspace):
         resp = client.post(
@@ -1443,3 +1486,38 @@ class TestTaskSaveAtomicity:
         assert resp.status_code == 500
         self._assert_existing_task_survives(client, sample_task.id, task_file, previous)
         assert not list(tmp_path.glob(".tmp-*"))
+
+
+def test_diff_stats_leave_out_what_was_merged_upstream_since(tmp_path):
+    """Only the branch's own changes count, also when upstream has moved on."""
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+
+    def git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+    def commit(repo: Path, name: str, lines: int) -> None:
+        (repo / name).write_text("line\n" * lines)
+        git(repo, "add", name)
+        git(repo, "-c", "commit.gpgsign=false", "commit", "-m", f"add {name}")
+
+    origin.mkdir()
+    git(origin, "init", "-b", "master")
+    commit(origin, "base.txt", 1)
+    git(tmp_path, "clone", str(origin), str(clone))
+    git(clone, "checkout", "-b", "task")
+    commit(clone, "task.txt", 2)
+    commit(origin, "theirs.txt", 50)
+    git(clone, "fetch")
+
+    info = get_git_status(clone)
+    assert info["diff_stats"] == {
+        "files_changed": 1,
+        "lines_added": 2,
+        "lines_removed": 0,
+    }
+    assert len(info["recent_commits"]) == 1

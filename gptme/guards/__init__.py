@@ -47,6 +47,9 @@ if TYPE_CHECKING:
     from . import (
         verify_pipe as verify_pipe,
     )
+    from . import (
+        wide_search as wide_search,
+    )
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -62,6 +65,7 @@ def __getattr__(name: str) -> ModuleType:
         "secret_path",
         "tmux",
         "verify_pipe",
+        "wide_search",
     }:
         from importlib import import_module
 
@@ -88,6 +92,8 @@ _plugins_loaded = False
 # Reentrant: a plugin that calls check() while loading must not deadlock.
 _plugins_lock = threading.RLock()
 _plugins_loading = False  # only touched while holding _plugins_lock
+# What rules get as ``cwd`` when the process has none. Compare with ``is``.
+_NO_CWD = Path(os.sep)
 # The session workspace of the running ``check()``, for rules that need it apart
 # from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
 _workspace: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
@@ -156,12 +162,28 @@ def _verify_pipe_rule(
     return Decision("deny", reason, verify_pipe.RULE) if reason else None
 
 
+def _wide_search_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    from . import wide_search
+
+    where = None if cwd is _NO_CWD else str(cwd)
+    try:
+        reason = wide_search.detect(command, where, env.get("HOME"))
+    except Exception:
+        # This is about slow commands, not safety: a bug here must not stop work.
+        _warn("Guard rule %r failed, command allowed", wide_search.RULE)
+        return None
+    return Decision("deny", reason, wide_search.RULE) if reason else None
+
+
 register_rule("shell-denylist", _denylist_rule)
 register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
 register_rule("verify-pipe", _verify_pipe_rule)
 register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
+register_rule("wide-search", _wide_search_rule)
 
 
 def _plugin_entry_points() -> Iterable[EntryPoint]:
@@ -307,7 +329,7 @@ def check(
         except OSError:
             # The process cwd was removed. That says nothing about the command,
             # so it must not make every rule fail closed.
-            cwd = Path(os.sep)
+            cwd = _NO_CWD
     ws_token = _workspace.set(workspace)
     try:
         return _run_rules(command, cwd, environ, skip)

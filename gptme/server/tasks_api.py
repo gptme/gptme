@@ -629,11 +629,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                 upstream_branch = candidate
                 break
 
-        # Get diff statistics (lines added/removed compared to upstream)
+        # Get diff statistics (lines added/removed since the branch left upstream).
+        # Three dots: compared with upstream itself, what others have merged there
+        # since would count as this branch's changes, the wrong way round.
         diff_stats = {"files_changed": 0, "lines_added": 0, "lines_removed": 0}
         if upstream_branch:
             diff_stat_result = subprocess.run(
-                [*git_inspect_cmd(), "diff", "--stat", upstream_branch, "HEAD"],
+                [*git_inspect_cmd(), "diff", "--stat", f"{upstream_branch}...HEAD"],
                 cwd=workspace_path,
                 capture_output=True,
                 text=True,
@@ -788,8 +790,13 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
 
     # Without a chosen folder, use the task-level workspace
     # (all conversations for this task will share it)
+    not_cloned = False
     if workspace is None:
         workspace = setup_task_workspace(task.id, task.target_repo)
+        # A clone gets a folder of its own inside the task's.
+        not_cloned = bool(task.target_repo) and workspace == (
+            get_tasks_dir() / task.id / "workspace"
+        )
 
     # The server's --tools allowlist bounds this conversation (None when
     # unrestricted), so /config and the prompt show what a step will load.
@@ -805,6 +812,13 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
     task_prompt = f"Task: {task.content}"
     if task.target_type == "pr" and task.target_repo:
         task_prompt += f"\n\nTarget: Create a PR in {task.target_repo}"
+    if not_cloned:
+        task_prompt += (
+            f"\n\nNote: gptme could not clone {task.target_repo}, so its files are "
+            "not in this folder. The name must have the form owner/repo and may be "
+            "misspelled, the repository may be private, or the network may be down. "
+            "Tell the user before doing anything that needs the repository."
+        )
 
     from .api_v2 import (
         _effective_model,
@@ -849,7 +863,10 @@ def setup_task_workspace(task_id: str, target_repo: str | None = None) -> Path:
 
     if target_repo and "/" in target_repo:
         # Validate target_repo format (owner/repo)
-        if not re.match(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", target_repo):
+        # "owner/.." would be the folder above the workspace.
+        if not re.match(
+            r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", target_repo
+        ) or target_repo.endswith("/.."):
             logger.error(f"Invalid target_repo format: {target_repo}")
             return workspace
 
@@ -868,6 +885,9 @@ def setup_task_workspace(task_id: str, target_repo: str | None = None) -> Path:
                     ],
                     check=True,
                     timeout=300,  # 5 minute timeout for clone operations
+                    # GitHub asks for a login when a repository doesn't exist.
+                    # Nobody answers on the server's terminal, so fail at once.
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
                 )
                 logger.info(f"Cloned {target_repo} to {repo_path}")
                 return repo_path

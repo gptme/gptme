@@ -247,8 +247,8 @@ describe('ConversationList exports', () => {
     async (kind, getExportMock) => {
       const unfiltered: Message[] = [
         { role: 'user', content: 'VISIBLE-USER' },
-        { role: 'system', content: 'SYSTEM-HIDDEN' },
-        { role: 'tool', content: 'TOOL-VISIBLE' },
+        { role: 'system', content: 'SYSTEM-HIDDEN', hide: true },
+        { role: 'system', content: 'TOOL-VISIBLE' },
         { role: 'assistant', content: 'ASSISTANT-HIDDEN', hide: true },
       ];
       setLoadedConversation(fullMessages().slice(70));

@@ -5,11 +5,13 @@ Shared utilities for LLM implementations.
 import base64
 import io
 import logging
+import re
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
 from ..constants import IMAGE_EXTS
+from ..message import Message
 from ..tools import ToolUse
 from ..tools.base import (
     Parameter,
@@ -20,6 +22,31 @@ from ..tools.base import (
     truncate_parameter_description,
 )
 from ..util.uri import is_uri
+
+
+def encodable(text: str) -> str:
+    """``text`` in a form that can be sent as UTF-8.
+
+    A byte that is not UTF-8 in a command-line argument or a file name becomes a lone
+    surrogate in Python. It survives in the log, and the file name must keep it to be
+    opened, but no request can carry it: every turn of that conversation would fail.
+    It is sent as U+FFFD. The two halves of a split emoji are joined again.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
+def encodable_messages(messages: list[Message]) -> list[Message]:
+    """The messages with text that can be sent; see ``encodable``."""
+    return [
+        msg
+        if (content := encodable(msg.content)) == msg.content
+        else msg.replace(content=content)
+        for msg in messages
+    ]
 
 
 def extract_tool_uses_from_assistant_message(
@@ -199,7 +226,7 @@ def _shrink_image(
         if out.mode.startswith("I"):
             # 16-bit greyscale (scans): convert() would clip it to plain white.
             out = out.point(lambda value: value * (1 / 256)).convert("L")
-        transparent = "A" in out.getbands() or "transparency" in out.info
+        transparent = out.has_transparency_data
         # Before scaling: Pillow scales palette images coarsely.
         out = out.convert("RGBA" if transparent else "RGB")
 
@@ -268,6 +295,7 @@ def process_image_file(
     f = Path(file_path)
     if expand_user:
         f = f.expanduser()
+    name = encodable(f.name)
 
     ext = f.suffix[1:].lower()
     if ext not in IMAGE_EXTS:
@@ -281,7 +309,7 @@ def process_image_file(
     content_parts.append(
         {
             "type": "text",
-            "text": f"![{f.name}]({f.name}):",
+            "text": f"![{name}]({name}):",
         }
     )
 
@@ -293,7 +321,7 @@ def process_image_file(
         content_parts.append(
             {
                 "type": "text",
-                "text": f"Error reading file {f.name}. Please check the file path.",
+                "text": f"Error reading file {name}. Please check the file path.",
             }
         )
         return None
@@ -329,12 +357,12 @@ def process_image_file(
     if media_type is None:
         logger.warning(
             "%s was not sent: it is empty or not really a PNG, JPEG, GIF or WebP picture",
-            f.name,
+            name,
         )
         content_parts.append(
             {
                 "type": "text",
-                "text": f"{f.name} can't be shown: it is empty or, whatever its name says, "
+                "text": f"{name} can't be shown: it is empty or, whatever its name says, "
                 "no PNG, JPEG, GIF or WebP picture. Convert other pictures to PNG or JPEG.",
             }
         )
@@ -447,3 +475,79 @@ def apply_cache_control(
             _apply_cache_to_message(idx)
 
     return messages, system_messages
+
+
+_THINK_TAG_RE = re.compile(r"</?think(?:ing)?(?:\s+redacted)?>", re.IGNORECASE)
+
+
+def sanitize_think_delimiters(content: str) -> str:
+    """Strip think delimiters from provider reasoning text.
+
+    Reasoning content is wrapped in gptme's synthetic ``...``
+    block. A literal delimiter emitted by the model inside that reasoning
+    would close or nest the block and leak the rest into the visible reply.
+    """
+    if "think" not in content.lower():
+        return content
+    return _THINK_TAG_RE.sub("", content)
+
+
+class ThinkDelimiterSanitizer:
+    """Streaming-safe ``sanitize_think_delimiters`` for token chunks.
+
+    Holds a trailing partial tag (e.g. ``</`` then ``think`` then ``>``) until
+    the next chunk shows whether it forms a think delimiter.
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    @staticmethod
+    def _could_be_think_tag(tail: str) -> bool:
+        if not tail.startswith("<"):
+            return False
+        rest = tail[1:].removeprefix("/")
+        parts = rest.lower().split(None, 1)
+        word = parts[0] if parts else ""
+        if not ("think".startswith(word) or "thinking".startswith(word)):
+            return False
+        if word not in ("think", "thinking"):
+            return len(parts) <= 1
+        if len(parts) == 1:
+            return True
+        return "redacted".startswith(parts[1].lstrip())
+
+    def feed(self, chunk: str) -> str:
+        data = self._buf + chunk
+        self._buf = ""
+        out: list[str] = []
+        i = 0
+        while i < len(data):
+            if data[i] == "<":
+                j = data.find(">", i + 1)
+                if j == -1:
+                    tail = data[i:]
+                    if self._could_be_think_tag(tail):
+                        self._buf = tail
+                        break
+                    out.append("<")
+                    i += 1
+                    continue
+                tag = data[i : j + 1]
+                if _THINK_TAG_RE.fullmatch(tag):
+                    i = j + 1
+                else:
+                    out.append("<")
+                    i += 1
+            else:
+                k = data.find("<", i)
+                if k == -1:
+                    out.append(data[i:])
+                    break
+                out.append(data[i:k])
+                i = k
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return rest

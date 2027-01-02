@@ -15,6 +15,7 @@ RULE_MODULES = {
     "verify-pipe": "verify_pipe",
     "tmux-server": "tmux",
     "gh-quoting": "gh",
+    "wide-search": "wide_search",
 }
 
 

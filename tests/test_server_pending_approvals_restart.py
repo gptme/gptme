@@ -7,7 +7,9 @@ restart dropped the card without a word.
 import json
 import os
 import threading
+import time
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -147,6 +149,9 @@ def test_waiting_approvals_return_after_restart(client, reply, tool_format, coun
         assert header.startswith("Not run")
         assert new["tooluse"] == old["tooluse"]
         assert new["auto_confirm"] is False
+    # The step ran with streaming off, and so will its continuation.
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    assert [t.stream for t in session.pending_tools.values()] == [False] * count
     # A second viewer sees the same cards, not copies.
     again = _connect(client, conversation_id)["pending_tools"]
     assert [t["tool_id"] for t in again] == [t["tool_id"] for t in before]
@@ -830,3 +835,184 @@ def test_deleted_conversation_leaves_no_record(client):
     response = client.delete(f"/api/v2/conversations/{conversation_id}")
     assert response.status_code == 200, response.json
     assert not path.exists()
+
+
+class _OpenPage:
+    """A page that keeps its event stream open."""
+
+    def __init__(self, client, conversation_id: str):
+        self.response = client.get(f"/api/v2/conversations/{conversation_id}/events")
+        self.stream = iter(self.response.response)
+
+    def until(self, kind: str) -> dict:
+        # Between events the stream only pings, every 15 s, so one late ping is
+        # enough to know that the event isn't coming.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            chunk = next(self.stream)
+            text = chunk.decode() if isinstance(chunk, bytes) else chunk
+            event = json.loads(text.removeprefix("data: "))
+            if event["type"] == kind:
+                return event
+        raise AssertionError(f"no {kind} event")
+
+
+@pytest.mark.parametrize(
+    ("reply", "tool_format"), [(MARKDOWN, "markdown"), (NATIVE, "tool")]
+)
+def test_card_on_a_reloaded_page_outlives_the_idle_sweep(client, reply, tool_format):
+    """The call belongs to the first page's session, which has no client left."""
+    from gptme.server.session_step import _run_health_check
+
+    conversation_id = _waiting(client, reply, tool_format)
+    (owner,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    page = _OpenPage(client, conversation_id)
+    try:
+        connected = page.until("connected")
+        for session in SessionManager.get_sessions_for_conversation(conversation_id):
+            session.last_activity -= timedelta(hours=2)
+        _run_health_check()
+
+        refresh = f"/api/v2/conversations/{conversation_id}/events/refresh"
+        assert client.post(refresh).status_code == 200
+        shown = page.until("tool_state")["pending_tools"]
+        assert shown == connected["pending_tools"] != []
+
+        response, ran = _run(client, conversation_id, connected, shown[0]["tool_id"])
+        assert response.status_code == 200, response.json
+        assert ran[0].strip() == "echo a"
+    finally:
+        page.response.close()
+
+
+def test_idle_sweep_takes_a_waiting_call_once_no_page_is_open(client):
+    from gptme.server.session_step import _run_health_check
+
+    conversation_id = _waiting(client)
+    (owner,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    page = _OpenPage(client, conversation_id)
+    waiting = page.until("connected")["pending_tools"]
+    owner.last_activity -= timedelta(hours=2)
+    _run_health_check()
+    assert SessionManager.get_session(owner.id) is owner
+
+    page.response.close()
+    _run_health_check()
+    assert SessionManager.get_session(owner.id) is None
+    again = _connect(client, conversation_id)["pending_tools"]
+    assert [t["tool_id"] for t in again] == [t["tool_id"] for t in waiting]
+
+
+def test_rest_of_an_auto_approved_batch_asks_after_a_failed_save(client):
+    """The worker that would have run the next call is gone, so nothing else will."""
+    from gptme.server import session_step
+
+    reply = (
+        '@shell(call_a): {"command": "echo a"}\n\n'
+        '@save(call_b): {"path": "notes.txt", "content": "new line"}'
+    )
+    conversation_id = _waiting(client, reply)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    first, second = session.pending_tools.values()
+    for tool in (first, second):
+        tool.auto_confirm = True
+    newer = replace(second, tool_id="newer", step_seq=session.step_seq + 1)
+    session.pending_tools["newer"] = newer
+    manager = LogManager.load(conversation_id, lock=False)
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    (manager.workspace / "notes.txt").write_text("old line\n")
+    page = _OpenPage(client, conversation_id)
+    disk_full = OSError(28, "No space left on device")
+    ran = []
+
+    def execute(self, *args, **kwargs):
+        ran.append(self.kwargs.get("command"))
+        yield Message("system", "ran", call_id=self.call_id)
+
+    try:
+        page.until("connected")
+        with (
+            patch("gptme.server.session_step.prepare_execution_environment"),
+            patch.object(ToolUse, "execute", execute),
+            patch.object(LogManager, "append", side_effect=disk_full),
+            patch.object(threading, "excepthook"),
+        ):
+            thread = session_step.start_tool_execution(
+                conversation_id,
+                session,
+                first.tool_id,
+                None,
+                "anthropic/claude-sonnet-4-5",
+                config,
+            )
+            thread.join(10)
+            assert not thread.is_alive()
+        assert ran == ["echo a"]
+
+        (shown,) = page.until("tool_state")["pending_tools"]
+        assert shown["tool_id"] == second.tool_id
+        # The card also gets the diff that a queued save doesn't carry.
+        (shown,) = page.until("tool_state")["pending_tools"]
+        assert "+new line" in shown["tooluse"]["diff"]
+        # A newer turn's worker still owes this one its run.
+        assert newer.auto_confirm
+        del session.pending_tools["newer"]
+
+        # It is an ordinary approval now: one click runs it.
+        connected = {"session_id": session.id}
+        response, ran = _run(client, conversation_id, connected, second.tool_id)
+        assert (response.status_code, len(ran)) == (200, 1)
+    finally:
+        page.response.close()
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_failed_card_publish_does_not_skip_worker_cleanup(client, reserved):
+    """A second failure must neither hide the disk error nor keep the chat busy."""
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    (session,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    first, second = session.pending_tools.values()
+    second.auto_confirm = True
+    session.generating = reserved
+    config = ChatConfig.from_logdir(LogManager.load(conversation_id, lock=False).logdir)
+    disk_full = OSError(28, "No space left on device")
+
+    def execute(self, *args, **kwargs):
+        yield Message("system", "ran", call_id=self.call_id)
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch.object(ToolUse, "execute", execute),
+        patch.object(LogManager, "append", side_effect=disk_full),
+        patch(
+            "gptme.server.api_v2_sessions._publish_tool_state",
+            side_effect=RuntimeError("event publication failed"),
+        ) as publish,
+        patch.object(threading, "excepthook") as uncaught,
+    ):
+        thread = session_step.start_tool_execution(
+            conversation_id,
+            session,
+            first.tool_id,
+            None,
+            "anthropic/claude-sonnet-4-5",
+            config,
+            reserved=reserved,
+        )
+        thread.join(10)
+        assert not thread.is_alive()
+
+    publish.assert_called()
+    uncaught.assert_called_once()
+    assert uncaught.call_args.args[0].exc_value is disk_full
+    assert not session.generating
+    assert not session._executing_tools
+    assert not second.auto_confirm
+    # Reconnect sees an answerable card despite the failed live event.
+    connected = _connect(client, conversation_id)
+    assert [t["tool_id"] for t in connected["pending_tools"]] == [second.tool_id]
+    response, ran = _run(client, conversation_id, connected, second.tool_id)
+    assert response.status_code == 200, response.json
+    assert [command.strip() for command in ran] == ["echo b"]

@@ -1,18 +1,27 @@
-"""Replacement startup prompt for a CLI/TUI resume that switched models with ``-m``.
+"""Replacement startup prompt for a CLI/TUI resume that asks for another one.
 
 A resume keeps the persisted system prompt, which names the model and tool
 format the conversation was created with. ``-m <other-model>`` switches both,
-so the frontend appends a fresh prompt generation, as ``/model`` does.
+so the frontend appends a fresh prompt generation, as ``/model`` does. An
+explicit ``--system``, ``--context``, ``--no-workspace``, agent profile or tool
+choice that differs from the conversation's own does the same. ``-w`` and
+``--agent-path`` replace the old workspace's or agent's instructions with those
+of the new place.
 """
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
+    from click import Context
+
+    from ..logmanager import LogManager
     from ..message import Message, MessageMetadata
+    from ..profiles import Profile
     from ..prompts import ContextMode
 
 logger = logging.getLogger(__name__)
@@ -30,6 +39,75 @@ class ResumePromptArgs:
     system_prompt: str | None = None
     context_mode: "ContextMode | None" = None
     context_include: list[str] | None = None
+    # Whether this run chose the conversation's tools (``--tools``, an
+    # ``--agent-profile`` that is not the one already saved, or the same
+    # profile when it replaces the saved tool list). Repeating the saved
+    # profile without changing its tools is not a new choice. About the run,
+    # not the prompt, so it is not recorded.
+    tools_given: bool = field(default=False, compare=False)
+    # ``tools_given`` only because a ``TOOL_ALLOWLIST`` setting gave the
+    # conversation its tools: nothing was typed.
+    tools_from_setting: bool = field(default=False, compare=False)
+    # A replacement may describe an environment-only tool override. Restore its
+    # tool instructions when a later resume loads the saved conversation's tools.
+    tools_for_this_run: bool = field(default=False, compare=False)
+    # The ``--agent-profile`` typed for this run.
+    profile_given: str | None = field(default=None, compare=False)
+    # Likewise for ``--context``/``--no-workspace`` typed for this run.
+    context_given: bool = field(default=False, compare=False)
+
+
+def cli_resume_prompt_args(
+    ctx: "Context",
+    system_prompt: str | None,
+    context_include: tuple[str, ...],
+    no_workspace: bool,
+    tools_for_this_run: bool,
+) -> ResumePromptArgs:
+    """Select explicit CLI choices; environment values must not change a resume.
+
+    With -m, -w, --agent-path, another --system, context, profile or tools,
+    chat() appends a replacement prompt, from this run's choices or else the
+    recorded ones. GPTME_PROMPT_SYSTEM, GPTME_NO_WORKSPACE and GPTME_CONTEXT
+    don't count: the environment never changes a resumed conversation for good.
+    Repeating the profile already saved with the conversation is not a new
+    tool choice.
+    """
+    from click.core import ParameterSource
+
+    from ..config import get_config  # fmt: skip
+
+    def command_line(param: str) -> bool:
+        return ctx.get_parameter_source(param) == ParameterSource.COMMANDLINE
+
+    system_given = command_line("prompt_system")
+    context_given = command_line("context_include") or command_line("no_workspace")
+    profile_given = (
+        ctx.params.get("agent_profile") if command_line("agent_profile") else None
+    )
+    saved_profile = get_config()._cli_resume_saved_profile
+    tools_changed = get_config()._cli_resume_tools_changed
+    return ResumePromptArgs(
+        system_prompt if system_given else None,
+        *(
+            context_selection(context_include, no_workspace)
+            if context_given
+            else (None, None)
+        ),
+        tools_given=not tools_for_this_run
+        and (
+            command_line("tool_allowlist")
+            or tools_changed
+            or profile_given is not None
+            and profile_given != saved_profile
+        ),
+        tools_from_setting=tools_changed
+        and not command_line("tool_allowlist")
+        and profile_given is None,
+        tools_for_this_run=tools_for_this_run,
+        profile_given=profile_given,
+        context_given=context_given,
+    )
 
 
 def stamp_prompt_args(
@@ -39,9 +117,18 @@ def stamp_prompt_args(
     if not messages or args == ResumePromptArgs():
         return messages
     first = messages[0]
+    prompt_args = asdict(args)
+    for about_the_run in (
+        "tools_given",
+        "tools_from_setting",
+        "tools_for_this_run",
+        "profile_given",
+        "context_given",
+    ):
+        del prompt_args[about_the_run]
     metadata: MessageMetadata = {
         **(first.metadata or {}),
-        "prompt_args": {**asdict(args), "source": "cli"},
+        "prompt_args": {**prompt_args, "source": "cli"},
     }
     return [first.replace(metadata=metadata), *messages[1:]]
 
@@ -119,6 +206,119 @@ def _prompt_is_stale(
     return fallback
 
 
+def _prompt_is_elsewhere(
+    log: "Iterable[Message]",
+    workspace: "Path | None",
+    agent: "Path | None",
+    *,
+    fallback: bool,
+) -> bool:
+    """Whether the newest startup prompt in ``log`` was made for another place.
+
+    ``-w`` and ``--agent-path`` change the workspace and agent whose files
+    (``AGENTS.md``, context_cmd, ...) the prompt carries. Where the prompt does
+    not name a workspace (from before the stamp, or made without one), the
+    saved config decides: ``fallback``.
+    """
+    from ..prompts import _stamp_path  # fmt: skip
+
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            prompt_workspace = meta.get("prompt_workspace")
+            if not prompt_workspace:
+                return fallback
+            return prompt_workspace != _stamp_path(workspace) or (
+                meta.get("prompt_agent") != _stamp_path(agent)
+            )
+    return fallback
+
+
+def _prompt_has_other_tools(
+    log: "Iterable[Message]", *, only_transient: bool = False
+) -> bool:
+    """Whether the newest startup prompt in ``log`` describes other tools than loaded.
+
+    A prompt from before the tools were stamped counts as another one.
+    """
+    from ..tools import get_tools  # fmt: skip
+
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            if only_transient and not meta.get("prompt_tools_transient"):
+                return False
+            return meta.get("prompt_tools") != sorted(t.name for t in get_tools())
+    return not only_transient
+
+
+def _prompt_names_its_tools(log: "Iterable[Message]") -> bool:
+    """Whether the newest startup prompt in ``log`` recorded the tools it had."""
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            return "prompt_tools" in meta
+    return False
+
+
+def _prompt_has_other_profile(
+    log: "Iterable[Message]", profile: str | None, *, saved_profile: str | None
+) -> bool:
+    """Whether the newest startup prompt in ``log`` was made with another profile.
+
+    A prompt from before the profile was stamped uses the profile saved with
+    the conversation. Repeating that one is not a change: the prompt has no
+    recorded ``--system``, and rebuilding it would drop that text.
+    """
+    for msg in reversed(list(log)):
+        meta = msg.metadata or {}
+        if "prompt_tool_format" in meta:
+            if "prompt_profile" in meta:
+                return meta.get("prompt_profile") != profile
+            return saved_profile != profile
+    return saved_profile != profile
+
+
+def _prompt_generation_is_incomplete(log: "Iterable[Message]") -> bool:
+    """Whether the newest replacement prompt was saved before all of it.
+
+    The first message carries ``prompt_generation_len``. Fewer messages than
+    that means an interrupt landed between them. A prompt from before the
+    length was recorded has no such key and is left alone.
+    """
+    messages = list(log)
+    latest: str | None = None
+    for msg in reversed(messages):
+        generation = (msg.metadata or {}).get("prompt_generation")
+        if generation:
+            latest = generation
+            break
+    if latest is None:
+        return False
+    count = 0
+    expected: int | None = None
+    for msg in messages:
+        meta = msg.metadata or {}
+        if meta.get("prompt_generation") != latest:
+            continue
+        count += 1
+        length = meta.get("prompt_generation_len")
+        if isinstance(length, int):
+            expected = length
+    return expected is not None and count < expected
+
+
+# Saved together by a resume that switches them, so restored together.
+_MODEL_FIELDS = ("model", "tool_format")
+_PROFILE_FIELDS = (
+    "agent_profile",
+    "tools",
+    "implicit_watch",
+    "profile_tool_spec",
+    "tools_before_profile",
+)
+
+
 def undo_unfinished_model_switch() -> None:
     """Put the saved chat config back if a ``-m`` switch never took effect.
 
@@ -127,27 +327,45 @@ def undo_unfinished_model_switch() -> None:
     doesn't work, and a retry would see no switch and keep the old prompt.
     """
     from ..config import ChatConfig, _config_var  # fmt: skip
+    from ..config.chat import chat_config_lock  # fmt: skip
+    from ..config.cli_setup import CONFIG_LOCK_TIMEOUT  # fmt: skip
 
     # Not get_config(): this also runs when the config file could not be read,
     # and loading it again would raise in place of the error already shown.
     config = _config_var.get()
     if config is None:
         return
-    before, config._cli_resume_undo = config._cli_resume_undo, None
-    if before is None or before._logdir is None or config.chat is None:
+    undo, config._cli_resume_undo = config._cli_resume_undo, None
+    if undo is None or config.chat is None:
+        return
+    before, written = undo
+    logdir = before._logdir
+    if logdir is None:
         return
     try:
-        saved = ChatConfig.from_logdir(before._logdir)
-        if saved.model != config.chat.model:
-            return  # someone else switched it since
-        saved.model, saved.tool_format = before.model, before.tool_format
-        saved.save()
+        # No other process saves between the comparison and the write.
+        with chat_config_lock(logdir, timeout=CONFIG_LOCK_TIMEOUT):
+            saved = ChatConfig.from_logdir(logdir)
+            # Put back only what is still as this run saved it: another process
+            # may have switched the model or profile since, and its choice stays.
+            restored = False
+            for fields in (_MODEL_FIELDS, _PROFILE_FIELDS):
+                # A key that save() leaves out has the field's default.
+                ours = {f: written.get(f, getattr(ChatConfig, f)) for f in fields}
+                if any(getattr(before, f) != ours[f] for f in fields) and all(
+                    getattr(saved, f) == ours[f] for f in fields
+                ):
+                    for f in fields:
+                        setattr(saved, f, getattr(before, f))
+                    restored = True
+            if restored:
+                saved.save()
     except (OSError, ValueError) as e:
         logger.warning("Could not restore the conversation's model: %s", e)
 
 
 def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) -> None:
-    """Append a replacement prompt when ``-m`` switched an existing conversation."""
+    """Append a replacement prompt when this run's flags ask for another one."""
     from ..config import get_config  # fmt: skip
     from ..prompts import _full_model_name  # fmt: skip
     from .llm import _replacement_prompt  # fmt: skip
@@ -159,18 +377,92 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
     # Used once: a nested chat() in this process must not see it.
     config._cli_resume_prompt = None
     # A log from before the stamps may hold a custom --system nobody recorded.
-    # Replace its prompt only when the tool format changed and it has to go.
+    # Keep it unless the format changed or an explicit prompt/tool choice replaces it.
     saved_format = config._cli_resume_saved_format
     fallback = bool(changed) and saved_format != tool_format
     # Without -m the saved config already holds any model a failed earlier start
     # persisted, so the stamp check still catches the stale prompt on a retry.
     full_model = _full_model_name(model or config.chat.model)
-    if not _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback):
-        # The prompt choice main() acted on: --system, else gptme.toml [prompt] system.
-        project = config.project
-        if (args.system_prompt or (project.system if project else None)) == (
-            "full-noexamples"
+    # Repeating the recorded --system changes nothing. One that was never recorded
+    # replaces the prompt once: gptme.toml may have changed since, so its value
+    # does not tell which prompt the conversation has.
+    saved = saved_prompt_args(manager.log, chat_system_prompt=config.chat.system_prompt)
+    other_system = (
+        bool(args.system_prompt) and args.system_prompt != saved.system_prompt
+    )
+    other_context = args.context_given and (
+        (args.context_mode, args.context_include)
+        != (saved.context_mode, saved.context_include)
+    )
+    # A prompt made under a run-only tool override is replaced even when this
+    # run chose no tools: the saved tools are back.
+    other_tools = _prompt_has_other_tools(
+        manager.log, only_transient=not args.tools_given
+    )
+    # A previous process may have saved the profile before publishing its prompt.
+    # Compare persistent state even on a plain resume; environment profiles remain
+    # run-only and must not replace the persistent prompt.
+    other_profile = _prompt_has_other_profile(
+        manager.log,
+        args.profile_given or config.chat.agent_profile,
+        saved_profile=config._cli_resume_saved_profile,
+    )
+    stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
+    incomplete = _prompt_generation_is_incomplete(manager.log)
+    # -w or --agent-path: the prompt carries the old workspace's or agent's files.
+    elsewhere = _prompt_is_elsewhere(
+        manager.log,
+        config.chat.workspace,
+        config.chat.agent,
+        fallback=bool(config._cli_resume_place_changed),
+    )
+    if not any("prompt_tool_format" in (m.metadata or {}) for m in manager.log):
+        # Don't drop a custom --system nobody recorded just because the place moved.
+        if elsewhere and not (
+            stale
+            or incomplete
+            or other_system
+            or other_context
+            or other_tools
+            or other_profile
         ):
+            logger.warning(
+                "This conversation is from an older gptme, so its system prompt is "
+                "kept: the model is not given the instructions of the new workspace "
+                "or agent. To load them, resume with --system full."
+            )
+        elsewhere = False
+    if (
+        other_tools
+        and args.tools_from_setting
+        and not _prompt_names_its_tools(manager.log)
+    ):
+        # Nor because of a setting: nobody asked for another prompt.
+        other_tools = False
+        if not (
+            stale
+            or incomplete
+            or other_system
+            or other_context
+            or other_profile
+            or elsewhere
+        ):
+            logger.warning(
+                "This conversation is from an older gptme, so its system prompt is "
+                "kept: it may describe other tools than TOOL_ALLOWLIST now allows. "
+                "To replace it, resume with --system full."
+            )
+    if not (
+        other_system
+        or other_context
+        or other_tools
+        or other_profile
+        or elsewhere
+        or stale
+        or incomplete
+    ):
+        project = config.project
+        if not args.system_prompt and project and project.system == "full-noexamples":
             logger.warning(
                 "System prompt full-noexamples has no effect when resuming an "
                 "existing conversation; the persisted system prompt is kept unchanged"
@@ -179,15 +471,154 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         return
     # The live chat config carries this run's modes; the saved one is the
     # conversation's original, so a headless run would get an interactive prompt.
-    for msg in _replacement_prompt(
-        config.chat,
-        model=full_model,
-        tool_format=tool_format,  # type: ignore[arg-type]
-        previous_messages=manager.log,
-        system_prompt=args.system_prompt,
-        context_mode=args.context_mode,
-        context_include=args.context_include,
-    ):
+    messages = list(
+        _replacement_prompt(
+            config.chat,
+            model=full_model,
+            tool_format=tool_format,  # type: ignore[arg-type]
+            previous_messages=manager.log,
+            system_prompt=args.system_prompt,
+            context_mode=args.context_mode,
+            context_include=args.context_include,
+        )
+    )
+    if messages:
+        messages[0] = messages[0].replace(
+            metadata={
+                **(messages[0].metadata or {}),
+                "prompt_generation_len": len(messages),
+            }
+        )
+    for msg in messages:
+        if args.tools_for_this_run and "prompt_tool_format" in (msg.metadata or {}):
+            msg = msg.replace(
+                metadata={**(msg.metadata or {}), "prompt_tools_transient": True}
+            )
         manager.append(msg)
-    # Both the saved config and the prompt are for the new model now.
-    get_config()._cli_resume_undo = None
+        # The first message carries the prompt's model, tools and profile. From here
+        # on the saved config belongs to it: an interrupt must not undo only that.
+        get_config()._cli_resume_undo = None
+
+
+def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message":
+    """Name the profile section of the startup prompt that ``msg`` replaces.
+
+    Only a section stamped as ``prompt_profile_text`` counts. Text that merely
+    looks like one, in a custom ``--system``, is the user's own and stays.
+    """
+    if (msg.metadata or {}).get("resume_key") != "agent_profile":
+        return msg
+    for prompt in reversed(list(log)):
+        meta = prompt.metadata or {}
+        if "prompt_tool_format" in meta:
+            text = meta.get("prompt_profile_text")
+            if not text or text == msg.content:
+                return msg
+            return msg.replace(
+                metadata={**(msg.metadata or {}), "resume_replaces": text}
+            )
+    return msg
+
+
+def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
+    """Return the leading contiguous run of system messages."""
+    leading: list[Message] = []
+    for msg in msgs:
+        if msg.role != "system":
+            break
+        leading.append(msg)
+    return leading
+
+
+def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> None:
+    """Append prompt messages that must take effect when resuming an existing log.
+
+    ``initial_msgs`` only seeds a *new* log — ``LogManager.load`` keeps the
+    persisted history when one exists — so a message meant to be (re-)applied on
+    resume (e.g. an agent profile) would be discarded.
+
+    Messages are keyed by ``resume_key`` metadata, never by content substring:
+    substring matching over the whole log let any user or assistant message that
+    merely quoted the marker suppress the prompt, and a profile edit kept the
+    stale copy.  A message already embedded in the persisted startup prompt is
+    left alone — re-applying it would duplicate the profile captured at
+    conversation creation.
+
+    The message is appended (preserving chronology and dual-writing to any
+    restored compacted view), and ``prepare_messages`` hoists the newest message
+    per key into the leading system block so it keeps system authority.
+    """
+    from ..message import is_other_run_msg  # fmt: skip
+
+    if not resume_msgs:
+        return
+
+    for msg in resume_msgs:
+        key = msg.metadata.get("resume_key") if msg.metadata else None
+        content = msg.content if isinstance(msg.content, str) else ""
+        msg = with_replaced_section(manager.log, msg)
+        replaces = (msg.metadata or {}).get("resume_replaces")
+
+        latest = next(
+            (
+                m
+                for m in reversed(list(manager.log))
+                if key
+                and m.metadata
+                and m.metadata.get("resume_key") == key
+                and not is_other_run_msg(m)
+            ),
+            None,
+        )
+        if latest is not None and latest.content == content:
+            if replaces == (latest.metadata or {}).get("resume_replaces"):
+                continue
+        # Nothing of its own to say: needed only where an earlier one still applies.
+        only_replaces = (msg.metadata or {}).get("resume_only_replaces")
+        if only_replaces and latest is None and not replaces:
+            continue
+
+        # Already part of the persisted startup prompt (exact match only)?
+        # Substring matching is intentionally avoided: a profile edit that
+        # shortens the system_prompt to text contained in the old startup
+        # prompt would never be re-applied, silently leaving a stale profile
+        # in effect.  Embedded copies (profile text inside a larger block) are
+        # stripped by _hoist_resume_msgs so the provider receives only the
+        # newest standalone copy; here we only skip appending when the startup
+        # message IS the profile exactly, meaning the profile was already
+        # captured at conversation creation and has not changed.
+        if content and any(
+            isinstance(m.content, str) and m.content == content
+            for m in _leading_system_messages(manager.log)
+        ):
+            continue
+
+        manager.append(msg)
+
+
+def profile_resume_message(profile: "Profile", *, this_run_only: bool) -> "Message":
+    """The resume message that applies ``profile``'s instructions.
+
+    The saved log has no profile message when the conversation started without a
+    profile, or in an older version. ``resume_key`` makes applying it idempotent
+    across resumes, without looking at the text of other messages.
+
+    ``resume_key`` replaces an earlier profile's message, so a profile without a
+    prompt of its own still ends the previous one's. ``run_scope`` keeps one that
+    only this run selected (``GPTME_AGENT_PROFILE``) out of later runs.
+    """
+    from ..message import RUN_SCOPE, Message
+
+    metadata: MessageMetadata = {"resume_key": "agent_profile"}
+    if not profile.system_prompt:
+        metadata["resume_only_replaces"] = True
+    if this_run_only:
+        metadata["run_scope"] = RUN_SCOPE
+    return Message(
+        "system",
+        f"# Agent Profile: {profile.name}\n\n"
+        + (profile.system_prompt or "This profile adds no instructions."),
+        hide=True,
+        pinned=True,
+        metadata=metadata,
+    )

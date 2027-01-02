@@ -14,6 +14,7 @@ Usage:
 """
 
 import logging
+import re
 import shlex
 import sys
 import time
@@ -460,6 +461,25 @@ def install_cmd(name: str | None, workspace: str | None, schedule: str):
         )
         sys.exit(1)
 
+    # It becomes part of a file name; systemd allows few other characters
+    systemd = detect_service_manager() == "systemd"
+    if not re.fullmatch(r"[A-Za-z0-9:_.@-]+" if systemd else r"[^/]+", agent_name):
+        click.echo(f"❌ '{agent_name}' can't be the name of a service")
+        click.echo("   Choose one without spaces or slashes: --name my-agent")
+        sys.exit(1)
+
+    # Two workspaces can have the same folder name. The second would take over the
+    # first one's schedule. One that was moved may be installed again.
+    current = manager.launcher(agent_name)
+    if current and current[0].exists() and current[0].resolve() != ws_path:
+        click.echo(
+            f"❌ Agent '{agent_name}' is already installed for another workspace:"
+        )
+        click.echo(f"   {current[0]}")
+        click.echo("   Choose another name for this one with --name, or first run")
+        click.echo(f"   gptme-agent uninstall {agent_name}")
+        sys.exit(1)
+
     click.echo(f"📦 Installing agent '{agent_name}'")
     click.echo(f"   Workspace: {ws_path}")
     click.echo(f"   Schedule: {schedule}")
@@ -494,6 +514,10 @@ def uninstall_cmd(name: str, yes: bool):
     manager = get_service_manager()
     if not manager:
         click.echo("❌ No supported service manager found")
+        sys.exit(1)
+
+    if manager.status(name) is None and name not in manager.list_agents():
+        click.echo(f"❌ No agent '{name}' is installed (see: gptme-agent list)")
         sys.exit(1)
 
     if not yes:
@@ -745,9 +769,11 @@ def doctor_cmd(path: str | None, fix: bool):
     report = run_doctor(workspace, fix=fix)
 
     for result in report.results:
-        # Determine section from check name
         color = {"pass": "green", "warn": "yellow", "fail": "red"}[result.status]
-        click.echo(click.style(f"  {result.emoji} ", fg=color) + result.message)
+        click.echo(
+            click.style(f"  {result.emoji} ", fg=color)
+            + f"{result.name}: {result.message}"
+        )
 
     click.echo()
     summary_parts = [click.style(f"{report.passes} passed", fg="green")]

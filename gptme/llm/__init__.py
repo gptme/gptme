@@ -35,6 +35,7 @@ from ..util.unrun_results import (
     cut_while_streaming,
 )
 from ._tool_break import ToolBreakGate
+from .dsml import new_dsml_call_lines, normalize_dsml_tool_calls
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -50,6 +51,7 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+from .utils import encodable_messages
 
 if TYPE_CHECKING:
     from .recovery import EmptyStreamError as EmptyStreamError
@@ -71,7 +73,10 @@ def _tooluse_break_check_char(char: str) -> bool:
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
-    """Drain the generator after a break_on_tooluse to capture message_delta.
+    """Drain the generator after the reply was ended early, to capture message_delta.
+
+    The reply ends early at a tool call (break_on_tooluse) or before a tool
+    result that the model wrote itself.
 
     When break_on_tooluse fires before message_delta, the output tokens and
     cost ($0.0000) are lost from the per-step breakdown.  Draining the
@@ -80,7 +85,11 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
 
     This is safe because after the tool-use break, we discard the drained
     content — it's only the side-effects (metadata capture) we care about.
+    For the same reason a connection lost here doesn't cost the reply: nothing
+    in the lost part could have changed it (gptme/gptme#8018).
     """
+    from .recovery import stream_tail_lost
+
     discarded = 0
     try:
         while True:
@@ -94,6 +103,14 @@ def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
         # breakdown shows accurate output tokens and cost.
         if e.value:
             stream.metadata = e.value
+    except Exception as e:
+        if not stream_tail_lost(e):
+            raise
+        logger.warning(
+            "Connection lost after the end of the reply (%s); keeping the reply."
+            " Its token count may be incomplete.",
+            type(e).__name__,
+        )
     if discarded:
         logger.debug("Drained %d chunks after tool-use break", discarded)
 
@@ -113,7 +130,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
-    "grok-subscription": "grok-subscription/grok-4.6",
+    "grok-subscription": "grok-subscription/grok-4.7",
     "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }
@@ -624,6 +641,7 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    response = normalize_dsml_tool_calls(response, model=model)
     if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
         if cut_marker(cut) == REMOVED_MARKER:
@@ -723,6 +741,7 @@ def _chat_complete(
 ) -> tuple[str, MessageMetadata | None]:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -898,6 +917,7 @@ def _stream(
 ) -> _StreamWithMetadata:
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError(f"max_tokens must be a positive integer, got {max_tokens}")
+    messages = encodable_messages(messages)
     max_tokens_explicit = _max_tokens_is_explicit(model, max_tokens)
     max_tokens = _resolve_max_tokens(model, max_tokens)
     provider = get_provider_from_model(model)
@@ -1345,6 +1365,15 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        before_normalize = output
+        output = normalize_dsml_tool_calls(output, get_tool_format(), model=model)
+        if output != before_normalize:
+            added = new_dsml_call_lines(before_normalize, output)
+            if added:
+                if display_enabled:
+                    _display_normal(f"\n{added}\n")
+                if emit_active:
+                    _emit_chunk(f"\n{added}\n")
         if not invented and (cut := cut_invented_result(output, messages)) is not None:
             output, invented = cut, True
         if invented:
@@ -1361,6 +1390,15 @@ def _reply_stream(
             _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR,
             bool(output) and (display_enabled or emit_active),
         )
+        from ._degeneration import DegenerationDetected
+        from .partial_reply import attach_partial_reply, partial_reply
+
+        # Only for a failed reply, not for a fault in our own code. Degenerate
+        # text is not worth keeping, and could derail the next reply.
+        if is_llm_reply_error(exc) and not isinstance(exc, DegenerationDetected):
+            attach_partial_reply(
+                exc, partial_reply(output, get_tool_format(), stream.metadata)
+            )
         raise
     except KeyboardInterrupt as interrupt:
         from .partial_reply import attach_partial_reply, partial_reply
@@ -1469,9 +1507,9 @@ def _reply_stream(
 
 
 @trace_function(name="llm.summarize", attributes={"component": "llm"})
-def _summarize_str(content: str) -> str:
+def _summarize_str(content: str, max_tokens: int | None = None) -> str:
     """
-    Summarizes a long text using a LLM.
+    Summarizes a long text using a LLM, with an answer of up to ``max_tokens``.
 
     To summarize messages or the conversation log,
     use `gptme.tools.summarize` instead (which wraps this).
@@ -1493,7 +1531,17 @@ def _summarize_str(content: str) -> str:
             f"Cannot summarize more than {model.context} tokens, got {len_tokens(messages, model.model)}"
         )
 
-    summary, metadata = _chat_complete(messages, model.full, None)
+    try:
+        summary, metadata = _chat_complete(
+            messages, model.full, None, max_tokens=max_tokens
+        )
+    except Exception as e:
+        from .credential_errors import tag_provider  # fmt: skip
+
+        # As reply() does, so that describe_provider_failure() can explain it.
+        mark_llm_reply_origin(e)
+        tag_provider(e, model.full)
+        raise
     if metadata and metadata.get("incomplete"):
         raise RuntimeError(
             "Summarization was cut off at the output token limit; retry with "
@@ -1508,8 +1556,12 @@ def _summarize_str(content: str) -> str:
     return summary
 
 
-def summarize(msg: str | Message | list[Message]) -> Message:
-    """Uses a cheap LLM to summarize long outputs."""
+def summarize(msg: str | Message | list[Message], *, whole: bool = False) -> Message:
+    """Uses a cheap LLM to summarize long outputs.
+
+    Reads only the first and last 400 words of a long one, or with ``whole`` as
+    much as fits the model.
+    """
     # construct plaintext from message(s)
     if isinstance(msg, str):
         content = msg
@@ -1521,11 +1573,41 @@ def summarize(msg: str | Message | list[Message]) -> Message:
         # (which deliberately omits content already streamed live).
         content = "\n".join(format_msgs(msg, terminal_projection=False))
 
-    summary = _summarize_helper(content)
+    summary = _summarize_whole(content) if whole else _summarize_helper(content)
 
     # construct message from summary
     content = f"Here's a summary of the conversation:\n{summary}"
     return Message(role="system", content=content)
+
+
+def _summarize_whole(s: str) -> str:
+    """Summarize all of ``s``; if it is too long for the model, say what was left out."""
+    model = get_default_model_summary()
+    left_out = False
+    max_tokens = None
+    if model:
+        # The rest is for the answer, and for models that count more tokens than we do.
+        # Some providers refuse a request when the answer's reserve doesn't fit too.
+        answer = _resolve_max_tokens(model.full, None)
+        limit = min(model.context * 3 // 4, model.context - (answer or 0) - 1000)
+        floor = max(model.context // 8, 50)
+        if limit < floor:
+            # The default answer leaves less than a useful amount of room for the
+            # input: read the floor and ask for a shorter answer, so that both fit.
+            limit = floor
+            if answer is not None:
+                max_tokens = max(model.context - limit - 1000, 256)
+        while (tokens := len_tokens(s, model.model)) > limit:
+            left_out = True
+            keep = max(0, int(len(s) * limit / tokens * 0.48) - 5)
+            s = f"{s[:keep]}\n\n[...]\n\n{s[len(s) - keep :]}"
+    summary = _summarize_str(s, max_tokens=max_tokens)
+    if left_out:
+        summary += (
+            "\n\n(Only the start and the end were read: the whole is too long "
+            "for the model.)"
+        )
+    return summary
 
 
 @lru_cache(maxsize=128)

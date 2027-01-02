@@ -175,7 +175,7 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
 
     Example:
 
-    \\b
+    \b
         gptme-util memory search "review"
         gptme-util memory search "deploy" --type project --json
     """
@@ -789,7 +789,7 @@ def memory_migrate_knowledge_jsonl(
 
     Example:
 
-    \\b
+    \b
         gptme-util memory migrate-knowledge-jsonl --dry-run
         gptme-util memory migrate-knowledge-jsonl --scope user
     """
@@ -999,7 +999,14 @@ def memory_index(scope: str | None, write: bool, check: bool, budget: int | None
     try:
         if check:
             ok = store.check_index(scope, budget=budget)
-            click.echo(f"{store.index_path(scope)}: {'up to date' if ok else 'DRIFT'}")
+            path = store.index_path(scope)
+            if not ok:
+                state = "DRIFT"
+            elif path.exists():
+                state = "up to date"
+            else:
+                state = "no memories yet"
+            click.echo(f"{path}: {state}")
             sys.exit(0 if ok else 1)
         if write:
             path = store.write_index(scope, budget=budget)
@@ -1049,7 +1056,7 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
 
     Example:
 
-    \\b
+    \b
         gptme-util memory export --view cc > path/to/MEMORY.md
         gptme-util memory export --view codex >> AGENTS.md
     """

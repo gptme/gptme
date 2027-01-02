@@ -657,12 +657,29 @@ def _setup_custom_provider(
     )
     console.print()
 
-    name = Prompt.ask("Provider name", default="custom").strip()
+    # An answer that can't work is asked again: once saved, it would only fail at
+    # the first message.
+    while True:
+        name = Prompt.ask("Provider name", default="custom").strip()
+        if not name:
+            problem = "Enter a name."
+        elif "/" in name:
+            problem = "The name can't contain '/': models are written name/model."
+        elif name in PROVIDERS:
+            problem = f"'{name}' is a built-in provider. Use a different name."
+        else:
+            break
+        console.print(f"[red]{escape(problem)}[/red]")
     existing = next((p for p in get_config().user.providers if p.name == name), None)
-    base_url = Prompt.ask(
-        "Base URL",
-        default=existing.base_url if existing else "https://api.example.com/v1",
-    ).strip()
+    while True:
+        base_url = Prompt.ask(
+            "Base URL" if existing else "Base URL (e.g. http://localhost:11434/v1)",
+            default=existing.base_url if existing else "",
+            show_default=existing is not None,
+        ).strip()
+        if base_url.lower().startswith(("http://", "https://")):
+            break
+        console.print("[red]The base URL must start with http:// or https://.[/red]")
     api_key = Prompt.ask(
         "API key (leave blank to keep existing key)"
         if existing

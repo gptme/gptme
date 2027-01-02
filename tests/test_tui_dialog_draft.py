@@ -24,6 +24,7 @@ from gptme.logmanager import LogManager
 from gptme.tui.app import (
     ChatInput,
     ConfirmScreen,
+    DialogScreen,
     ElicitScreen,
     GptmeApp,
     UrlConfirmScreen,
@@ -266,6 +267,24 @@ async def test_enter_queues_the_message_and_letters_still_answer_nothing(app):
         await pilot.pause()
         assert app.query_one("#input", ChatInput).text == "and"
         answered.assert_not_called()
+        app.generating = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", DIALOGS)
+async def test_ctrl_c_just_before_a_dialog_opens_closes_it(app, kind):
+    """It was closed before it was built, which ended the whole app."""
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press(*"please ")
+        app.generating = True
+        answered = Mock()
+        app.post_message(events.Key("ctrl+c", None))
+        app.push_screen(DIALOGS[kind](), answered)
+        await pilot.pause()
+        answered.assert_called_once()
+        assert not isinstance(app.screen, DialogScreen)
+        assert app.query_one("#input", ChatInput).text == "please "
         app.generating = False
 
 

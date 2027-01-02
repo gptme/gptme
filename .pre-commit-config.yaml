@@ -55,6 +55,15 @@ repos:
     entry: 'ToolUse\("python"'
     language: pygrep
     types: [python]
+  # `gptme.chat` is a module and also the chat function that gptme/__init__.py
+  # exports. After anything used `gptme.chat(...)` or `from gptme import chat`,
+  # the text form finds the function, so such a test fails or passes by test order.
+  - id: no-patch-gptme-chat-by-name
+    name: Patch importlib.import_module("gptme.chat"), not the text "gptme.chat.x"
+    entry: ^[^#\n]*(setattr|delattr|patch)\(\s*["']gptme\.chat\.
+    language: pygrep
+    args: [--multiline]
+    files: ^(tests|packages/.*/tests)/.*\.py$
   - id: check-text-encoding
     name: Reject read_text/write_text calls without an encoding
     description: ruff PLW1514 only reports receivers it can infer to be a Path; this catches the rest by method name

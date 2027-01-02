@@ -638,11 +638,15 @@ def resolve_tool_allowlist_spec(
     interactive: bool,
     include_mcp: bool = True,
     strict: bool = True,
+    default_tools: list[str] | None = None,
 ) -> tuple[list[str], bool]:
     """Expand a ``--tools`` / saved relative spec into concrete names.
 
     ``strict=False`` skips a default tool whose companion cannot load, like
     ``get_toolchain(None, strict=False)``; ``init_tools`` uses it.
+
+    ``default_tools`` supplies defaults already discovered by a caller; otherwise
+    they come from the current toolchain.
 
     Returns ``(names, implicit_watch)``. ``implicit_watch`` is True only when
     this run added ``watch`` as an interactive default, not when the spec
@@ -650,14 +654,18 @@ def resolve_tool_allowlist_spec(
     expansion in memory.
     """
     implicit_watch = False
-    if spec.startswith("+"):
-        additional_tools = [
-            tool.strip() for tool in spec[1:].split(",") if tool.strip()
-        ]
+    if spec.startswith("-"):
+        reject_excluded_presets(list(relative_spec_exclusions(spec)))
+    if spec.startswith(("+", "-")) and default_tools is None:
         default_tools = [
             tool.name
             for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
         ]
+    if spec.startswith("+"):
+        additional_tools = [
+            tool.strip() for tool in spec[1:].split(",") if tool.strip()
+        ]
+        assert default_tools is not None
         resolved = default_tools.copy()
         for tool in additional_tools:
             if tool not in resolved:
@@ -676,11 +684,7 @@ def resolve_tool_allowlist_spec(
         return resolved, implicit_watch
     if spec.startswith("-"):
         excluded_tools = list(relative_spec_exclusions(spec))
-        reject_excluded_presets(excluded_tools)
-        default_tools = [
-            tool.name
-            for tool in get_toolchain(None, strict=strict, include_mcp=include_mcp)
-        ]
+        assert default_tools is not None
         interactive_tools = interactive_default_tools(
             default_tools, include_mcp=include_mcp
         )
@@ -694,9 +698,11 @@ def resolve_tool_allowlist_spec(
             if t not in default_tools + interactive_tools
             and t not in TOOL_PRESETS
             and t != "complete"
+            and not is_mcp_allowlist_entry(t)
         ]
-        # Without MCP discovery an excluded MCP tool is missing here too.
-        if non_default and include_mcp:
+        # An absent MCP-qualified name can belong to an offline server. Local
+        # typos still warn, even when MCP discovery was deliberately skipped.
+        if non_default:
             logger.warning(
                 "Tool(s) %s are not in the default toolset and cannot be excluded",
                 ", ".join(non_default),
@@ -751,8 +757,10 @@ def init_tools(
 
     ``read_only`` (set for a read-only agent profile) removes functions that
     act outside the workspace, such as peer messaging; see
-    ``restrict_tools_for_read_only``. Once enabled, the restriction persists
-    across reinitialization until ``clear_tools()`` starts a fresh session.
+    ``restrict_tools_for_read_only``. The profile saved in the current chat
+    config is always applied, so that every frontend (server, TUI) keeps it.
+    Once enabled, the restriction persists across reinitialization until
+    ``clear_tools()`` starts a fresh session.
 
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
@@ -764,6 +772,7 @@ def init_tools(
     current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
+    from ..profiles import is_read_only_profile  # fmt: skip
 
     with _tools_init_lock:
         loaded_tools = _get_loaded_tools()
@@ -835,7 +844,9 @@ def init_tools(
         # The permission boundary keeps skipped names: a tool that becomes
         # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
-        if read_only:
+        if read_only or (
+            config.chat is not None and is_read_only_profile(config.chat.agent_profile)
+        ):
             _read_only_session_var.set(True)
 
         if allowlist and saved_tools:

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import httpx2
+import openai
 import pytest
 
 pytest.importorskip("textual")
@@ -246,6 +248,28 @@ async def test_failed_side_command_is_reported(tmp_path, manager):
         with patch("gptme.tui.app.run_side_command", side_effect=OSError("offline")):
             await submit(app, pilot, "/btw hi")
             await wait_for(pilot, lambda: "Command failed: offline" in infos(app))
+
+
+@pytest.mark.asyncio
+async def test_refused_key_in_a_command_is_explained(tmp_path, manager):
+    refused = openai.AuthenticationError(
+        "User not found",
+        response=httpx2.Response(401, request=httpx2.Request("POST", "http://x")),
+        body=None,
+    )
+    model = get_model("openrouter/some/model")
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        with (
+            patch("gptme.llm.get_default_model_summary", return_value=model),
+            patch("gptme.llm._chat_complete", side_effect=refused),
+        ):
+            await submit(app, pilot, "/summarize")
+            await wait_for(
+                pilot,
+                lambda: "Command failed: openrouter rejected the API key" in infos(app),
+            )
 
 
 @pytest.mark.asyncio

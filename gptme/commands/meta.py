@@ -57,7 +57,7 @@ action_descriptions: dict[Actions, str] = {
     "summarize": "Summarize the conversation",
     "btw": "Ask a side question without saving it: /btw <question>",
     "replay": "Replay tool operations",
-    "export": "Export conversation as HTML",
+    "export": "Export conversation as HTML, Markdown or JSONL",
     "model": "Show or switch the current model",
     "models": "List available models",
     "tokens": "Show token usage and costs (alias: /cost)",

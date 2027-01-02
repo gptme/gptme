@@ -12,7 +12,12 @@ from pathlib import Path
 from ..dirs import get_workspace
 from ..memory import MemoryEntry, MemoryRoot, MemoryStore, slugify, update_index_line
 from ..memory.roots import SCOPES, MemoryLookupError, is_chat_folder
-from ..memory.schema import DISGUISED_NAME_RE, TYPE_ORDER, MemoryParseError
+from ..memory.schema import (
+    DISGUISED_NAME_RE,
+    TYPE_ORDER,
+    MemoryParseError,
+    parse_entry,
+)
 from ..memory.schema import printable as _show
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
@@ -81,8 +86,21 @@ def _printable(text: str) -> str:
 
 
 def _save_prompt(name: str, scope: str, target: Path) -> str:
-    """Confirmation text for a save; the name comes from the model."""
-    return _printable(f"Save memory '{name}' (scope: {scope}) to `{target}`?")
+    """Confirmation text for a save; the name comes from the model.
+
+    A save under a name in use drops the earlier text, so the question says so.
+    """
+    if not target.is_file():
+        return _printable(f"Save memory '{name}' (scope: {scope}) to `{target}`?")
+    question = f"Replace memory '{name}' (scope: {scope}) at `{target}`?"
+    try:
+        current = parse_entry(target, scope=scope).description
+    except (OSError, ValueError, MemoryParseError):
+        current = ""
+    if current:
+        short = current if len(current) <= 200 else current[:200].rstrip() + "…"
+        question += f" It now says: {short}"
+    return _printable(question)
 
 
 # Kept as module-level names for callers and tests; the implementation lives
@@ -282,8 +300,6 @@ def execute_memory(
         else:
             selected = MemoryStore.from_workspace(workspace).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
-        # The file a legacy name already lives in, not the one it would get now.
-        target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
         error = f"Error selecting memory scope: {e}"
         scopes = (
@@ -307,6 +323,12 @@ def execute_memory(
                 )
         yield Message("system", _printable(error))
         return
+    try:
+        # The file a legacy name already lives in, not the one it would get now.
+        target_path = MemoryStore([root]).destination(name, root.scope)
+    except (OSError, ValueError) as e:
+        yield Message("system", _printable(f"Error saving memory '{name}': {e}"))
+        return
 
     def _get_path(
         _code: str | None,
@@ -315,20 +337,17 @@ def execute_memory(
     ) -> Path:
         return target_path
 
-    # Retain the destination in the transcript as well as confirmation metadata.
-    # Native calls buffer this message, so it cannot substitute for preview_header.
-    prompt = _save_prompt(name, root.scope, target_path)
-    yield Message("system", prompt)
-
     def _do_save(
         save_content: str, path: Path | None
     ) -> Generator[Message, None, None]:
         try:
+            replaced = target_path.is_file()
             file_path = _save_to_root(name, save_content, root, type=type_)
             yield Message(
                 "system",
                 _printable(
-                    f"Memory '{name}' saved (scope: {root.scope}) to `{file_path}`."
+                    f"Memory '{name}' saved (scope: {root.scope}) to `{file_path}`"
+                    + (" (overwritten)." if replaced else ".")
                 ),
             )
         except (OSError, ValueError, MemoryParseError) as e:
@@ -340,7 +359,8 @@ def execute_memory(
         kwargs,
         execute_fn=_do_save,
         get_path_fn=_get_path,
-        preview_header=prompt,
+        # The question belongs to the confirmation; the result names the path again.
+        preview_header=_save_prompt(name, root.scope, target_path),
         preview_lang="markdown",
     )
 

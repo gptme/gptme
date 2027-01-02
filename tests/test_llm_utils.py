@@ -419,6 +419,31 @@ class TestProcessImageFile:
         assert isinstance(pixel, tuple)
         assert min(pixel) > 240
 
+    def test_large_palette_png_with_alpha_gets_a_white_background(self, tmp_path):
+        """A palette can carry the transparency (pngquant writes such files)."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        img_file = tmp_path / "quantized.png"
+        # Colour 0 is transparent black. Another colour needs partial alpha: Pillow
+        # reports a single transparent colour in another way.
+        img = Image.effect_noise((900, 900), 100).convert("P")
+        img.putpalette([0, 0, 0] + [128, 0, 0] * 255)
+        img.paste(0, (0, 0, 450, 900))
+        img.save(img_file, transparency=bytes([0, 128] + [255] * 254))
+        limit_mb = 0.2
+        assert img_file.stat().st_size > limit_mb * 1024 * 1024
+
+        result = process_image_file(str(img_file), [], max_size_mb=limit_mb)
+
+        assert result is not None
+        with Image.open(io.BytesIO(base64.b64decode(result[0]))) as sent:
+            pixel = sent.getpixel((sent.width // 8, sent.height // 2))
+        assert isinstance(pixel, tuple)
+        assert min(pixel) > 240
+
     def test_large_16_bit_scan_keeps_its_greys(self, tmp_path):
         """16-bit greyscale must not be clipped to a blank white picture."""
         import base64

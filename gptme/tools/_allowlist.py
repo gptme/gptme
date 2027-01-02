@@ -235,6 +235,144 @@ def expand_tool_allowlist_presets(allowlist: list[str] | None) -> list[str] | No
     return list(TOOL_PRESETS[presets[0]])
 
 
+def apply_spec_to_profile_tools(
+    spec: str | None, profile_tools: list[str], *, saved: bool = False
+) -> str | None:
+    """Resolve a ``+a``/``-a`` spec against a profile's tools.
+
+    With ``saved`` the tools come from a conversation, where ``-a,b`` excludes
+    both names; in a profile's own list that is an error.
+
+    Raises:
+        ValueError: if the profile's list is invalid, or an exclusion cannot be
+            applied without a surviving selector potentially re-adding the tool.
+    """
+    selector = relative_tool_selector(profile_tools) if saved else None
+    parsed = selector or parse_tool_specs(profile_tools)
+    if parsed is None and profile_tools:
+        return spec  # a lone sign: the defaults
+    # Returning '' for an empty profile means no tools, not defaults (None).
+    base = parsed or ""
+    # parse_tool_specs deliberately treats a bare '+' as a no-op.
+    if spec is None:
+        return base
+    added = relative_spec_additions(spec)
+    excluded = relative_spec_exclusions(spec)
+    if base.startswith(("+", "-")):
+        return _compose_relative_tool_specs(base, spec)
+    names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
+    # Names only: a pattern such as "p*" in the profile would keep loading the tool
+    # 'complete' is mode-added even when the profile does not name it.
+    if absent := [t for t in excluded if t not in names and t != "complete"]:
+        raise ValueError(
+            f"Cannot exclude {', '.join(absent)}: not in the profile's tools "
+            f"({', '.join(names) or 'none'})"
+        )
+    tools = [tool for tool in names if tool not in excluded]
+    tools += [tool for tool in added if tool not in tools]
+    _reject_overlapping_profile_exclusions(tools, excluded)
+    return ",".join(tools)
+
+
+def _compose_relative_tool_specs(
+    base: str, spec: str, *, patterns_override: bool = False
+) -> str:
+    """Compose two default-relative selectors, with the CLI winning conflicts.
+
+    A base exclusion yields to a CLI addition of its exact name; with
+    ``patterns_override`` also to a pattern that matches it. A profile keeps
+    refusing that pattern, so only a configured setting passes the option.
+
+    In the stored single-string syntax, ``-shell,save`` excludes both names;
+    only an explicit plus (``-shell,+save``) adds save. This is not the CLI
+    parser's input syntax, which requires a sign on every exclusion.
+    """
+    added = relative_spec_additions(spec)
+    excluded = relative_spec_exclusions(spec)
+    out = [
+        t
+        for t in relative_spec_exclusions(base)
+        if t not in added
+        and not (patterns_override and any(fnmatchcase(t, a) for a in added))
+    ]
+    out += [t for t in excluded if t not in out]
+    extra = [t for t in relative_spec_additions(base) if t not in excluded]
+    extra += [t for t in added if t not in extra]
+    _reject_overlapping_profile_exclusions(extra, out)
+    if not out:
+        return "+" + ",".join(extra)
+    return "-" + ",".join([*out, *(f"+{t}" for t in extra)])
+
+
+def apply_spec_to_configured_tools(spec: str, configured: str) -> str:
+    """Resolve a ``+a``/``-a`` spec against a configured ``TOOL_ALLOWLIST`` value.
+
+    Like :func:`apply_spec_to_profile_tools`, but an excluded tool that the list
+    doesn't have is no error, as with an exclusion from the defaults.
+    A relative setting is composed by the shared relative-selector helper:
+    ``-shell`` with ``+save`` becomes ``-shell,+save``, the saved-selector syntax
+    that ``relative_tool_selector`` and the resolver read on resume.
+
+    Raises:
+        ValueError: if the value is invalid, or a pattern in it may still match an
+            excluded tool.
+    """
+    if any(
+        any(char in name for char in "*?[") for name in relative_spec_exclusions(spec)
+    ):
+        raise ValueError("Exclusions must name tools exactly, not patterns")
+    if any(part.strip() for part in configured.split(",")):
+        base = parse_tool_specs([configured])
+        if base is None:
+            return spec  # a lone sign: the defaults
+    else:
+        base = ""  # only separators: no tools
+    return _apply_spec_to_base(spec, base)
+
+
+def apply_spec_to_saved_tools(spec: str, saved: list[str]) -> str:
+    """Resolve a ``+a``/``-a`` spec against the tools a conversation was saved with.
+
+    The same rules as :func:`apply_spec_to_configured_tools`. ``saved`` is either a
+    list of names or a saved selector such as ``["-shell,+save"]``.
+
+    Raises:
+        ValueError: if a saved pattern or tool file may still bring an excluded tool.
+    """
+    return _apply_spec_to_base(spec, relative_tool_selector(saved) or ",".join(saved))
+
+
+def _apply_spec_to_base(spec: str, base: str) -> str:
+    if not base.startswith(("+", "-")):
+        names = expand_tool_allowlist_presets(base.split(",") if base else []) or []
+        excluded = relative_spec_exclusions(spec)
+        kept = [name for name in names if name not in excluded]
+        kept += [t for t in relative_spec_additions(spec) if t not in kept]
+        _reject_overlapping_profile_exclusions(kept, excluded)
+        if kept == names:
+            return base  # nothing changed, so a preset stays that preset
+        return ",".join(kept)
+    return _compose_relative_tool_specs(base, spec, patterns_override=True)
+
+
+def _reject_overlapping_profile_exclusions(
+    selectors: list[str], excluded: Iterable[str]
+) -> None:
+    for name in excluded:
+        for selector in selectors:
+            # Hints and file exports need discovery to determine their names.
+            # Reject uncertainty rather than start with an ineffective exclusion.
+            if (
+                fnmatchcase(name, selector)
+                or is_hint_pattern(selector)
+                or is_tool_file_path(selector)
+            ):
+                raise ValueError(
+                    f"Cannot exclude {name}: selector {selector!r} may still include it; "
+                    "use exact tool names instead"
+                )
+
+
 def is_hint_pattern(pattern: str) -> bool:
     """Return True if the pattern is a hint-based filter (e.g. 'hint:read-only')."""
     return pattern.startswith(_HINT_PREFIX)

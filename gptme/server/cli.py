@@ -117,9 +117,8 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
     An exclusion that names no tool is an error: the tool it was meant for would
     stay allowed.
     """
-    from ..config.cli_setup import _resolve_relative_allowlist, parse_tool_specs
-    from ..tools import get_available_tools
-    from ..tools._allowlist import expand_tool_allowlist_presets
+    from ..tools import get_available_tools, resolve_tool_allowlist_spec
+    from ..tools._allowlist import expand_tool_allowlist_presets, parse_tool_specs
 
     if tools is None:
         return None
@@ -140,7 +139,9 @@ def _parse_tools_allowlist(tools: str | None) -> list[str] | None:
                         f"cannot exclude {', '.join(unknown)}: no such tool "
                         "(patterns and tool files cannot be excluded)"
                     )
-            names, _ = _resolve_relative_allowlist(spec, defaults, interactive=False)
+            names, _ = resolve_tool_allowlist_spec(
+                spec, default_tools=defaults, interactive=False, include_mcp=False
+            )
         expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
     except ValueError as e:
         raise click.UsageError(f"Invalid --tools {tools!r}: {e}") from e
@@ -418,6 +419,7 @@ def main():
         "computer-use Docker container where every session should use the "
         "'computer-use' backend-selection policy. "
         "Must be a valid profile name (e.g. 'computer-use', 'browser-use'). "
+        "Applies the profile's system prompt only; limit the tools with --tools. "
         "Can also be set via the GPTME_SERVER_DEFAULT_PROFILE environment variable."
     ),
 )
@@ -700,7 +702,13 @@ def repair_a2a_reservation(task_id: str, grant_id: str | None):
 
 
 @main.command("openapi")
-@click.option("-o", "--output", default="openapi.json", help="Output file path")
+@click.option(
+    "-o",
+    "--output",
+    default="openapi.json",
+    show_default=True,
+    help="Output file path, or - to print the specification.",
+)
 def generate_openapi(output: str):
     """Generate OpenAPI specification without starting server."""
     from .app import create_app
@@ -710,6 +718,10 @@ def generate_openapi(output: str):
         from .openapi_docs import generate_openapi_spec
 
         spec = generate_openapi_spec()
+
+        if output == "-":
+            click.echo(json.dumps(spec, indent=2))
+            return
 
         with open(output, "w", encoding="utf-8") as f:
             json.dump(spec, f, indent=2)

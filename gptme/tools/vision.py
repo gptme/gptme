@@ -130,11 +130,7 @@ def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
             # Normalize displayed pixels losslessly for small readable containers.
             # Close the handle before encoding (also works on Windows).
             oriented = ImageOps.exif_transpose(img)
-            mode = (
-                "RGBA"
-                if "A" in oriented.getbands() or "transparency" in oriented.info
-                else "RGB"
-            )
+            mode = "RGBA" if oriented.has_transparency_data else "RGB"
             normalized = oriented.convert(mode)
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
                 normalized_path = Path(tmp.name)

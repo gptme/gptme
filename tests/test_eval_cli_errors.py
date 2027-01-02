@@ -1,6 +1,7 @@
 """What `gptme-eval` says when it can't do what was asked."""
 
 import importlib
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -41,6 +42,66 @@ def test_no_model_is_an_error_not_an_empty_success(run, args):
     output = run(*args)
     assert "No model to evaluate" in output
     assert "Results saved" not in output
+
+
+@pytest.mark.parametrize("args", [(), ("hello",)])
+@pytest.mark.parametrize("direct_key", [False, True])
+def test_openrouter_only_key_keeps_a_usable_default(
+    args: tuple[str, ...],
+    direct_key: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both CLI invocations still reach evaluation with an OpenRouter-only key."""
+    monkeypatch.chdir(tmp_path)
+
+    class OpenRouterOnly:
+        def get_env(self, key: str, default: str | None = None) -> str | None:
+            if key == "OPENROUTER_API_KEY" or (direct_key and key == "OPENAI_API_KEY"):
+                return "test-key"
+            return default
+
+    with (
+        patch.object(eval_module, "get_config", OpenRouterOnly),
+        patch.object(
+            eval_module, "run_evals", side_effect=RuntimeError("stop before network")
+        ) as run_evals,
+    ):
+        result = CliRunner().invoke(eval_module.main, list(args))
+
+    run_evals.assert_called_once()
+    assert str(result.exception) == "stop before network"
+    configs = run_evals.call_args.args[1]
+    expected = (
+        [("openai/gpt-6-luna", fmt) for fmt in ("tool", "markdown", "xml")]
+        if direct_key
+        else [("openrouter/openai/gpt-4o-mini", "tool")]
+    )
+    assert [(config.model, config.tool_format) for config in configs] == expected
+
+
+def test_blank_anthropic_workflow_key_adds_no_default_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eval workflow writes an empty key to both env and config.toml."""
+    from gptme.config import Config, load_user_config
+
+    monkeypatch.chdir(tmp_path)
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(key, "")
+        monkeypatch.setenv(f"GPTME_{key}", "")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[env]\nANTHROPIC_API_KEY = ""\n')
+    config = Config(user=load_user_config(str(config_path)))
+    assert not config.get_env("ANTHROPIC_API_KEY")
+    with (
+        patch.object(eval_module, "get_config", return_value=config),
+        patch.object(eval_module, "run_evals") as run_evals,
+    ):
+        result = CliRunner().invoke(eval_module.main, ["hello"])
+    run_evals.assert_not_called()
+    assert result.exit_code == 2
+    assert "No model to evaluate" in result.output
 
 
 def test_unknown_eval_names_the_closest_one(run):

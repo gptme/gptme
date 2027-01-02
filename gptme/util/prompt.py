@@ -27,6 +27,7 @@ from pygments.token import Name, Text
 from ..dirs import get_pt_history_file
 from .history import LockedFileHistory
 from .rich_text import rich_to_str
+from .url_confirm import note_paste
 
 # Make cache management functions available at module level
 __all__ = [
@@ -764,6 +765,7 @@ def get_prompt_session() -> PromptSession:
             # No image - check if clipboard text is an image URL or path
             text = paste_text()
             if text:
+                note_paste(text)
                 image_text = _check_clipboard_for_image(text)
                 if image_text:
                     logger.debug(
@@ -792,6 +794,7 @@ def get_prompt_session() -> PromptSession:
 
             data = event.data
             logger.debug(f"BracketedPaste handler triggered ({len(data)} chars)")
+            note_paste(data)
 
             # Text wins: Excel, Numbers and Word put a picture of the copied cells
             # next to the text, and a file dropped on the terminal arrives as a
@@ -871,8 +874,8 @@ def get_prompt_session() -> PromptSession:
     return _prompt_session
 
 
-def get_input(prompt: str) -> str | NotificationWake:
-    """Get input from user with completion support."""
+def get_input(prompt: str, default: str = "") -> str | NotificationWake:
+    """Get input from user with completion support, starting from ``default``."""
     global _saved_draft, _pending_wake
     # Check working directory and clear cache if needed
     check_cwd()
@@ -880,7 +883,7 @@ def get_input(prompt: str) -> str | NotificationWake:
     session = get_prompt_session()
     with _idle_lock:
         draft = _saved_draft
-    default = draft.text if draft is not None else ""
+    default = draft.text if draft is not None else default
 
     def pre_run() -> None:
         buf = session.default_buffer

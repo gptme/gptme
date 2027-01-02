@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -170,7 +171,8 @@ def _run_task(task: TutorialTask, tmpdir: Path, num: int, total: int) -> TaskRes
     click.echo(f"\n{'=' * 55}")
     click.echo(f"Task {num}/{total}: {task.title}")
     click.echo(f"{'=' * 55}")
-    click.echo(f"\nGoal:  {task.prompt!r}")
+    # The goal can have several lines of code: line them up under the first.
+    click.echo(f"\nGoal:  {textwrap.indent(task.prompt, ' ' * 7).lstrip()}")
     click.echo(f"Hint:  {task.hint}\n")
 
     while True:
@@ -200,7 +202,16 @@ def _run_task(task: TutorialTask, tmpdir: Path, num: int, total: int) -> TaskRes
         # Run gptme non-interactively in the tutorial directory
         click.echo(f'\n$ gptme --non-interactive "{task.prompt}"\n')
         result = subprocess.run(
-            ["gptme", "--non-interactive", task.prompt],
+            # This install's gptme, which need not be the one on PATH, if any.
+            # -P: never import from the directory it starts in.
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                "gptme",
+                "--non-interactive",
+                task.prompt,
+            ],
             cwd=str(tmpdir),
             check=False,
         )
@@ -260,15 +271,18 @@ def main(task_num: int | None) -> None:
         (tmpdir / "buggy.py").write_text(BUGGY_SCRIPT, encoding="utf-8")
 
         completed = 0
+        quit_early = False
         for i, task in enumerate(tasks, start=start_num):
             result = _run_task(task, tmpdir, i, len(TASKS))
             if result is TaskResult.QUIT:
+                quit_early = True
                 break
             if result is TaskResult.COMPLETED:
                 completed += 1
 
     click.echo(f"\n{'=' * 55}")
-    click.echo(f"Tutorial complete! {completed}/{len(tasks)} task(s) done.")
+    heading = "Tutorial stopped." if quit_early else "Tutorial complete!"
+    click.echo(f"{heading} {completed}/{len(tasks)} task(s) done.")
     click.echo("\nWhat's next?")
     click.echo("  gptme --help       See all options")
     click.echo("  gptme-doctor       Check your setup")

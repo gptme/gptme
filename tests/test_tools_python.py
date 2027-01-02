@@ -46,6 +46,85 @@ def test_execute_python_stdout_with_result():
     assert "42" in output, "result should be shown"
 
 
+@pytest.fixture
+def inprocess(monkeypatch):
+    monkeypatch.setattr("gptme.tools.python._IPYTHON_BACKEND", "inprocess")
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("import json\n\njson.loads('nope')", 3),  # raised far down in a library
+        ("def f():\n    return 1 / 0\n\nf()", 2),  # the function, not its call
+        ("x = 1\n1 / 0", 2),
+    ],
+)
+def test_execute_python_names_the_line_of_the_cell(inprocess, code, line):
+    assert f"Exception during execution on line {line}:" in run(code)
+
+
+def test_execute_python_error_in_a_function_of_an_earlier_cell(inprocess):
+    """A line of the earlier cell would be read as one of this cell."""
+    run("def earlier():\n    pass\n    pass\n    return 1 / 0")
+    assert "Exception during execution on line 2:" in run("x = 1\nearlier()")
+
+
+@pytest.mark.parametrize("raised", [False, True])
+def test_execute_python_keeps_the_output_when_str_fails(inprocess, raised):
+    """E.g. an ORM object whose session is closed."""
+    output = run(
+        "class Row(Exception):\n"
+        "    def __str__(self): raise ValueError('detached')\n"
+        "    __repr__ = __str__\n"
+        "print('before')\n" + ("raise Row()" if raised else "Row()")
+    )
+    assert "before" in output
+    assert "<Row object, str() raised ValueError>" in output
+
+
+@pytest.mark.parametrize("call", ["exit()", "quit()", "exit(1)"])
+def test_execute_python_exit_ends_the_cell_only(inprocess, call):
+    output = run(f"kept = 41\nprint('before')\n{call}\nprint('after')")
+    assert "SystemExit" in output
+    assert "AttributeError" not in output
+    assert "before" in output
+    assert "after" not in output
+    assert "42" in run("kept + 1")
+
+
+def test_execute_python_exit_works_after_a_reset(inprocess):
+    run("%reset -f")
+    output = run("exit()")
+    assert "SystemExit" in output
+    assert "AttributeError" not in output
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("start_method", ["spawn", "forkserver"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_process_pool_still_works_after_a_python_reset(
+    inprocess, monkeypatch, start_method, reset
+):
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    if start_method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"{start_method} is unavailable")
+    # IPython installs its namespace as __main__; restore the host's on exit.
+    monkeypatch.setitem(sys.modules, "__main__", sys.modules["__main__"])
+    shell = _new_ipython()
+    monkeypatch.setattr("gptme.tools.python._ipython", shell)
+    try:
+        run("%reset -f" if reset else "1 + 1")
+        # Same real spawn path as eval's worker pool, after executing a cell.
+        with ProcessPoolExecutor(
+            1, mp_context=multiprocessing.get_context(start_method)
+        ) as executor:
+            assert executor.submit(os.getpid).result(timeout=30) != os.getpid()
+    finally:
+        close_conversation_ipython(shell)
+
+
 def test_execute_python_result_only():
     """When a cell only returns a value (no print), result should appear."""
     output = run("42")

@@ -531,11 +531,37 @@ class MemoryStore:
         return matches[0].path if len(matches) == 1 and matches[0].path else path
 
     def destination(self, name: str, scope: str | None = None) -> Path:
-        """The file a save of ``name`` writes, so a prompt can name the real one."""
+        """The file a save of ``name`` writes, so a prompt can name the real one.
+
+        Raises what the save would raise for the file already there, so nobody is
+        asked to approve a save that is then refused.
+        """
         root = self.root(scope)
-        return self._existing_path(
+        path = self._existing_path(
             root, name.strip(), root.path / f"{slugify(name)}.md"
         )
+        if path.exists():
+            self._replaceable_entry(root, name.strip(), path)
+        return path
+
+    @staticmethod
+    def _replaceable_entry(root: MemoryRoot, name: str, path: Path) -> MemoryEntry:
+        """The entry at ``path``, if a save of ``name`` may replace it.
+
+        Allowed via the canonical filename stem, or via the same original name
+        (case-insensitively, so case-only updates work). Entries without a
+        recorded source_name default to their canonical slug.
+        """
+        previous = parse_entry(path, scope=root.scope, strict=True)
+        slug = slugify(name)
+        source = str(previous.metadata.get("source_name") or slug)
+        if name != slug and _fold(name) != _fold(source):
+            raise ValueError(
+                f"memory slug {slug!r} already exists for {source!r}; "
+                f"cannot overwrite with distinct name {name!r} "
+                f"(update it via {slug!r})"
+            )
+        return previous
 
     def save(
         self,
@@ -579,21 +605,7 @@ class MemoryStore:
             policy = IndexPolicy.read(root.path)
             path = self._existing_path(root, requested_name, path)
             if path.exists():
-                previous = parse_entry(path, scope=root.scope, strict=True)
-                existing_source = previous.metadata.get("source_name")
-                # Allow updating via:
-                # 1. the explicit canonical filename stem (requested_name == slug), or
-                # 2. the same original name (case-insensitively, so case-only updates work).
-                # Entries without a recorded source_name default to their canonical slug.
-                effective_source = str(existing_source or slug)
-                if requested_name != slug and _fold(requested_name) != _fold(
-                    effective_source
-                ):
-                    raise ValueError(
-                        f"memory slug {slug!r} already exists for {effective_source!r}; "
-                        f"cannot overwrite with distinct name {requested_name!r} "
-                        f"(update it via {slug!r})"
-                    )
+                previous = self._replaceable_entry(root, requested_name, path)
             else:
                 previous = MemoryEntry(name=slug, path=path, scope=root.scope)
             merged_metadata = {**previous.metadata, **(metadata or {})}
@@ -1011,14 +1023,21 @@ class MemoryStore:
     ) -> bool:
         """True when the on-disk index equals the regenerated one byte for byte.
 
+        A missing index is also fine while the root holds no memory files.
+
         Falls back to an unlocked read on read-only roots (same reasoning as
         ``render_root_index``).
         """
         path = self.root(scope).path / INDEX_FILENAME
+
+        def matches() -> bool:
+            expected = self._render_root_index(scope, budget=budget)
+            if not path.exists():
+                return not any(path.parent.glob("*.md"))
+            return path.is_file() and path.read_text(encoding="utf-8") == expected
+
         try:
             with _locked_root(path.parent):
-                expected = self._render_root_index(scope, budget=budget)
-                return path.is_file() and path.read_text(encoding="utf-8") == expected
+                return matches()
         except OSError:
-            expected = self._render_root_index(scope, budget=budget)
-            return path.is_file() and path.read_text(encoding="utf-8") == expected
+            return matches()

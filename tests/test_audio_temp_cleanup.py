@@ -31,7 +31,7 @@ def test_failed_wav_write_cleans_up_before_fallback(
 
     fallback_files: list[list[Path]] = []
 
-    def fallback(samples: Any, rate: int, volume: float) -> None:
+    def fallback(samples: Any, rate: int, volume: float, stops: int) -> None:
         fallback_files.append(list(tmp_path.glob("*.wav")))
 
     monkeypatch.setattr(wavfile, "write", fail_write)

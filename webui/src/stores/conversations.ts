@@ -148,6 +148,8 @@ export interface ConversationState {
   // Incremented whenever the displayed log is replaced wholesale without a
   // necessarily observable count/offset change (edit, branch switch, reload).
   logRevision: number;
+  // Regroup an in-place reply update without invalidating fetched history or row identities.
+  stepGroupingRevision?: number;
   // A late attachment POST saved, but server order has not yet been confirmed.
   // Independent of Retry persistence: reposting a saved message is not recovery.
   historyOrderUncertain?: boolean;
@@ -345,10 +347,14 @@ export function removeMessage(id: string, timestamp: string) {
  * result) would leave its placeholder saying "Thinking...".
  */
 export function removeEmptyPlaceholder(id: string) {
-  const unanswered = [...(conversations$.get(id)?.data.log.peek() ?? [])]
+  showMainForLiveEvent(id); // same reason as setMessageStatus
+  const log$ = conversations$.get(id)?.data.log;
+  const log = log$?.peek() ?? [];
+  const unanswered = [...log]
     .reverse()
     .find((message) => 'isComplete' in message && !message.isComplete);
-  if (unanswered?.timestamp && unanswered.content === '') removeMessage(id, unanswered.timestamp);
+  // Not by timestamp: the prompt before it can be from the same millisecond.
+  if (unanswered?.content === '') log$?.splice(log.indexOf(unanswered), 1);
 }
 
 /** Steering messages the server accepted but has not added to the log yet. */

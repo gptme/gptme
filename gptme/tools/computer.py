@@ -98,6 +98,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
+import math
 import os
 import platform
 import re
@@ -282,29 +283,42 @@ MAX_SCALING_TARGETS: dict[str, _Resolution] = {
     "FWXGA": _Resolution(width=1366, height=768),  # ~16:9
 }
 
+# Older Claude models shrink an image with a longer edge than this.
+MAX_PORTRAIT_HEIGHT = 1568
+
 
 class _ScalingSource(Enum):
     COMPUTER = "computer"
     API = "api"
 
 
+def _portrait_resolution(width: int, height: int) -> _Resolution:
+    """Shrink a screen that is taller than wide without changing its shape.
+
+    All the targets above are landscape: a portrait or stacked desktop squashed
+    into one loses most of its height, and small text becomes unreadable. This
+    uses as many pixels as the largest target. Wide desktops keep the targets,
+    because there the extra height makes up for the squashing.
+    """
+    pixels = max(res["width"] * res["height"] for res in MAX_SCALING_TARGETS.values())
+    scale = min(1, MAX_PORTRAIT_HEIGHT / height, math.sqrt(pixels / (width * height)))
+    return _Resolution(
+        width=max(1, round(width * scale)), height=max(1, round(height * scale))
+    )
+
+
 def _get_api_resolution() -> tuple[int, int]:
     """Return the configured API-space resolution (WIDTH/HEIGHT env or display-ratio defaults)."""
     display_width, display_height = _get_display_resolution()
-    display_ratio = display_width / display_height
-    default_resolution: _Resolution | None = None
-    closest_ratio_diff = float("inf")
-    for res in MAX_SCALING_TARGETS.values():
-        ratio = res["width"] / res["height"]
-        ratio_diff = abs(ratio - display_ratio)
-        if ratio_diff < closest_ratio_diff:
-            closest_ratio_diff = ratio_diff
-            default_resolution = res
-    if default_resolution is None:
-        default_resolution = MAX_SCALING_TARGETS["XGA"]
-    return _get_env_resolution(
-        default_resolution["width"], default_resolution["height"]
-    )
+    if display_height > display_width:
+        target = _portrait_resolution(display_width, display_height)
+    else:
+        display_ratio = display_width / display_height
+        target = min(
+            MAX_SCALING_TARGETS.values(),
+            key=lambda res: abs(res["width"] / res["height"] - display_ratio),
+        )
+    return _get_env_resolution(target["width"], target["height"])
 
 
 # Invalid values already warned about. computer() and the native screenshot
@@ -529,7 +543,11 @@ def _scale_coordinates(
 
 
 def _run_xdotool(cmd: str, display: str | None = None) -> str:
-    """Run an xdotool command with optional display setting and wait for completion."""
+    """Run an xdotool command with optional display setting and wait for completion.
+
+    Don't use ``mousemove --sync``: it waits for the pointer to move, so it hangs
+    when the pointer is already there. X handles the requests in order without it.
+    """
     if IS_MACOS:
         raise RuntimeError("xdotool is not supported on macOS")
 
@@ -547,6 +565,9 @@ def _run_xdotool(cmd: str, display: str | None = None) -> str:
             text=True,
             timeout=10,
         )
+        # xdotool skips a key name it doesn't know and still exits with 0
+        if unknown := re.search(r"No such key name '(.*?)'", result.stderr or ""):
+            raise RuntimeError(f"Unknown key name: {unknown.group(1)!r}")
         return result.stdout
     except subprocess.TimeoutExpired as e:
         raise RuntimeError(f"xdotool command timed out: {cmd}") from e
@@ -676,6 +697,63 @@ def _macos_mouse_move(x: int, y: int) -> None:
         ) from None
 
 
+# xdotool key names are case-sensitive X keysyms.
+XDOTOOL_KEY_MAP = {
+    "return": "Return",
+    "cmd": "super",
+    "esc": "Escape",
+    "tab": "Tab",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "del": "Delete",
+    "insert": "Insert",
+    "ins": "Insert",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Page_Up",
+    "page_up": "Page_Up",
+    "pagedown": "Page_Down",
+    "page_down": "Page_Down",
+    "left": "Left",
+    "right": "Right",
+    "up": "Up",
+    "down": "Down",
+    "capslock": "Caps_Lock",
+    "caps_lock": "Caps_Lock",
+    "print": "Print",
+    "printscreen": "Print",
+    "menu": "Menu",
+    **{f"f{n}": f"F{n}" for n in range(1, 25)},
+}
+
+# Preserve X11 keysyms, including the requested side, on the Linux path.
+XDOTOOL_MODIFIER_KEYS = (
+    "Control_L",
+    "Control_R",
+    "Alt_L",
+    "Alt_R",
+    "Super_L",
+    "Super_R",
+    "Shift_L",
+    "Shift_R",
+    "Meta_L",
+    "Meta_R",
+    "Hyper_L",
+    "Hyper_R",
+    "ISO_Level3_Shift",
+    "ISO_Level5_Shift",
+    "Mode_switch",
+)
+
+
+def _xdotool_key(key: str) -> str:
+    """Return the name xdotool knows a key by."""
+    if len(key) == 1 and not (key.isascii() and key.isalnum()):
+        # "+", "/" or "é" is not a keysym name, but its code point is
+        return f"U{ord(key):04X}"
+    return XDOTOOL_KEY_MAP.get(key.lower(), key)
+
+
 def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
     """
     Handle complex key sequences for Linux using xdotool.
@@ -695,44 +773,26 @@ def _linux_handle_key_sequence(key_sequence: str, display: str) -> None:
         key_sequence: The key sequence to send
         display: The X11 display to use
     """
-    # Map common keys to xdotool-specific keys
-    xdotool_key_map = {
-        "return": "Return",
-        "ctrl": "ctrl",
-        "alt": "alt",
-        "cmd": "super",
-        "shift": "shift",
-        "esc": "Escape",
-        "space": "space",
-        "tab": "Tab",
-    }
-
-    operations = _parse_key_sequence(key_sequence)
+    operations = _parse_key_sequence(
+        key_sequence, extra_modifiers=XDOTOOL_MODIFIER_KEYS
+    )
 
     for op in operations:
         if op["type"] == "text":
             _linux_type(op["text"], display)
 
         elif op["type"] == "key":
-            key = xdotool_key_map.get(op["key"].lower(), op["key"])
-            _run_xdotool(f"key {shlex.quote(key)}", display)
+            _run_xdotool(f"key {shlex.quote(_xdotool_key(op['key']))}", display)
 
         elif op["type"] == "combo":
-            xdotool_keys = []
-
-            # Add modifiers
-            for mod in op["modifiers"]:
-                mapped_mod = xdotool_key_map.get(mod.lower(), mod)
-                xdotool_keys.append(shlex.quote(mapped_mod))
-
-            # Add main key
-            if op["key"]:
-                mapped_key = xdotool_key_map.get(op["key"].lower(), op["key"])
-                xdotool_keys.append(shlex.quote(mapped_key))
-
-            # Execute as a key sequence
-            xdotool_key_seq = " ".join(xdotool_keys)
-            _run_xdotool(f"key {xdotool_key_seq}", display)
+            key = op["key"]
+            if len(key) == 1 and key.isascii():
+                # Shortcut spelling must not add Shift; request it explicitly.
+                key = key.lower()
+            keys = [*op["modifiers"], *([key] if key else [])]
+            # xdotool joins held modifiers with +; spaces send separate key presses.
+            chord = "+".join(shlex.quote(_xdotool_key(key)) for key in keys)
+            _run_xdotool(f"key {chord}", display)
 
 
 def _linux_type(text: str, display: str) -> None:
@@ -754,7 +814,7 @@ def _linux_scroll(
     button = button_map.get(direction)
     if button is None:
         raise ValueError(f"Invalid scroll direction: {direction!r}")
-    _run_xdotool(f"mousemove --sync {x} {y}", display)
+    _run_xdotool(f"mousemove {x} {y}", display)
     _run_xdotool(f"click --repeat {amount} {button}", display)
 
 
@@ -923,7 +983,7 @@ def _linux_click_accessible_element(
 
     Looks up the element via AT-SPI2, computes its bounding box, and returns the
     center (x, y) in screen coordinates.  The caller should then use
-    ``xdotool mousemove --sync x y click 1`` or a transport-layer click to
+    ``xdotool mousemove x y click 1`` or a transport-layer click to
     actually interact with it.
 
     Args:
@@ -1310,6 +1370,8 @@ def _macos_click(button: int) -> None:
 
     if button not in (1, 2, 3):
         raise ValueError("Invalid button number")
+    if button == 2:
+        raise RuntimeError("Middle click is not supported on macOS: cliclick has none")
 
     # Get current position
     try:
@@ -1323,7 +1385,7 @@ def _macos_click(button: int) -> None:
         raise RuntimeError(f"Failed to get cursor position: {e.stderr}") from e
 
     # Map buttons to cliclick commands
-    button_map = {1: "c", 2: "m", 3: "rc"}
+    button_map = {1: "c", 3: "rc"}
     cmd = f"{button_map[button]}:{pos}"
 
     try:
@@ -1614,36 +1676,7 @@ def computer(
         return _dispatch_transport(transport, action, text, coordinate)
 
     display = os.getenv("DISPLAY") or ":1"
-    # Default API space resolution
-    # Get actual display resolution and calculate aspect ratio
-    display_width, display_height = _get_display_resolution()
-    display_ratio = display_width / display_height
-    logger.info(
-        f"Physical display resolution: {display_width}x{display_height} (ratio: {display_ratio:.3f})"
-    )
-
-    # Choose default resolution based on display ratio
-    default_resolution = None
-    closest_ratio_diff = float("inf")
-    for name, res in MAX_SCALING_TARGETS.items():
-        ratio = res["width"] / res["height"]
-        ratio_diff = abs(ratio - display_ratio)
-        if ratio_diff < closest_ratio_diff:
-            closest_ratio_diff = ratio_diff
-            default_resolution = res
-            logger.info(
-                f"Selected {name} as closest match: {res['width']}x{res['height']} (ratio diff: {ratio_diff:.3f})"
-            )
-
-    # Use environment variables if set, otherwise use chosen defaults
-    # Fallback to XGA (4:3) if no resolution matched (shouldn't happen)
-    if default_resolution is None:
-        default_resolution = MAX_SCALING_TARGETS["XGA"]
-        logger.info("Fallback to XGA resolution")
-
-    width, height = _get_env_resolution(
-        default_resolution["width"], default_resolution["height"]
-    )
+    width, height = _get_api_resolution()
     logger.info(f"Using API space resolution: {width}x{height}")
 
     if action in ("mouse_move", "left_click_drag"):
@@ -1660,9 +1693,9 @@ def computer(
                 _macos_drag(x, y)
         else:
             if action == "mouse_move":
-                _run_xdotool(f"mousemove --sync {x} {y}", display)
+                _run_xdotool(f"mousemove {x} {y}", display)
             else:  # left_click_drag
-                _run_xdotool(f"mousedown 1 mousemove --sync {x} {y} mouseup 1", display)
+                _run_xdotool(f"mousedown 1 mousemove {x} {y} mouseup 1", display)
 
         # Show the API space coordinates in the output, not the physical ones
         print(f"Moved mouse to {coordinate[0]},{coordinate[1]}")
@@ -1687,6 +1720,20 @@ def computer(
                 _linux_type(text, display)
                 print(f"Typed text: {text}")
         return None
+    move = ""  # xdotool arguments that take the pointer to the coordinate first
+    if coordinate and action in (
+        "left_click",
+        "right_click",
+        "middle_click",
+        "double_click",
+    ):
+        x, y = _scale_coordinates(
+            _ScalingSource.API, coordinate[0], coordinate[1], width, height
+        )
+        if IS_MACOS:
+            _macos_mouse_move(x, y)
+        else:
+            move = f"mousemove {x} {y} "
     if action == "double_click":
         if IS_MACOS:
             # Get current position and double-click using cliclick's dc command
@@ -1711,7 +1758,7 @@ def computer(
             except subprocess.CalledProcessError as e:
                 raise RuntimeError(f"Failed to double-click: {e.stderr}") from e
         else:
-            _run_xdotool("click --repeat 2 --delay 100 1", display)
+            _run_xdotool(f"{move}click --repeat 2 --delay 100 1", display)
         print("Performed double_click")
         return None
     if action == "triple_click":
@@ -1734,7 +1781,7 @@ def computer(
                     raise RuntimeError(f"Failed to triple-click: {e.stderr}") from e
             else:
                 _run_xdotool(
-                    f"mousemove --sync {sx} {sy} click --repeat 3 --delay 100 1",
+                    f"mousemove {sx} {sy} click --repeat 3 --delay 100 1",
                     display,
                 )
         else:
@@ -1780,7 +1827,7 @@ def computer(
                 "middle_click": "2",
                 "double_click": "--repeat 2 --delay 500 1",
             }[action]
-            _run_xdotool(f"click {click_arg}", display)
+            _run_xdotool(f"{move}click {click_arg}", display)
 
         print(f"Performed {action}")
         return None
@@ -1959,7 +2006,7 @@ def computer(
                 role_name.strip(), element_name.strip(), display
             )
             # AT-SPI2 DESKTOP_COORDS are already physical screen pixels — no scaling needed.
-            _run_xdotool(f"mousemove --sync {x} {y} click 1", display)
+            _run_xdotool(f"mousemove {x} {y} click 1", display)
         print(
             f"Clicked accessible element {role_name!r}: {element_name!r} at ({x}, {y})"
         )
@@ -1985,6 +2032,17 @@ COMMON_KEY_MAP = {
     "escape": "esc",
     "space": "space",
     "tab": "tab",
+    # X11 names of the left and right modifier keys
+    **{
+        f"{x11}_{side}": name
+        for x11, name in [
+            ("control", "ctrl"),
+            ("alt", "alt"),
+            ("super", "cmd"),
+            ("shift", "shift"),
+        ]
+        for side in "lr"
+    },
     # Add more mappings as needed
 }
 
@@ -2013,7 +2071,9 @@ KeySequenceOperation = (
 )  # Using | syntax instead of Union
 
 
-def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
+def _parse_key_sequence(
+    key_sequence: str, *, extra_modifiers: tuple[str, ...] = ()
+) -> list[KeySequenceOperation]:
     """
     Parse a key sequence into a list of operations.
 
@@ -2023,9 +2083,12 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
     - "modifier+key" for key combinations
     - "key" for single key presses
 
+    extra_modifiers accepts platform-specific modifier names, preserved verbatim.
+
     Returns a list of operations, each a dict with 'type' and relevant data.
     """
     operations: list[KeySequenceOperation] = []
+    key_map = COMMON_KEY_MAP | {key.lower(): key for key in extra_modifiers}
 
     # Split by semicolons for sequences of operations
     if ";" in key_sequence:
@@ -2035,6 +2098,8 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
 
     for step in steps:
         step = step.strip()
+        if not step:
+            continue
 
         # Handle text input: t:text
         if step.startswith("t:"):
@@ -2044,20 +2109,31 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
         # Handle explicit key press: kp:key (for backwards compatibility)
         elif step.startswith("kp:"):
             key = step[3:]
-            mapped_key = COMMON_KEY_MAP.get(key.lower(), key)
+            mapped_key = key_map.get(key.lower(), key)
             key_op: KeySequenceOperation = {"type": "key", "key": mapped_key}
             operations.append(key_op)
 
         # Handle modifier+key combinations: mod+key
-        elif "+" in step:
-            parts = step.split("+")
+        elif "+" in step and step != "+":
+            # In "ctrl++" the last plus is the key itself
+            parts = (
+                [*step[:-2].split("+"), "+"] if step[-2:] == "++" else step.split("+")
+            )
             modifiers: list[str] = []
             main_key: str = ""  # Empty string instead of None for type safety
 
             for part in parts:
-                mapped = COMMON_KEY_MAP.get(part.lower(), part)
-                if mapped.lower() in MODIFIER_KEYS:
+                mapped = key_map.get(part.lower(), part)
+                if mapped in extra_modifiers:
+                    modifiers.append(mapped)
+                elif mapped.lower() in MODIFIER_KEYS:
                     modifiers.append(mapped.lower())
+                elif main_key or not mapped:
+                    raise ValueError(
+                        f"Invalid key combination {step!r}: "
+                        "expected supported modifiers and one key; "
+                        "separate key presses with ';'"
+                    )
                 else:
                     main_key = mapped
 
@@ -2070,7 +2146,7 @@ def _parse_key_sequence(key_sequence: str) -> list[KeySequenceOperation]:
 
         # Handle single key press
         else:
-            mapped_key = COMMON_KEY_MAP.get(step.lower(), step)
+            mapped_key = key_map.get(step.lower(), step)
             single_key_op: KeySequenceOperation = {"type": "key", "key": mapped_key}
             operations.append(single_key_op)
 

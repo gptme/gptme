@@ -65,6 +65,14 @@ However, we recommend running it in Docker to improve isolation and reproducibil
 Create ``eval_results`` first: if Docker creates it, it belongs to root and the
 results can't be saved after the run.
 
+Results are saved in ``eval_results/`` in the gptme checkout, or in the current folder if
+gptme is installed as a package. Set ``EVAL_RESULTS_DIR`` to use another folder.
+
+If a model never replies, for example because its API key is missing or rejected,
+``gptme-eval`` names it at the end, and exits with status 1 if no model replied at all.
+An eval that fails that way doesn't count for the
+leaderboard or for ``gptme-eval-trends``.
+
 Timeouts
 --------
 

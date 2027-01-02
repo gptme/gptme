@@ -218,18 +218,28 @@ def _realpath(path: Path) -> str:
     return os.path.join(_realpath_dir(head), tail)
 
 
-def _find_lesson_files(directory: Path) -> list[Path]:
+def _find_lesson_files(directory: Path, *, followlinks: bool = False) -> list[Path]:
     """Every ``.md`` file below *directory*, then every ``.mdc`` file.
 
     Does not enter hidden directories (``.git``; a ``.trash`` copy must not win
     over the live one), worktrees, which often hold copied lessons, or
     ``node_modules``: npm packages can ship skills of their own, which nobody
     installed as skills. That is about directories below the root:
-    ``~/.claude/skills`` itself is searched.
+    ``~/.claude/skills`` itself is searched. Trusted user roots follow directory
+    links, pruning cycles along each ancestry chain. Keep sibling aliases so
+    file-level deduplication can apply relative-path precedence to each spelling.
     """
     md: list[Path] = []
     mdc: list[Path] = []
-    for root, dirs, files in os.walk(directory):
+    ancestry: dict[str, frozenset[str]] = {}
+    for root, dirs, files in os.walk(directory, followlinks=followlinks):
+        if followlinks:
+            parents = ancestry.pop(root, frozenset())
+            real_root = os.path.realpath(root)
+            if real_root in parents:
+                dirs.clear()
+                continue
+            parents = parents | {real_root}
         dirs[:] = [
             d
             for d in dirs
@@ -237,6 +247,9 @@ def _find_lesson_files(directory: Path) -> list[Path]:
             and not d.endswith("worktree")
             and d != "node_modules"
         ]
+        if followlinks:
+            for d in dirs:
+                ancestry[os.path.join(root, d)] = parents
         for name in files:
             normalized = os.path.normcase(name)
             if normalized.endswith(".md"):
@@ -768,7 +781,9 @@ class LessonIndex:
             seen_skill_names.add(stub_skill_name)
             self.lessons.append(lesson)
 
-        for lesson_file in _find_lesson_files(directory):
+        for lesson_file in _find_lesson_files(
+            directory, followlinks=confine_to is None
+        ):
             if lesson_file in manifest_skill_paths:
                 continue
 

@@ -1156,8 +1156,11 @@ def test_chat_uses_responses_api_for_gpt5_by_default(monkeypatch):
     responses_create.assert_called_once()
     kwargs = responses_create.call_args.kwargs
     assert kwargs["model"] == "gpt-5"
-    assert kwargs["instructions"] == "You are concise."
-    assert kwargs["input"] == [{"role": "user", "content": "Say hello."}]
+    assert "instructions" not in kwargs  # see with_instructions
+    assert kwargs["input"] == [
+        {"role": "developer", "content": "You are concise."},
+        {"role": "user", "content": "Say hello."},
+    ]
     assert kwargs["store"] is False
     assert kwargs["timeout"] == pytest.approx(30.0, abs=0.1)
     mock_client.chat.completions.create.assert_not_called()
@@ -4700,7 +4703,7 @@ class TestRecordUsageCacheTokens:
         assert metadata["usage"]["input_tokens"] == 700
         assert metadata["usage"]["output_tokens"] == 120
         assert metadata["usage"]["cache_read_tokens"] == 200
-        assert "cache_creation_tokens" not in metadata["usage"]
+        assert metadata["usage"]["cache_creation_tokens"] == 0
 
 
 @pytest.mark.parametrize(
@@ -6683,6 +6686,70 @@ def _stream_text(
 
 
 _OPENCODE_DEEPSEEK = "opencode-go/deepseek-v4.1-flash"
+
+
+def test_stream_chat_completions_remembers_ids_before_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = _stream_text(
+        monkeypatch,
+        [
+            {
+                "tool_calls": [
+                    {"index": 0, "type": "function", "id": "call_a"},
+                    {"index": 1, "type": "function", "id": "call_b"},
+                ]
+            },
+            {"tool_calls": [{"index": 0, "function": {"name": "shell"}}]},
+            {"tool_calls": [{"index": 1, "function": {"name": "shell"}}]},
+            {
+                "tool_calls": [
+                    {"index": 1, "function": {"arguments": '{"command":"pwd"}'}}
+                ]
+            },
+            {
+                "tool_calls": [
+                    {"index": 0, "function": {"arguments": '{"command":"ls"}'}}
+                ]
+            },
+        ],
+        _GEMINI_MODEL,
+    )
+    assert (
+        text == '\n@shell(call_a): {"command":"ls"}\n@shell(call_b): {"command":"pwd"}'
+    )
+
+
+def test_stream_chat_completions_keeps_interleaved_arguments_with_their_call(
+    monkeypatch,
+) -> None:
+    text = _stream_text(
+        monkeypatch,
+        [
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_a",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                    {
+                        "index": 1,
+                        "id": "call_b",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": '{"command":"'},
+                    },
+                ]
+            },
+            {"tool_calls": [{"index": 1, "function": {"arguments": 'pwd"}'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'ls"}'}}]},
+        ],
+        _GEMINI_MODEL,
+    )
+    assert (
+        text == '\n@shell(call_a): {"command":"ls"}\n@shell(call_b): {"command":"pwd"}'
+    )
 
 
 def test_stream_chat_completions_passes_subagent_timeout(monkeypatch) -> None:

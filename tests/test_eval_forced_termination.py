@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from gptme.eval.types import EvalSpec
 
 
+TIMEOUT = 1  # seconds
+
+
 class HangingAgent(Agent):
     """Leaves buffered output, an exit callback and a temp workspace, then hangs."""
 
@@ -35,8 +38,8 @@ class HangingAgent(Agent):
 
         from gptme.eval.filestore import FileStore
 
-        # Reproduce startup taking longer than the old two-second deadline.
-        time.sleep(3)
+        # Reproduce startup taking longer than the deadline.
+        time.sleep(TIMEOUT + 0.5)
         marker_dir = self.marker_dir
         print("partial-output-without-newline", end="")
         sys.stderr.write("partial-error")
@@ -133,7 +136,7 @@ def test_execute_timeout_forced_termination_guarantees(
     agent.marker_dir = tmp_path
     agent.slow_cleanup = slow_cleanup
 
-    result = execute(test=test, agent=agent, timeout=2, parallel=True)
+    result = execute(test=test, agent=agent, timeout=TIMEOUT, parallel=True)
 
     temp_workspace = Path((tmp_path / "temp_workspace").read_text())
     descendant_pid = int((tmp_path / "descendant").read_text())

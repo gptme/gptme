@@ -25,6 +25,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..dirs import get_eval_results_dir
+from .types import csv_row_never_answered
+
 if TYPE_CHECKING:
     BASIC_TESTS: frozenset[str]
     PRACTICAL_TESTS: frozenset[str]
@@ -168,6 +171,8 @@ def normalize_model(model: str) -> str:
         "openai/gpt-6-astra": "GPT-6 Astra",
         "openai-subscription/gpt-5.6-sol": "GPT-5.6 Sol (sub)",
         "openai-subscription/gpt-6-astra": "GPT-6 Astra (sub)",
+        "grok-subscription/grok-4.7": "Grok 4.7 (sub)",
+        "xai/grok-4.7": "Grok 4.7",
         "grok-subscription/grok-4.6": "Grok 4.6 (sub)",
         "xai/grok-4.6": "Grok 4.6",
         "openrouter/deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash (OR)",
@@ -253,6 +258,8 @@ def load_results(results_dir: Path) -> list[dict]:
             with open(csv_path, encoding="utf-8", errors="replace") as f:
                 reader = csv.DictReader(f)
                 for row in reader:
+                    if csv_row_never_answered(row):
+                        continue
                     raw_model = row.get("Model", "").strip()
                     raw_fmt = row.get("Tool Format", "").strip()
                     test = row.get("Test", "").strip()
@@ -1435,7 +1442,7 @@ def main():
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=Path("eval_results"),
+        default=get_eval_results_dir(),
         help="Directory containing eval results",
     )
     parser.add_argument(

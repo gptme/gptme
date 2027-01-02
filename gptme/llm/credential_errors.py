@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
 from .recovery import (
+    _openrouter_upstream_reason,
     _reason_in_body,
     describe_connection_failure,
     is_out_of_memory_error,
@@ -53,8 +54,10 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
     """Where ``config.get_env(env_var)`` found the key, or None if it is not set.
 
     Same layers in the same order: ``GPTME_<KEY>`` and ``<KEY>`` are both env
-    names, and the config files are always read under the bare key.
+    names. The config files can use either too, and are reported by the bare one.
     """
+    from ..config.env_table import env_table_get
+
     bare = env_var.removeprefix("GPTME_")
     layers = (
         (config.env_overrides.get(bare), f"{bare} in this session's settings"),
@@ -64,14 +67,14 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
         ),
         (os.environ.get(bare), f"the {bare} environment variable"),
         (
-            config.chat and config.chat.env.get(bare),
+            config.chat and env_table_get(config.chat.env, bare),
             f"{bare} in this conversation's config",
         ),
         (
-            config.project and config.project.env.get(bare),
+            config.project and env_table_get(config.project.env, bare),
             f"{bare} in this project's gptme.toml",
         ),
-        (config.user.env.get(bare), f"{bare} in your gptme config"),
+        (env_table_get(config.user.env, bare), f"{bare} in your gptme config"),
     )
     return next((source for value, source in layers if value), None)
 
@@ -218,11 +221,22 @@ def _describe_serialized_body(error: BaseException) -> str | None:
     ):
         return None
     reason = _reason_in_body(body)
+    if upstream := _openrouter_upstream_reason(body):
+        # Redact each part before joining: a key cut at 400 characters is only
+        # found when the text ends with the cut mark, which the bracket would hide.
+        provider = getattr(error, PROVIDER_ATTR, "openrouter")
+        upstream = without_sent_key(upstream, provider, error)
+        if reason:
+            reason = f"{without_sent_key(reason, provider, error)} ({upstream})"
+        else:
+            reason = upstream
     return f"Error code: {status} - {reason}" if reason else None
 
 
 # The local OpenAI-compatible client uses this when no key is set (llm_openai.py).
 _PUBLIC_PLACEHOLDERS = frozenset({"ollama"})
+
+# Too short to be a secret: a made-up key for a local server, such as "x".
 
 
 def _spellings(key: str) -> set[str]:
@@ -280,6 +294,15 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     )
     return redact_keys(
         text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
+    )
+
+
+def _provider_text(error: BaseException) -> str:
+    """What the provider said, without the key: some servers repeat it."""
+    return without_sent_key(
+        _describe_serialized_body(error) or str(error),
+        getattr(error, PROVIDER_ATTR, ""),
+        error,
     )
 
 
@@ -428,7 +451,7 @@ def describe_missing_model(error: BaseException) -> str | None:
     advice = (
         f"{provider} may have retired {name}, or your account can't use it. "
         f"Choose another model, {example} (/model in a chat, -m at the start).\n"
-        f"{_describe_serialized_body(error) or text}"
+        f"{_provider_text(error)}"
     )
     config = get_config()
     saved = config.user.models.default or config.get_env("MODEL")
@@ -453,7 +476,7 @@ def describe_out_of_memory(error: BaseException) -> str | None:
         "Most likely there is not enough memory for this model. Use a smaller one or "
         "close other programs. A smaller context window saves memory too, but gptme's "
         "own instructions need about 11000 tokens of it.\n"
-        f"{_describe_serialized_body(error) or error}"
+        f"{_provider_text(error)}"
     )
 
 
@@ -465,6 +488,5 @@ def describe_provider_failure(error: BaseException) -> str:
         or describe_rejected_credentials(error)
         or describe_missing_model(error)
         or describe_out_of_memory(error)
-        or _describe_serialized_body(error)
-        or str(error)
+        or _provider_text(error)
     )

@@ -562,8 +562,14 @@ def test_subagent_wait_truncates_long_result(
         assert result["result"] is not None
         assert len(result["result"]) < 3000  # truncated + hint text
         assert "truncated" in result["result"]
-        assert "subagent_read_log" in result["result"]
-        assert "test-truncate-wait" in result["result"]
+        assert (
+            "subagent_wait('test-truncate-wait', max_result_chars=0)"
+            in result["result"]
+        )
+
+        # The call named in the hint returns the full output
+        full = subagent_wait("test-truncate-wait", timeout=1, max_result_chars=0)
+        assert full["result"] == long_result
     finally:
         _subagents.clear()
         _subagent_results.clear()
@@ -3897,7 +3903,7 @@ def test_subagent_pipeline_timeout_result_is_stable_snapshot():
     def wait_by_stage(agent_id, **kwargs):
         if agent_id.endswith("-s0"):
             return {"status": "success", "result": "stage 0 complete"}
-        release_stage_1.wait(timeout=1)
+        release_stage_1.wait(timeout=30)
         return {"status": "success", "result": "late stage 1 complete"}
 
     try:
@@ -3913,7 +3919,7 @@ def test_subagent_pipeline_timeout_result_is_stable_snapshot():
                 [("item", "task")],
                 lambda item, prev: item,
                 lambda item, prev: f"verify {prev}",
-                timeout=0.05,
+                timeout=1,  # stage 0 has to finish within this
             )
 
         assert results[0][0]["status"] == "success"

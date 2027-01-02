@@ -1,0 +1,181 @@
+"""An edit in a file that mixes CRLF and LF leaves the other lines alone."""
+
+import json
+import random
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gptme.tools.patch import Patch, execute_patch
+from gptme.tools.patch_many import execute_patch_many
+
+
+def _patch(original: str, updated: str) -> str:
+    return f"<<<<<<< ORIGINAL\n{original}\n=======\n{updated}\n>>>>>>> UPDATED\n"
+
+
+def _execute(tool: str, target: Path, code: str) -> None:
+    if tool == "patch":
+        messages = list(execute_patch(code, [str(target)], None))
+    elif tool == "patch_many":
+        payload = f"=== PATH: {target} ===\n{code}"
+        messages = list(execute_patch_many(payload, [], None))
+    else:
+        payload = json.dumps([{"path": str(target), "patch": code}])
+        messages = list(execute_patch_many(None, None, {"patches": payload}))
+    assert any(
+        "successfully" in msg.content.lower() or "atomically" in msg.content.lower()
+        for msg in messages
+    ), messages
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize("separate_calls", [False, True])
+def test_repeated_line_keeps_its_own_ending(
+    tmp_path: Path, tool: str, separate_calls: bool
+):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"start\nx\nx\r\nend\n")
+    first = _patch("start\nx", "START")
+    last = _patch("end", "END")
+    for code in [first, last] if separate_calls else [first + last]:
+        _execute(tool, target, code)
+    assert target.read_bytes() == b"START\nx\r\nEND\n"
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"a\r\nb\nc\r\nd\n", b"a\r\nB1\nB2\nc\r\nd\n"),
+        (b"a\nb\r\nc\nd\n", b"a\nB1\r\nB2\r\nc\nd\n"),
+        (b"a\r\nb\r\nc\r\nd\n\ne", b"a\r\nB1\r\nB2\r\nc\r\nd\n\ne"),
+        (b"a\nb\nc\r\r\nd", b"a\nB1\nB2\nc\r\r\nd"),
+    ],
+)
+def test_only_the_patched_line_changes(
+    tmp_path: Path, tool: str, before: bytes, after: bytes
+):
+    target = tmp_path / "target.txt"
+    target.write_bytes(before)
+    _execute(tool, target, _patch("b", "B1\nB2"))
+    assert target.read_bytes() == after
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize("replacement", ["1,w", '1,"p\nq\nr"'])
+def test_multiline_csv_keeps_record_terminator(
+    tmp_path: Path, tool: str, replacement: str
+):
+    target = tmp_path / "target.csv"
+    target.write_bytes(b'h\r\n1,"x\ny"\r\n2,z\r\n')
+    _execute(tool, target, _patch('1,"x\ny"', replacement))
+    assert target.read_bytes() == ("h\r\n" + replacement + "\r\n2,z\r\n").encode()
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+@pytest.mark.parametrize(
+    "before",
+    [b"head\nold\rX\r\nend\n", b"head\r\nold\rX\r\nend\r\n", b"head\nold\rX\nend\n"],
+)
+@pytest.mark.parametrize("replacement", ["new\r\nline", "old\r\nline"])
+def test_literal_cr_replacement_does_not_double_its_crlf(
+    tmp_path: Path, tool: str, before: bytes, replacement: str
+):
+    target = tmp_path / "target.txt"
+    target.write_bytes(before)
+    _execute(tool, target, _patch("old\r", replacement))
+    assert target.read_bytes() == before.replace(b"old\r", replacement.encode())
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+def test_changed_literal_cr_lines_keep_content_cr(tmp_path: Path, tool: str):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"first\r\r\noriginal lines\r\nlast\r\n")
+    _execute(tool, target, _patch("first\r\noriginal lines", "FIRST\r\nMODIFIED lines"))
+    assert target.read_bytes() == b"FIRST\r\r\nMODIFIED lines\r\nlast\r\n"
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+def test_relaxed_match_uses_its_actual_span(tmp_path: Path, tool: str):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"start\r\n \nx\r\nx\nend\r\n")
+    _execute(tool, target, _patch("start\n\nx", "START"))
+    assert target.read_bytes() == b"START\r\nx\nend\r\n"
+
+
+def test_patch_many_repeated_path_uses_each_hunks_span(tmp_path: Path):
+    target = tmp_path / "target.txt"
+    target.write_bytes(b"start\nx\nx\r\nend\n")
+    payload = json.dumps(
+        [
+            {"path": str(target), "patch": _patch("start\nx", "START")},
+            {"path": str(target), "patch": _patch("end", "END")},
+        ]
+    )
+    messages = list(execute_patch_many(None, None, {"patches": payload}))
+    assert any("atomically" in msg.content.lower() for msg in messages), messages
+    assert target.read_bytes() == b"START\nx\r\nEND\n"
+
+
+@pytest.mark.parametrize("tool", ["patch", "patch_many", "patch_many_json"])
+def test_diff_file_still_applies_to_crlf_source(tmp_path: Path, tool: str):
+    target = tmp_path / "edit.patch"
+    target.write_bytes(b"--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-a\r\n+b\r\n")
+    (tmp_path / "source.txt").write_bytes(b"a\r\n")
+    _execute(tool, target, _patch("+b", "+B"))
+    subprocess.run(["git", "apply", str(target)], cwd=tmp_path, check=True)
+    assert (tmp_path / "source.txt").read_bytes() == b"B\r\n"
+
+
+@pytest.mark.parametrize(
+    ("original", "start", "end", "replacement", "expected"),
+    [
+        ("a\r\nb\n", 0, 4, "", ""),
+        ("a\r\nb\n", 0, 0, "new\n", "new\r\na\r\nb\n"),
+        ("a\nb\r\nc", 4, 5, "c\nd\n", "a\nb\r\nc\r\nd\r\n"),
+        ("a\r\nb\nc\r\n", 2, 4, "", "a\r\nc\r\n"),
+        ("a\r\nb\r\n", 2, 2, "x\n", "a\r\nx\r\nb\r\n"),
+        ("a\nb\n", 2, 2, "x\n", "a\nx\nb\n"),
+        ("a\r\nb\nc\r\n", 0, 6, "A\nC\n", "A\r\nC\r\n"),
+        ("a\r\nb\nc\r\n", 2, 3, "B\r\nC", "a\r\nB\r\nC\nc\r\n"),
+        ("head\nold\nX\r\nend\n", 5, 10, "new\r\nX", "head\nnew\r\nX\r\nend\n"),
+    ],
+)
+def test_splice_line_endings(
+    original: str, start: int, end: int, replacement: str, expected: str
+):
+    from gptme.util.file_write import splice_line_endings
+
+    assert splice_line_endings(original, start, end, replacement) == expected
+
+
+def test_random_edits_keep_every_byte_outside_the_matched_span():
+    from gptme.util.file_write import splice_line_endings
+
+    rng = random.Random(4)
+    for _ in range(300):
+        # Repeated content is deliberate: the matched offsets, not a second
+        # diff's best guess, identify exactly which copy of a line was edited.
+        lines = [rng.choice(["x", "}", "", "é"]) for _ in range(30)]
+        raw = [line + rng.choice(["\n", "\r\n"]) for line in lines]
+        normalized = [line + "\n" for line in lines]
+        first = rng.randrange(30)
+        last = rng.randrange(first + 1, 31)
+        start = sum(map(len, normalized[:first]))
+        end = sum(map(len, normalized[:last]))
+        result = splice_line_endings("".join(raw), start, end, "new\ntext\n")
+        assert result.startswith("".join(raw[:first]))
+        assert result.endswith("".join(raw[last:]))
+        assert result.replace("\r\n", "\n") == (
+            "".join(normalized[:first]) + "new\ntext\n" + "".join(normalized[last:])
+        )
+
+
+def test_edits_far_apart_in_a_repetitive_file():
+    lines = ["first\r\n", *["x\r\n" if i % 7 else "x\n" for i in range(5000)], "last\n"]
+    original = "".join(lines)
+    result = Patch("first", "FIRST").apply(original, preserve_line_endings=True)
+    result = Patch("last", "LAST").apply(result, preserve_line_endings=True)
+    assert result == "FIRST\r\n" + "".join(lines[1:-1]) + "LAST\n"

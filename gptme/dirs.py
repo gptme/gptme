@@ -14,6 +14,7 @@ from .util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
 _warned_claude_config_dirs: set[str] = set()
+_PACKAGE_PARENT = Path(__file__).parent.parent
 
 
 def _get_env_path(var: str) -> str | None:
@@ -170,6 +171,26 @@ def get_logs_dir(*, create: bool = True) -> Path:
     if create:
         create_logs_dir(path)
     return path
+
+
+def get_source_checkout() -> Path | None:
+    """The gptme source checkout this package runs from, or None if installed."""
+    try:
+        pyproject = (_PACKAGE_PARENT / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return _PACKAGE_PARENT if 'name = "gptme"' in pyproject else None
+
+
+def get_eval_results_dir() -> Path:
+    """``$EVAL_RESULTS_DIR``, else ``eval_results`` in the checkout or current folder.
+
+    An installed gptme must not write next to its package: that is
+    ``site-packages``, which may be read-only and is emptied by a reinstall.
+    """
+    if override := os.environ.get("EVAL_RESULTS_DIR"):
+        return Path(override)
+    return (get_source_checkout() or Path.cwd()) / "eval_results"
 
 
 def get_project_gptme_dir() -> Path | None:

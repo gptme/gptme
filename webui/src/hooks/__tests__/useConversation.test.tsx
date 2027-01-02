@@ -94,6 +94,12 @@ describe('useConversation', () => {
         onMessageComplete?: (message: Message) => void;
         onMessageAdded?: (message: Message, sendId?: string) => void;
         onStepComplete?: () => void;
+        onConversationEdited?: (data: {
+          index: number;
+          truncated: boolean;
+          log: Message[];
+          branches: Record<string, Message[]>;
+        }) => void;
         onToolPending?: (
           id: string,
           tooluse: any,
@@ -105,7 +111,7 @@ describe('useConversation', () => {
         onElicitPending?: (elicitation: PendingElicitation) => void;
         onInterrupted?: () => void;
         onToolComplete?: (id: string, duration: number, success: boolean) => void;
-        onError?: (error: string) => void;
+        onError?: (error: string, message?: Message) => void;
       }
     | undefined;
   // A pooled client is a stable object for a server's lifetime (the pool keys
@@ -689,6 +695,105 @@ describe('useConversation', () => {
     act(() => eventHandlers!.onReconnectState!({ generating: false, pendingTools: [] }));
     expect(resync).toHaveBeenCalledTimes(1);
     expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it('loads enough older messages to reach a search hit', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(242);
+    conv$.hasMoreBefore.set(true);
+    (primaryClient.getConversation as jest.Mock).mockResolvedValueOnce({
+      log: [],
+      has_more: false,
+    });
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.loadOlderMessages(0);
+    });
+    expect(primaryClient.getConversation).toHaveBeenCalledWith('chat-placeholder', {
+      limit: 242,
+      before: 242,
+    });
+  });
+
+  it('lets a second caller wait for the older page already on its way', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = result.current.loadOlderMessages();
+      second = result.current.loadOlderMessages(0);
+    });
+    let secondDone = false;
+    void second.then(() => (secondDone = true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Not "done" while the page is still loading: a caller that counts it as an
+    // attempt would otherwise run out of retries.
+    expect(secondDone).toBe(false);
+    expect(primaryClient.getConversation).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePage({
+        log: [{ role: 'user', content: 'older', timestamp: '2026-06-06T00:00:00.000Z' }],
+        has_more: false,
+      });
+      await Promise.all([first, second]);
+    });
+    expect(secondDone).toBe(true);
+    expect(conv$.logOffset.get()).toBe(0);
+  });
+
+  it('keeps an older page fetched while a provider error saves the streamed reply', async () => {
+    const conv$ = conversations$.get('chat-placeholder')!;
+    conv$.logOffset.set(10);
+    conv$.hasMoreBefore.set(true);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    let resolvePage!: (data: unknown) => void;
+    (primaryClient.getConversation as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve))
+    );
+    let loading!: Promise<void>;
+    act(() => {
+      loading = result.current.loadOlderMessages();
+      eventHandlers!.onMessageStart!();
+      eventHandlers!.onToken!('Once upon a time');
+    });
+    const saved: Message = {
+      role: 'assistant',
+      content: 'Once upon a time [INTERRUPTED]',
+      timestamp: '2026-06-07T00:00:01.123456Z',
+    };
+    act(() => {
+      eventHandlers!.onMessageAdded!({
+        role: 'system',
+        content: 'Error: Error code: 402 - Payment required',
+        timestamp: '2026-06-07T00:00:02Z',
+      });
+      eventHandlers!.onError!('Error code: 402 - Payment required', saved);
+    });
+    const older: Message = {
+      role: 'user',
+      content: 'valid older history',
+      timestamp: '2026-06-06T00:00:00Z',
+    };
+    await act(async () => {
+      resolvePage({ log: [older], has_more: false });
+      await loading;
+    });
+    expect(conv$.data.log.peek()[0]).toEqual(older);
+    expect(conv$.logOffset.peek()).toBe(0);
+    expect(conv$.hasMoreBefore.peek()).toBe(false);
+    expect(conv$.data.log.peek().filter((message) => message.role === 'assistant')).toEqual([
+      { ...saved, isComplete: true },
+    ]);
   });
 
   it('discards an older page fetched before a reconnect resync replaced the window', async () => {
@@ -3112,6 +3217,227 @@ describe('useConversation', () => {
       );
     });
 
+    it.each([false, true])(
+      'finds the prompt again after the server edited the log, truncated: %s',
+      async (truncated) => {
+        conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+        const { result } = renderInHost();
+        await act(async () => {
+          await result.current.sendMessage({ message: 'Draw a chart' });
+        });
+        mockToast.mockClear();
+        const sent = prompts().at(-1)!;
+        // The server writes the same instant as +00:00, and adds the answer of a tool call.
+        const log: Message[] = [
+          {
+            role: 'user',
+            content: sent.content,
+            timestamp: sent.timestamp!.replace('Z', '000+00:00'),
+          },
+          { role: 'assistant', content: 'Drawing', timestamp: '2027-01-02T13:36:55.000000+00:00' },
+          { role: 'system', content: 'saved', timestamp: '2027-01-02T13:36:59.000000+00:00' },
+        ];
+        act(() =>
+          eventHandlers!.onConversationEdited!({
+            index: 2,
+            truncated,
+            log,
+            branches: { main: log },
+          })
+        );
+        expect(conversations$.get('chat-placeholder')!.data.log.get()).toHaveLength(3);
+
+        act(() => eventHandlers!.onError!(outOfCredits));
+        // Truncation does not remove the identity of a surviving, unchanged prompt.
+        expect(mockToast).not.toHaveBeenCalled();
+        expect(prompts().at(-1)?._error).toBe(outOfCredits);
+      }
+    );
+
+    it('clears server-owned fields omitted by an edit without losing local Retry', async () => {
+      const conv$ = conversations$.get('chat-placeholder')!;
+      conv$.needsInitialStep.set(false);
+      const { result } = renderInHost();
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Draw a chart' });
+      });
+      act(() => eventHandlers!.onError!(outOfCredits));
+      const sent = prompts().at(-1)!;
+      conv$.data.log.set([
+        {
+          ...sent,
+          files: ['chart.csv'],
+          file_hashes: { 'chart.csv': 'old-hash' },
+          hide: true,
+          metadata: { model: 'old-model' },
+        },
+      ]);
+      // Message.to_dict() omits empty files/hashes and false flags.
+      const log: Message[] = [{ role: 'user', content: sent.content, timestamp: sent.timestamp }];
+      act(() =>
+        eventHandlers!.onConversationEdited!({
+          index: 0,
+          truncated: false,
+          log,
+          branches: { main: log },
+        })
+      );
+      expect(prompts().at(-1)).toMatchObject({
+        _status: 'failed',
+        _error: outOfCredits,
+        _retry: sent._retry,
+        _sendId: sent._sendId,
+      });
+      for (const field of ['files', 'file_hashes', 'hide', 'metadata']) {
+        expect(prompts().at(-1)).not.toHaveProperty(field);
+      }
+    });
+
+    it.each(
+      (['earlier message', 'failed prompt attachments'] as const).flatMap((target) =>
+        (['before', 'after'] as const).map((order) => [target, order] as const)
+      )
+    )(
+      'keeps failed prompt state when editing %s with SSE %s the HTTP response',
+      async (target, order) => {
+        const conv$ = conversations$.get('chat-placeholder')!;
+        conv$.needsInitialStep.set(false);
+        const { result } = renderInHost();
+        await act(async () => result.current.sendMessage({ message: 'Draw a chart' }));
+        act(() => eventHandlers!.onError!(outOfCredits));
+        const failed = prompts().at(-1)!;
+        const index = target === 'earlier message' ? 0 : conv$.data.log.peek().length - 1;
+        if (target === 'failed prompt attachments') {
+          conv$.data.log[index].files.set(['chart.csv']);
+        }
+        // Independent, serialized HTTP/SSE snapshots contain no window-local fields.
+        const log: Message[] = conv$.data.log.peek().map(({ role, content, timestamp }) => ({
+          role,
+          content,
+          timestamp,
+        }));
+        if (target === 'earlier message') log[index].content = 'Explain gptme';
+        const emitEdit = () =>
+          eventHandlers!.onConversationEdited!({
+            index,
+            truncated: false,
+            log: structuredClone(log),
+            branches: { main: structuredClone(log) },
+          });
+        editMessageApi.mockImplementation(async () => {
+          if (order === 'before') emitEdit();
+          return { log: structuredClone(log), branches: { main: structuredClone(log) } };
+        });
+        await act(async () => {
+          await result.current.editMessage(index, log[index].content, false, []);
+        });
+        const expectPreserved = () => {
+          expect(prompts().at(-1)).toMatchObject({
+            _status: 'failed',
+            _error: outOfCredits,
+            _retry: failed._retry,
+          });
+          expect(prompts().at(-1)).not.toHaveProperty('files');
+          expect(conv$.data.branches.main.peek().at(-1)?._retry).toEqual(failed._retry);
+        };
+        expectPreserved();
+        if (order === 'after') act(emitEdit);
+        expectPreserved();
+        await act(async () => result.current.retryMessage(prompts().at(-1)!));
+        expect(sendMessageApi).toHaveBeenCalledTimes(1); // only the original send
+        expect(step).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each(
+      (['edit', 'regenerate', 'rerun', 'rerun fallback'] as const).flatMap((action) =>
+        (['before', 'after'] as const).map((order) => [action, order] as const)
+      )
+    )(
+      'keeps the new Retry when a truncating %s event arrives %s its HTTP response',
+      async (action, order) => {
+        const conv$ = conversations$.get('chat-placeholder')!;
+        conv$.needsInitialStep.set(false);
+        const prompt: Message = {
+          role: 'user',
+          content: 'Draw a chart',
+          timestamp: '2027-01-02T13:36:50.000000+00:00',
+        };
+        const reply: Message = {
+          role: 'assistant',
+          content: 'Drawing',
+          timestamp: '2027-01-02T13:36:55.000000+00:00',
+        };
+        conv$.data.log.set([
+          prompt,
+          reply,
+          { role: 'system', content: 'old output', timestamp: '2027-01-02T13:36:59Z' },
+        ]);
+        const editedPrompt = action === 'edit' ? { ...prompt, content: 'Draw a table' } : prompt;
+        const rerun = action.startsWith('rerun');
+        const log = rerun ? [editedPrompt, reply] : [editedPrompt];
+        const emitEdit = () =>
+          eventHandlers!.onConversationEdited!({
+            index: rerun ? 1 : 0,
+            truncated: true,
+            log: structuredClone(log),
+            branches: { main: structuredClone(log) },
+          });
+        // HTTP and SSE carry the same log_dict, but are deserialized independently.
+        editMessageApi.mockImplementation(async () => {
+          if (order === 'before') emitEdit();
+          return { log: structuredClone(log), branches: { main: structuredClone(log) } };
+        });
+        if (action === 'rerun fallback') rerunTools.mockRejectedValueOnce(new Error('No tools'));
+        const { result } = renderInHost();
+        await waitFor(() => expect(eventHandlers).toBeDefined());
+        await act(async () => {
+          if (action === 'edit') await result.current.editMessage(0, editedPrompt.content, true);
+          else if (action === 'regenerate') await result.current.regenerateMessage(1);
+          else await result.current.rerunFromMessage(1);
+        });
+        expect(prompts().at(-1)?._retry).toBeDefined();
+        mockToast.mockClear();
+        act(() => {
+          if (order === 'after') emitEdit();
+          eventHandlers!.onError!(outOfCredits);
+        });
+        expect(prompts().at(-1)).toMatchObject({
+          _status: 'failed',
+          _error: outOfCredits,
+          _retry: { persistence: 'saved' },
+        });
+        expect(mockToast).not.toHaveBeenCalled();
+        await act(async () => result.current.retryMessage(prompts().at(-1)!));
+        expect(sendMessageApi).not.toHaveBeenCalled();
+        expect(step).toHaveBeenCalledTimes(action === 'rerun' ? 1 : 2);
+      }
+    );
+
+    it.each([false, true])(
+      'drops state from a rewritten prompt, truncated: %s',
+      async (truncated) => {
+        conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+        const { result } = renderInHost();
+        await act(async () => {
+          await result.current.sendMessage({ message: 'Draw a chart' });
+        });
+        act(() => eventHandlers!.onError!(outOfCredits));
+        expect(prompts().at(-1)).toMatchObject({ _status: 'failed', _retry: expect.anything() });
+        const timestamp = prompts().at(-1)!.timestamp;
+        const log: Message[] = [{ role: 'user', content: 'Draw a table', timestamp }];
+        act(() =>
+          eventHandlers!.onConversationEdited!({
+            index: 0,
+            truncated,
+            log,
+            branches: { main: log },
+          })
+        );
+        expect(prompts()).toEqual(log); // neither the error nor the Retry of the old text
+      }
+    );
+
     it('raises a toast when no message shows the refusal', async () => {
       conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
       renderInHost();
@@ -3187,6 +3513,93 @@ describe('useConversation', () => {
       expect(mockToast).not.toHaveBeenCalled();
     });
   });
+
+  it.each([
+    ['', 'streamed'],
+    [' after a reconnect completed its row', 'folded'],
+    [' without generation_started or tokens', 'missing'],
+    [' after a reconnected reply finished and the next stream was missed', 'rebound'],
+  ])(
+    'replaces the streamed text with its saved copy when the provider fails%s',
+    async (_, delivery) => {
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      if (delivery === 'rebound') {
+        act(() => {
+          const initial = conversations$.get('chat-placeholder')!.data.log.peek()[0];
+          replaceLog('chat-placeholder', [
+            initial,
+            {
+              role: 'assistant',
+              content: 'Earlier',
+              timestamp: '2026-06-07T00:00:01Z',
+              isComplete: false,
+            } as Message,
+          ]);
+          eventHandlers!.onToken!(' reply');
+          eventHandlers!.onMessageComplete!({
+            role: 'assistant',
+            content: 'Earlier reply',
+            timestamp: '2026-06-07T00:00:01Z',
+          });
+        });
+      }
+      await act(async () => {
+        await result.current.sendMessage({ message: 'A story' });
+      });
+      const error = 'Error code: 402 - Payment required';
+      const saved: Message = {
+        role: 'assistant',
+        content: 'Once upon a time [INTERRUPTED]',
+        timestamp: '2026-11-18T16:00:00.123456Z',
+      };
+      const system = (content: string, hide: boolean): Message => ({
+        role: 'system',
+        content,
+        hide,
+        timestamp: `2026-11-18T16:00:0${hide ? 1 : 2}Z`,
+      });
+      const log$ = conversations$.get('chat-placeholder')!.data.log;
+      const shown = () =>
+        log$
+          .get()
+          .filter((message) => message.role === 'assistant')
+          .map((message) => message.content);
+      const earlier = delivery === 'rebound' ? ['Earlier reply'] : [];
+      if (delivery !== 'missing' && delivery !== 'rebound') {
+        act(() => {
+          eventHandlers!.onMessageStart!();
+          eventHandlers!.onToken!('Once upon a time\n\n```shell\nls');
+        });
+        await waitFor(() => expect(shown()).toEqual(['Once upon a time\n\n```shell\nls']));
+      }
+      act(() => {
+        if (delivery === 'folded') {
+          const row$ = log$[log$.length - 1];
+          const { role, content, timestamp } = row$.peek();
+          row$.set({ role, content, timestamp });
+        }
+        eventHandlers!.onMessageAdded!(system('LLM request failed: it broke off.', true));
+        eventHandlers!.onMessageAdded!(system(`Error: ${error}`, false));
+        eventHandlers!.onError!(error, saved);
+      });
+      expect(shown()).toEqual([...earlier, saved.content]);
+      const roles = log$.get().map((message) => message.role);
+      expect(roles.slice(-4)).toEqual(['user', 'assistant', 'system', 'system']);
+
+      // A replay of the event after a reconnect adds nothing.
+      act(() => eventHandlers!.onError!(error, saved));
+      expect(shown()).toEqual([...earlier, saved.content]);
+
+      const prompt = log$.get().find((message) => message.content === 'A story')!;
+      expect(prompt._status).toBe('failed');
+      (step as jest.Mock).mockClear();
+      await act(async () => {
+        await result.current.retryMessage(prompt);
+      });
+      expect(step).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('allows successive refusal diagnostics but does not blame a late upload', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);

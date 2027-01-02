@@ -8,6 +8,7 @@ import atexit
 import errno
 import hashlib
 import importlib
+import itertools
 import json
 import logging
 import os
@@ -3528,8 +3529,12 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     embedded_ids: set[int] = set()
     for key, msg in latest.items():
         content = msg.content if isinstance(msg.content, str) else ""
+        # A shortened section is also contained in the longer one it replaces.
+        replaces = (msg.metadata or {}).get("resume_replaces")
         if content and any(
-            m is not msg and isinstance(m.content, str) and content in m.content
+            m is not msg
+            and isinstance(m.content, str)
+            and content in (m.content.replace(replaces, "") if replaces else m.content)
             for m in embed_bases
         ):
             embedded.add(key)
@@ -3564,6 +3569,12 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
         and isinstance(m.content, str)
         and m.content
     ]
+    # The startup prompt records its own profile section; the message names it.
+    older_copies += [
+        replaces
+        for m in latest.values()
+        if (replaces := (m.metadata or {}).get("resume_replaces"))
+    ]
     if older_copies:
         stripped: list[Message] = []
         for i, m in enumerate(remaining):
@@ -3571,7 +3582,9 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
                 stripped.append(m)
                 continue
             content = m.content
-            for old in older_copies:
+            # Strip full sections before historical prefixes, or an edited
+            # profile's trailing instructions can survive its removal.
+            for old in sorted(older_copies, key=len, reverse=True):
                 if old in content:
                     content = content.replace(old, "", 1)
             stripped.append(m if content == m.content else replace(m, content=content))
@@ -3584,6 +3597,9 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
     # legacy section instead of sending both versions to the model.
     # Scoped to known section kinds: a generic first-line prefix match could
     # drop an unrelated user-authored section that happens to share the header.
+    # The core prompt is never such a section: it holds the user's --system text,
+    # which may start with the same header. Before v0.34.0 a profile was added
+    # after the core prompt; since then it is joined into it.
     SECTION_HEADER_BY_KEY = {"agent_profile": "# Agent Profile:"}
     drop_prefixes = {
         SECTION_HEADER_BY_KEY[key] for key in latest if key in SECTION_HEADER_BY_KEY
@@ -3606,12 +3622,18 @@ def _hoist_resume_msgs(msgs: list[Message]) -> list[Message]:
                     return False
             return True
 
+        startup = list(itertools.takewhile(lambda m: m.role == "system", remaining))
+        # A failed start can log an unpinned error before the core prompt.
+        core = next((m for m in startup if m.pinned), startup[0] if startup else None)
+        sections = {id(m) for m in startup if m is not core}
         remaining = [
             m
-            for i, m in enumerate(remaining)
+            for m in remaining
             if not (
-                i < leading_len
+                id(m) in sections
                 and isinstance(m.content, str)
+                # A prompt that records its profile needs no guess from its text.
+                and "prompt_profile" not in (m.metadata or {})
                 and any(
                     _is_standalone_profile_section(m.content, p) for p in drop_prefixes
                 )

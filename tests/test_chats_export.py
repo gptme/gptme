@@ -13,6 +13,7 @@ import pytest
 from gptme.logmanager import Log
 from gptme.message import Message
 from gptme.util.export import export_chat_to_markdown
+from gptme.util.uri import URI
 
 Role = Literal["system", "user", "assistant"]
 
@@ -59,6 +60,33 @@ class TestExportMarkdown:
         assert "before \U0001f600" in content
         assert r"cut \ud83d emoji" in content
         assert "after" in content
+
+    def test_attached_files_are_named(self, tmp_path: Path) -> None:
+        log = _make_log(
+            _make_msg("user", "", files=[Path("/home/me/secret/shot.png")]),
+            _make_msg(
+                "user",
+                "```\nleft open",
+                files=[
+                    Path("odd `name`\n.md"),
+                    URI("https://me:pw@example.com/a/report.pdf?token=abc"),
+                ],
+            ),
+            _make_msg("assistant", "No file here"),
+        )
+        output = tmp_path / "chat.md"
+        export_chat_to_markdown("test-chat", log, output)
+
+        content = output.read_text(encoding="utf-8")
+        note = "Attached, not part of this export"
+        assert content.count(note) == 2
+        assert f"{note}: `shot.png`\n" in content
+        # After the block that the message leaves open, not inside it
+        assert (
+            f"left open\n```\n\n{note}: `` odd `name` .md ``, `report.pdf`\n" in content
+        )
+        for private in ("/home/me", "secret", "example.com", "pw", "abc"):
+            assert private not in content
 
     def test_timestamp_formatting(self, tmp_path: Path):
         """Test that timestamps are formatted correctly."""
@@ -446,6 +474,71 @@ class TestExportJsonl:
         assert result.exit_code == 0, result.output
         assert json.loads(output.read_text(encoding="utf-8"))["content"] == "Hello"
         assert conversation.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("config", "title"),
+        [
+            ('[chat]\nname = "Fix the [slug] page"\n', "Fix the [slug] page"),
+            ("[chat]\n", "conversation"),
+            (None, "conversation"),
+            ("[chat\n", "conversation"),  # broken: the export still works
+        ],
+    )
+    def test_title_is_the_name_of_the_conversation(
+        self, conversation: Path, config: str | None, title: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        if config is not None:
+            (conversation.parent / "config.toml").write_text(config, encoding="utf-8")
+        result = CliRunner().invoke(
+            main, ["chats", "export", "conversation", "-o", "chat.md"]
+        )
+        assert result.exit_code == 0, result.output
+        text = Path("chat.md").read_text(encoding="utf-8")
+        assert text.splitlines()[0] == f"# {title}"
+        assert not (conversation.parent / "workspace").exists()
+
+    @pytest.mark.parametrize("fmt", ["markdown", "jsonl"])
+    def test_dash_prints_the_same_bytes_as_a_file(
+        self, conversation: Path, fmt: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        args = ["chats", "export", "conversation", "--safety-check", "-f", fmt, "-o"]
+        to_file = CliRunner().invoke(main, [*args, "chat.txt"])
+        assert to_file.exit_code == 0, to_file.output
+        result = CliRunner().invoke(main, [*args, "-"])
+        assert result.exit_code == 0, result.output
+        assert result.stdout_bytes == Path("chat.txt").read_bytes()
+        assert "Safety" in result.stderr
+        assert not Path("-").exists()
+
+    def test_dash_keeps_errors_off_stdout(
+        self, conversation: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        result = CliRunner().invoke(main, ["chats", "export", "missing", "-o", "-"])
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "Chat 'missing' not found" in result.stderr
+
+        def fail(_name: str, _log: Log, path: Path) -> None:
+            path.write_text("half an export", encoding="utf-8")
+            raise OSError("disk full")
+
+        monkeypatch.setattr("gptme.util.export.export_chat_to_markdown", fail)
+        result = CliRunner().invoke(
+            main, ["chats", "export", "conversation", "-o", "-"]
+        )
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "Error: Export failed: disk full" in result.stderr
 
     @pytest.mark.parametrize(
         ("fmt", "output"),

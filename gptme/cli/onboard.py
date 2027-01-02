@@ -22,6 +22,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from ..config import config_path, get_config, set_config_value
+from ..config.env_table import env_table_get
 from ..config.user import (
     USER_CONFIG_SOURCE_LOCAL,
     InvalidConfigError,
@@ -417,7 +418,7 @@ def _current_default_model() -> tuple[str | None, bool]:
     as the current default so the replacement is confirmed first.
     """
     user = get_config().user
-    current = user.models.default or user.env.get("MODEL") or None
+    current = user.models.default or env_table_get(user.env, "MODEL") or None
     in_local = get_default_model_source() == USER_CONFIG_SOURCE_LOCAL
     return current, in_local
 
@@ -512,6 +513,74 @@ def _create_config(provider: str, model: str | None = None) -> Path | None:
     return conf_path
 
 
+def _connect_provider() -> bool:
+    """Offer the sign-in menu of a first ``gptme`` start; True once connected."""
+    from ..config import save_default_model
+    from ..llm.models import get_model
+    from .setup import ask_for_api_key
+
+    console.print("\n[bold]Step 2: Connect a provider[/bold]")
+    try:
+        provider, _ = ask_for_api_key(require_default_model=True)
+    except EOFError:
+        # Ctrl-D leaves the menu: show how to do it by hand.
+        console.print()
+        return False
+    except Exception as e:
+        console.print(f"[red]❌ Setup failed: {escape(str(e))}[/red]")
+        return False
+
+    # The sign-ins save a default themselves. A custom provider does not, and
+    # the next start would not find it. Keep a default that already fits.
+    try:
+        current, _ = _current_default_model()
+        if current and current.startswith(f"{provider}/"):
+            model = current
+        else:
+            model = get_model(provider).model
+            if not model.startswith(f"{provider}/"):
+                model = f"{provider}/{model}"
+            # Ask first: the user chose the current default.
+            try:
+                replace = not current or Confirm.ask(
+                    f"Your default model is {escape(current)}. "
+                    f"Replace it with {escape(model)}?",
+                    default=True,
+                )
+            except EOFError:  # Ctrl-D: keep it
+                console.print()
+                replace = False
+            if replace:
+                # Writes to the file that sets the default, local or main.
+                save_default_model(model)
+            else:
+                console.print(
+                    f"[green]✅ Connected to {escape(provider)}.[/green]\n"
+                    f"Your default model is still {escape(str(current))}. To use "
+                    f"{escape(provider)}, start with:\n"
+                    f"  gptme -m {escape(model)}"
+                )
+                return True
+    except Exception as e:
+        # The credentials are saved: don't send the user through sign-in again.
+        console.print(
+            f"[green]✅ Connected to {escape(provider)}.[/green]\n"
+            f"[yellow]⚠️ Could not save a default model: {escape(str(e) or type(e).__name__)}[/yellow]\n"
+            f"Start with: gptme -m {escape(provider)}/MODEL-NAME"
+        )
+        return True
+    console.print(
+        Panel.fit(
+            f"[green]✅ Connected to {escape(provider)}![/green]\n\n"
+            f"Model: {escape(model)}\n\n"
+            "Run [bold]gptme[/bold] to start chatting!",
+            title="🎉 Ready to go!",
+            border_style="green",
+        )
+    )
+    return True
+
+
 def _run_wizard(check_only: bool = False) -> int:
     """Run the onboarding wizard."""
     from ..llm.validate import OAUTH_PROVIDERS
@@ -534,6 +603,8 @@ def _run_wizard(check_only: bool = False) -> int:
 
     if not available_providers:
         console.print("\n[red]❌ No provider configured![/red]")
+        if not check_only and sys.stdin.isatty() and _connect_provider():
+            return 0
         console.print("\nTo use gptme, sign in with a subscription or set an API key.")
         console.print(
             "\n[bold]Option 1[/bold] — sign in with a subscription you already pay for:"
@@ -644,6 +715,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     """
     First-run onboarding wizard for gptme.
 
+    \b
     Helps you:
     - Detect available API providers
     - Select your preferred model

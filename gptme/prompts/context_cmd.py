@@ -87,7 +87,8 @@ def get_project_context_cmd_output(
     """
     from ..util import console
 
-    console.log(f"Using project context command: {cmd}")
+    # The command can contain "[/]", which Rich would reject as a closing tag.
+    console.log(f"Using project context command: {cmd}", markup=False)
     try:
         start = time.time()
         env = os.environ.copy()

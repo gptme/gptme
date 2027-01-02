@@ -116,12 +116,6 @@ def _report_named_resume(logdir: Path, workspace: Path, *, prompt_given: bool) -
     else:
         logger.info(notice)
 
-    if not workspace.is_dir():
-        logger.warning(
-            f"The conversation's workspace {workspace} no longer exists; "
-            "its history may not match the files."
-        )
-        return
     missing = sorted(p for p in _saved_paths(messages, workspace) if not p.exists())
     if missing:
         examples = ", ".join(str(p.relative_to(workspace)) for p in missing[:3])

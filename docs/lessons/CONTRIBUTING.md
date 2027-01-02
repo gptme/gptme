@@ -200,11 +200,11 @@ Only create companion doc if:
 ### 5. Test Lesson Inclusion
 
 ```bash
-# Test keyword matching
-gptme --show-hidden "message with keyword1 and keyword2"
+# Test keyword matching: lists the lessons that were included, after the reply
+gptme -n "message with keyword1 and keyword2" - '/log --hidden' | grep -A 20 "# Relevant Lessons"
 
-# Verify in logs
-grep "Including lesson" ~/.local/share/gptme/logs/*/conversation.jsonl
+# Find earlier conversations that included lessons
+grep -l "# Relevant Lessons" ~/.local/share/gptme/logs/*/conversation.jsonl
 
 # Check context size
 cat /tmp/context.txt | gptme-util tokens count
@@ -285,7 +285,7 @@ Before submitting a lesson:
 1. **Keyword Test**:
    ```bash
    # Verify lesson is included when keywords present
-   gptme "message with lesson keyword" --show-hidden | grep "lesson-name"
+   gptme -n "message with lesson keyword" - '/log --hidden' | grep "# Title of the lesson"
    ```
 
 2. **Size Test**:

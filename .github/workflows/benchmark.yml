@@ -276,6 +276,8 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
@@ -298,15 +300,17 @@ jobs:
           gh run download "$run_id" --name "tui-typing-${{ matrix.os }}" --dir last-master || true
         fi
 
-    - name: Measure typing in a real terminal
-      # Reported only, no limit yet: --max-delay-ms is for when the runners'
-      # variance is known (#7857). Wrong or missing text does fail.
+    - name: Measure typing and scrolling in a real terminal
+      # Fail only a repeat-confirmed 2s freeze (#7857), with 4x headroom. Worst of
+      # 12 master runs for typing: 296 ms Linux, 471 ms macOS. Worst of 13 for
+      # scrolling: 269 ms Linux, 495 ms macOS, and none was unmeasured.
       run: |
         compare=()
         if [ -f last-master/tui-typing.json ]; then
           compare=(--compare-to last-master/tui-typing.json)
         fi
         uv run --no-sync python scripts/bench_tui_typing.py \
+          --max-delay-ms 2000 \
           ${compare[@]+"${compare[@]}"} \
           --output tui-typing.json \
           --markdown "$GITHUB_STEP_SUMMARY"

@@ -65,13 +65,19 @@ Paths below are relative to the repository root.
 
 ## Completion and side-effect safety
 
-`llm._reply_stream()` can break on a complete runnable tool and drain remaining
-provider events for metadata before returning. A drain failure must not execute
-the failed attempt's tool. Server custom streaming has a separate early-break
-path; it does not inherit this safety contract automatically.
+`llm._reply_stream()` can break on a complete runnable tool, or before a tool
+result that the model wrote itself, and drain remaining provider events for
+metadata before returning. The drained text is always dropped, so nothing in it
+can change the reply or its call. If only the connection is lost during the
+drain (`recovery.stream_tail_lost`), the reply is kept without the final token
+usage, instead of paying for the generation again.
+A failure that the provider reports, any other error, and a connection cut by
+Stop or a cancel still discard the attempt, and its tool must not run. Server
+custom streaming has a separate early-break path that doesn't read the rest.
 
 `ToolUse._iter_from_tool` requires a complete JSON boundary before parsing;
-Responses native calls are withheld until reconciliation. Neither syntactic
+Responses native calls are withheld until reconciliation. Except for the lost
+tail above, where a complete call was already seen, neither syntactic
 completeness nor natural iterator exhaustion proves provider completion.
 Chat Completions requires a non-null `finish_reason`, Anthropic requires
 `message_stop`, and Responses requires a terminal completed/done/incomplete

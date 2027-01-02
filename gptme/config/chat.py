@@ -5,17 +5,19 @@ tool configuration, workspace paths, and agent settings.
 """
 
 import copy
+import errno
 import importlib
 import logging
 import math
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import IO, TYPE_CHECKING, Any, get_args
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
@@ -56,7 +58,7 @@ from .models import (
     mcp_servers_by_name,
     strip_inherited_mcp_secrets_dict,
 )
-from .project import get_project_config
+from .project import get_agent_config, get_project_config
 from .user import (
     _back_up_before_reencoding,
     _filter_known_fields,
@@ -102,20 +104,54 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None
 
 
+def _lock_exclusive(lock: IO[bytes], timeout: float | None) -> None:
+    """Lock ``lock``, waiting at most ``timeout`` seconds (None: no limit).
+
+    Raises ``TimeoutError`` on every platform when the wait ends without it.
+    """
+    if fcntl is not None and timeout is None:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return
+    if fcntl is None and msvcrt is None:
+        return
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                # LK_LOCK gives up after about ten seconds, so poll instead.
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(
+                    errno.ETIMEDOUT,
+                    "Another gptme process is still changing this conversation's "
+                    "settings",
+                    str(lock.name),
+                ) from e
+        time.sleep(0.05)
+
+
 @contextmanager
-def chat_config_lock(logdir: Path):
-    """Serialize config.toml read-modify-write operations for one chat."""
+def chat_config_lock(logdir: Path, timeout: float | None = None):
+    """Serialize config.toml read-modify-write operations for one chat.
+
+    Waits for another holder without limit, or raises ``TimeoutError`` after
+    ``timeout`` seconds.
+    """
     lock_path = logdir / ".config.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        elif msvcrt is not None:  # pragma: no cover - Windows
+        if fcntl is None and msvcrt is not None:
             if lock.seek(0, os.SEEK_END) == 0:
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        _lock_exclusive(lock, timeout)
         try:
             yield
         finally:
@@ -281,10 +317,21 @@ class ChatConfig:
     workspace: Path = field(default_factory=Path.cwd)
     agent: Path | None = None
     system_prompt: str | None = None
+    # Explicit base-prompt selection (distinct from appended system_prompt).
+    # None inherits the workspace's [prompt] system setting.
+    prompt: str | None = None
     # Agent profile the conversation was launched with (--agent-profile).
     # Persisted so a resume or interface switch re-applies the profile's
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
+    # Set when ``tools`` came from that profile: "" for the profile's own list,
+    # or the ``+x``/``-x`` that --tools applied to it. None when the user chose
+    # the list itself (or it predates this key). Leaving the profile drops only
+    # what the profile gave; an explicit list stays.
+    profile_tool_spec: str | None = None
+    # The conversation's own ``tools`` from before the profile replaced them, for
+    # when it is left again. None when it used the defaults.
+    tools_before_profile: list[str] | None = None
 
     # What the conversation was started for: "eval", "test" or "work". Set from
     # GPTME_RUN_KIND by the first save; None when the starter didn't say.
@@ -313,6 +360,12 @@ class ChatConfig:
     # What that spec expanded to. Once ``tools`` differs, a caller replaced it
     # and save() writes the replacement instead of the spec.
     _relative_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The live selection before CLI setup adds run-mode tools such as complete.
+    # Paired with _relative_tools so an intentional replacement wins. None
+    # means this object did not pass through CLI setup. Never persisted.
+    _tools_before_mode_adjustment: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
     # A resumed conversation whose tools this run's environment limited keeps
     # its own saved value here, so a later save() writes that back instead of
     # this run's expansion. The baseline records the live tools it was captured
@@ -331,16 +384,13 @@ class ChatConfig:
     # The ``tools`` list as read from disk. An entry from it that cannot run on
     # this machine is skipped at tool init; a newly requested one is an error.
     _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # The [chat] values this object's last save() wrote.
+    _written: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def agent_config(self) -> AgentConfig | None:
         """Get the agent configuration if available."""
-        if not self.agent:
-            return None
-        agent_project_config = get_project_config(self.agent)
-        if agent_project_config and agent_project_config.agent:
-            return agent_project_config.agent
-        return None
+        return get_agent_config(self.agent) if self.agent else None
 
     @classmethod
     def from_dict(
@@ -408,6 +458,15 @@ class ChatConfig:
         agent_profile = chat_data.get("agent_profile")
         if agent_profile is not None and not isinstance(agent_profile, str):
             raise ValueError("chat.agent_profile must be a string")
+        profile_tool_spec = chat_data.get("profile_tool_spec")
+        if profile_tool_spec is not None and not isinstance(profile_tool_spec, str):
+            raise ValueError("chat.profile_tool_spec must be a string")
+        tools_before = chat_data.get("tools_before_profile")
+        if tools_before is not None and not (
+            isinstance(tools_before, list)
+            and all(isinstance(tool, str) for tool in tools_before)
+        ):
+            raise ValueError("chat.tools_before_profile must be a list of strings")
 
         name = chat_data.get("name")
         if name is not None and not isinstance(name, str):
@@ -478,7 +537,7 @@ class ChatConfig:
             raise ValueError("chat.tools must be a list of strings")
         if chat_data.get("run_kind") not in (None, *RUN_KINDS):
             raise ValueError(f"chat.run_kind must be one of {', '.join(RUN_KINDS)}")
-        for field_name in ("name", "model"):
+        for field_name in ("name", "model", "prompt"):
             val = chat_data.get(field_name)
             if val is not None and not isinstance(val, str):
                 raise ValueError(
@@ -570,10 +629,12 @@ class ChatConfig:
             "_degraded",
             "_relative_tool_spec",
             "_relative_tools",
+            "_tools_before_mode_adjustment",
             "_saved_tools_to_persist",
             "_saved_tools_baseline",
             "_tools_for_this_run",
             "_saved_tools",
+            "_written",
             "_load_failure",
             "agent",
             "env",
@@ -1084,6 +1145,7 @@ class ChatConfig:
 
         # A key just written with a changed value no longer holds a read-time
         # stand-in, so a later revert to the stand-in value must be written too.
+        self._written = copy.deepcopy(config_dict["chat"])
         self._preserved = {
             (section, k): stand_in
             for (section, k), stand_in in self._preserved.items()
@@ -1222,9 +1284,20 @@ class ChatConfig:
                 config = replace(config, **{field_name: cli_value})
 
         # A replacement tool list is a new explicit boundary unless its caller
-        # also supplied provenance for an interactive default.
+        # also supplied provenance for an interactive default or a profile.
         if cli_config is not None and cli_config.tools is not None:
-            config = replace(config, implicit_watch=cli_config.implicit_watch)
+            config = replace(
+                config,
+                implicit_watch=cli_config.implicit_watch,
+                profile_tool_spec=cli_config.profile_tool_spec,
+                # Still a profile's list: what it replaced stays known.
+                tools_before_profile=(
+                    config.tools_before_profile
+                    if cli_config.tools_before_profile is None
+                    and cli_config.profile_tool_spec is not None
+                    else cli_config.tools_before_profile
+                ),
+            )
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

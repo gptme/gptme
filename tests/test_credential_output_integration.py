@@ -185,9 +185,7 @@ def test_shadow_warning_for_destructive_commands_sent_to_tmux(
     """The tmux tool has no denylist of its own, so by default it only gets the warning."""
     monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
 
-    assert (
-        guardrail_hook(ToolUse("tmux", [], f"send-keys -t x '{command}' Enter")) is None
-    )
+    assert guardrail_hook(ToolUse("tmux", [], f"send-keys x '{command}' Enter")) is None
 
     warning = caplog.text.lower()
     assert "guardrail warning: " in warning

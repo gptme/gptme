@@ -28,13 +28,19 @@ EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
 
 
 class ReportLogsDirError(click.Command):
-    """Report a logs directory that cannot be created as one error line."""
+    """Report an unusable logs directory or config file as one error line."""
 
     def invoke(self, ctx: click.Context) -> Any:
         try:
             return super().invoke(ctx)
         except LogsDirError as e:
             raise click.ClickException(str(e)) from e
+        except ValueError as e:
+            from ..config.user import InvalidConfigError
+
+            if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            raise
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
@@ -44,6 +50,17 @@ def _is_conversation_lock_error(e: BaseException) -> bool:
     """
     msg = str(e).lower()
     return "another gptme instance" in msg and "is using" in msg
+
+
+def is_setup_error(e: BaseException) -> bool:
+    """No provider is set up, or the chosen one has no API key or sign-in yet."""
+    from ..credentials import MissingKeyError, NotSignedInError
+    from ..init import NoProviderError
+    from ..llm.llm_gptme import GptmeAuthError
+
+    return isinstance(
+        e, NoProviderError | MissingKeyError | NotSignedInError | GptmeAuthError
+    )
 
 
 def _is_bare_socks_proxy(name: str, value: str) -> bool:
@@ -100,10 +117,9 @@ def _is_users_to_fix(e: BaseException) -> bool:
 
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
-    from ..init import NoProviderError
     from ..llm.credential_errors import describe_missing_model
 
-    if isinstance(e, NoProviderError) and not verbose:
+    if is_setup_error(e) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
         logger.error(str(e))
         return

@@ -177,11 +177,15 @@ def check_directories(workspace: Path, report: DoctorReport, fix: bool = False) 
         if path.is_dir():
             md_count = len(list(path.glob("*.md")))
             report.passed(desc, f"{dirname}/ ({md_count} .md files)")
+        elif fix:
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                report.fail(desc, f"{dirname}/ could not be created: {e.strerror}")
+            else:
+                report.passed(desc, f"{dirname}/ was missing, created it")
         else:
             report.fail(desc, f"{dirname}/ not found")
-            if fix:
-                path.mkdir(parents=True, exist_ok=True)
-                logger.info("Created %s/", dirname)
 
     for dirname, desc in optional_dirs:
         path = workspace / dirname
@@ -311,19 +315,27 @@ def check_submodules(workspace: Path, report: DoctorReport, fix: bool = False) -
                     uninitialized.append(parts[1])
 
         if uninitialized:
-            report.warn(
-                "Submodules",
-                f"{len(uninitialized)} uninitialized: {', '.join(uninitialized)}",
-            )
-            if fix:
-                subprocess.run(
+            names = f"{len(uninitialized)} uninitialized: {', '.join(uninitialized)}"
+            if not fix:
+                report.warn("Submodules", names)
+                return
+            try:
+                update = subprocess.run(
                     [GIT_CMD, "submodule", "update", "--init", "--recursive"],
                     cwd=workspace,
                     capture_output=True,
+                    text=True,
                     timeout=60,
                     check=False,
                 )
-                logger.info("Initialized submodules")
+            except subprocess.TimeoutExpired:
+                report.warn("Submodules", f"{names} (download took over 60 s)")
+                return
+            if update.returncode == 0:
+                report.passed("Submodules", f"initialized {', '.join(uninitialized)}")
+            else:
+                reason = (update.stderr.strip().splitlines() or ["git failed"])[-1]
+                report.warn("Submodules", f"{names} (could not initialize: {reason})")
         else:
             report.passed("Submodules", "all initialized")
 

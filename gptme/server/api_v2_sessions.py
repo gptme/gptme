@@ -123,6 +123,9 @@ from .streamed_reply import interrupted_event
 
 logger = logging.getLogger(__name__)
 
+# How long a step request waits for its first token or an early error.
+_STEP_STARTUP_TIMEOUT = 5.0
+
 
 def _get_request_json_object() -> dict | tuple[flask.Response, int]:
     """Return request JSON as an object or a 400 error response.
@@ -765,8 +768,6 @@ def api_conversation_step(conversation_id: str):
                     "changed_fields": changed_fields,
                 },
             )
-        if stream is None:
-            stream = chat_config.stream
         # bool is a subclass of int: True grants one call, False none.
         session.auto_confirm_count = -1 if auto_confirm is False else int(auto_confirm)
         auto_confirm_enabled = session.auto_confirm_count > 0
@@ -893,11 +894,10 @@ def api_conversation_step(conversation_id: str):
 
     # Wait briefly for early errors (bad model, auth failure, empty messages, etc.)
     # so we can return them in the HTTP response instead of swallowing silently.
-    # We poll the session events for up to 5 seconds, looking for either
+    # We poll the session events for up to _STEP_STARTUP_TIMEOUT, looking for either
     # a "generation_progress" event (success) or an "error" event (failure).
-    _STARTUP_TIMEOUT = 5.0
     _POLL_INTERVAL = 0.1
-    deadline = time.monotonic() + _STARTUP_TIMEOUT
+    deadline = time.monotonic() + _STEP_STARTUP_TIMEOUT
     while time.monotonic() < deadline:
         # Check new events since we started
         new_events, next_event_index = session.read_events(initial_event_count)
@@ -1141,6 +1141,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                     max_tokens=tool_exec.max_tokens,
                     temperature=tool_exec.temperature,
                     top_p=tool_exec.top_p,
+                    stream=tool_exec.stream,
                 )
             except Exception:
                 # Dispatch failed before the worker could claim the pending call.
@@ -1301,6 +1302,7 @@ def api_conversation_tool_confirm(conversation_id: str):
                 max_tokens=current_tool.max_tokens,
                 temperature=current_tool.temperature,
                 top_p=current_tool.top_p,
+                stream=current_tool.stream,
             )
         finally:
             if not continuation_dispatched:

@@ -545,6 +545,7 @@ def device_flow_authenticate(
                 "access_token": access_token,
                 "expires_at": expires_at,
                 "server_url": service_base,
+                "auth_url": auth_base,  # where `gptme-auth logout` ends it
             }
             if is_supabase_service_url(service_base):
                 result["base_url"] = f"{service_base}/functions/v1/messages"
@@ -553,6 +554,9 @@ def device_flow_authenticate(
 
         if poll_resp.status_code == 428:
             # authorization_pending — keep polling
+            continue
+        if poll_resp.status_code >= 500:
+            # The device code stays valid, so a server hiccup is no reason to stop.
             continue
 
         # Other errors
@@ -568,7 +572,11 @@ def device_flow_authenticate(
 
         if error == "authorization_pending":
             continue
-        if error == "slow_down":
+        # A 429 that doesn't end the sign-in only means: ask less often.
+        if error == "slow_down" or (
+            poll_resp.status_code == 429
+            and error not in ("access_denied", "expired_token")
+        ):
             interval = min(interval + 5, 30)
             continue
         raise RuntimeError(f"Device flow failed: {error}")

@@ -8,6 +8,7 @@ server session exists, else queued and drained at STEP_PRE.
 Design: knowledge/design/2026-09-10-gptme-monitors-and-completion-events.md
 """
 
+import atexit
 import codecs
 import io
 import logging
@@ -16,13 +17,17 @@ import queue
 import re
 import select
 import shlex
+import shutil
+import signal
 import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -93,7 +98,9 @@ class Watch:
     cancelled: bool = False
     fired: bool = False
     logdir: Path | None = None  # routing key: conversation logdir at arm time
-    proc: subprocess.Popen | None = None  # set for run/stream; killed on cancel
+    proc: subprocess.Popen | None = None  # the latest command; killed on cancel
+    # `proc`, and earlier `until` probes that left something running
+    procs: list[subprocess.Popen] = field(default_factory=list)
     # Session workspace at arm time. Commands run here, not in the process cwd:
     # a server shares one process (and one cwd) across conversations, and the
     # until-poller re-spawns from a thread outside the session's context.
@@ -178,22 +185,137 @@ def _get(watch_id: str, logdir: Path | None = None) -> Watch:
     return watch
 
 
-def _kill_proc(proc: subprocess.Popen | None) -> None:
-    """Best-effort terminate then kill a child, so no worker outlives cancel."""
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
+def _start(
+    watch: Watch, command: str, *, stderr: int = subprocess.STDOUT, **kwargs
+) -> subprocess.Popen[str] | None:
+    """Start a watched command in a session of its own; None once cancelled.
+
+    The terminal sends Ctrl-C to gptme's whole process group. Interrupting an
+    answer must not end a command that was started to run in the background.
+
+    Call it on the watch's own thread: a Ctrl-C lands on the thread that arms
+    the watch, and could leave a command running that nothing knows about.
+    """
+    from .shell import _record_shell_pgid
+
+    # Under the lock, so whoever cancels sees this command or prevents it.
+    with watch.lock:
+        if watch.cancelled:
+            return None
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            errors="replace",
+            cwd=watch.cwd,
+            start_new_session=os.name == "posix",
+            **kwargs,
+        )
+        watch.proc = proc
+        watch.procs = [p for p in watch.procs if _group_left(p)] + [proc]
+    _record_shell_pgid(proc.pid)
+    return proc
+
+
+def _signal_proc(proc: subprocess.Popen, *, force: bool = False) -> None:
+    """Signal a command and, if it leads its own process group, its children.
+
+    ``shell=True`` puts a shell in between; signalling only that one leaves the
+    command itself running.
+    """
+    leads_group = False
+    if os.name == "posix":
         try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            leads_group = proc.poll() is not None or os.getpgid(proc.pid) == proc.pid
+        except ProcessLookupError:
+            leads_group = True  # It ended just now; its children keep the group.
+    if leads_group:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+    elif force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+
+def _group_left(proc: subprocess.Popen) -> bool:
+    """Whether the command, or anything in the group it led, still runs."""
+    if proc.poll() is None:
+        return True
+    if os.name != "posix":
+        return False
+    try:
+        os.kill(proc.pid, 0)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False  # The command was reaped, so its PID is another process now.
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill_procs(procs: list[subprocess.Popen]) -> None:
+    """Best-effort terminate then kill commands, so no worker outlives cancel.
+
+    All get SIGTERM first and share one wait: one after the other, a few that
+    ignore it would take longer than a closing terminal leaves gptme.
+    """
+
+    def signal_left(*, force: bool) -> None:
+        for proc in left:
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-    except Exception:
-        logger.debug("failed to kill watched process", exc_info=True)
+                _signal_proc(proc, force=force)
+            except Exception:
+                logger.debug("failed to kill watched process", exc_info=True)
+
+    left = [proc for proc in procs if _group_left(proc)]
+    signal_left(force=False)
+    end = time.monotonic() + 2
+    while left and time.monotonic() < end:
+        time.sleep(0.02)
+        left = [proc for proc in left if _group_left(proc)]
+    signal_left(force=True)
+    end = time.monotonic() + 2
+    for proc in left:
+        try:
+            proc.wait(timeout=max(0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _kill_proc(proc: subprocess.Popen | None) -> None:
+    if proc is not None:
+        _kill_procs([proc])
+
+
+def _mark_cancelled(watch: Watch) -> list[subprocess.Popen]:
+    """Let no further command start; returns those that may still run."""
+    with watch.lock:
+        watch.cancelled = True
+        watch.cancel_event.set()
+        return list(watch.procs)
+
+
+def _cancel(watch: Watch) -> None:
+    """Cancel a watch and stop everything its commands left running."""
+    _kill_procs(_mark_cancelled(watch))
+
+
+def _stop_watches() -> None:
+    """Stop what the watches started, as gptme does with background shell jobs."""
+    with _watches_lock:
+        watches = list(_watches.values())
+    _kill_procs([proc for w in watches for proc in _mark_cancelled(w)])
+
+
+atexit.register(_stop_watches)
 
 
 def _close_stdout(proc: subprocess.Popen | None) -> None:
@@ -211,11 +333,13 @@ def _close_stdout(proc: subprocess.Popen | None) -> None:
         pass
 
 
-def _record_event(watch: Watch, text: str) -> bool:
+def _record_event(watch: Watch, text: str, final: bool = False) -> bool:
     """Record an event and apply storm guards.
 
-    Returns True if the event should be delivered, False if it was
-    coalesced away or the watch was auto-cancelled.
+    Returns True if the event should be delivered, False if the watch is or gets
+    cancelled. A burst only shortens the log that ``watch wait`` shows. The
+    watch's ``final`` event always passes: nothing follows it that a guard could
+    stop.
     """
     now = time.time()
     with watch.lock:
@@ -231,6 +355,8 @@ def _record_event(watch: Watch, text: str) -> bool:
         # Trim cancel window bookkeeping
         while watch.cancel_times and now - watch.cancel_times[0] > _CANCEL_WINDOW:
             watch.cancel_times.popleft()
+        if final:
+            return True
         # Auto-cancel: runaway source. `seen` is lifetime total (design
         # ">1000 total"); `delivered` only counts events that actually fire.
         recent_cancel = len(watch.cancel_times)
@@ -239,15 +365,11 @@ def _record_event(watch: Watch, text: str) -> bool:
             watch.cancel_event.set()
             logger.warning("watch %s auto-cancelled by storm guard", watch.id)
             return False
-        # Coalesce: too many events inside the window collapse to one
+        # Coalesce: too many events inside the window collapse to one in the log
         recent_window = sum(1 for t in watch.event_times if now - t <= _COALESCE_WINDOW)
         if recent_window > _COALESCE_COUNT:
-            # Replace the window's pending log with a summary marker
-            first = (
-                watch.events[-_COALESCE_COUNT].splitlines()[0][:200]
-                if len(watch.events) >= _COALESCE_COUNT
-                else text.splitlines()[0][:200]
-            )
+            # Replace the window's earlier events with a summary marker
+            first = watch.events[-recent_window].splitlines()[0][:200]
             watch.events.clear()
             # Reset the window too, not just the pending log: otherwise the
             # burst's timestamps keep `recent_window` above the threshold for
@@ -259,7 +381,9 @@ def _record_event(watch: Watch, text: str) -> bool:
                 f"[{_COALESCE_COUNT}+ events in {_COALESCE_WINDOW:.0f}s "
                 f"coalesced; first was: {first}]"
             )
-            return False
+            # This event stays in the log, so it is the first of the next window.
+            watch.events.append(text)
+            watch.event_times.append(now)
         return True
 
 
@@ -456,7 +580,7 @@ def _fire(watch: Watch, text: str, once: bool = True) -> None:
         if watch.cancelled or (once and watch.fired):
             return
         watch.fired = watch.fired or once
-    if not _record_event(watch, text):
+    if not _record_event(watch, text, final=once):
         return
     watch.delivered += 1
     _deliver(watch, text)
@@ -469,7 +593,7 @@ def _expire(watch: Watch, text: str) -> None:
             return
         watch.fired = True
         watch.expired = True
-    if not _record_event(watch, text):
+    if not _record_event(watch, text, final=True):
         return
     watch.delivered += 1
     _deliver(watch, text, status="expired")
@@ -490,17 +614,9 @@ def _poll_until(watch: Watch, command: str, every: float) -> None:
         if watch.deadline is not None and time.time() > watch.deadline:
             _expire(watch, f"expired without condition met ({watch.description})")
             return
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            cwd=watch.cwd,
-        )
-        watch.proc = proc
+        proc = _start(watch, command)
+        if proc is None:
+            return
         # Retain only the displayed prefix, but drain the pipe continuously so
         # verbose probes cannot block on stdout or accumulate in communicate().
         assert proc.stdout is not None
@@ -908,14 +1024,53 @@ def _poll_tmux(
         watch.cancel_event.wait(timeout=0.5)
 
 
-def _spawn(watch: Watch, target, *args) -> "Message":
-    _register(watch)
+def _start_and_poll(
+    watch: Watch,
+    started: "Future[None]",
+    poll: Callable[[Watch, subprocess.Popen[str]], None],
+    command: str,
+    **kwargs,
+) -> None:
+    """Start the command of a `run` or `stream`, say how that went, and follow it."""
+    try:
+        proc = _start(watch, command, **kwargs)
+    except BaseException as exc:
+        started.set_exception(exc)
+        return
+    started.set_result(None)
+    if proc is not None:
+        poll(watch, proc)
+
+
+def _spawn(
+    watch: Watch, target, *args, started: "Future[None] | None" = None, **kwargs
+) -> "Message":
+    """Arm a watch on a thread of its own.
+
+    With ``started``, wait until the command runs. If it can't start, raise the
+    error here and forget the watch, instead of calling it armed.
+    """
     context = copy_context()
+    if started is not None:
+        args = (started, *args)
     t = threading.Thread(
-        target=context.run, args=(_watch_thread, watch, target, *args), daemon=True
+        target=context.run,
+        args=(_watch_thread, watch, target, *args),
+        kwargs=kwargs,
+        daemon=True,
     )
     watch.thread = t
-    t.start()
+    try:
+        _register(watch)
+        t.start()
+        if started is not None:
+            started.result()
+    except BaseException as exc:  # also Ctrl-C: leave nothing half started
+        _cancel(watch)
+        if isinstance(exc, Exception):
+            with _watches_lock:
+                _watches.pop(watch.id, None)
+        raise
     return Message(
         "system",
         (
@@ -926,9 +1081,9 @@ def _spawn(watch: Watch, target, *args) -> "Message":
     )
 
 
-def _watch_thread(watch: Watch, target, *args) -> None:
+def _watch_thread(watch: Watch, target, *args, **kwargs) -> None:
     try:
-        target(watch, *args)
+        target(watch, *args, **kwargs)
     except Exception as exc:
         if not watch.cancelled:
             try:
@@ -1029,21 +1184,28 @@ def _reject_unquoted_operators(raw: str) -> None:
     must not be rejected, while an unquoted ``>`` in the raw text still is
     (after splitting, ``shlex.join`` would quote it as a literal argument and
     the watch would report a result for a different command than requested).
+
+    Command substitution also runs inside double quotes, so it is refused there
+    too: the approval and the allowlist are about a single command.
     """
     quote = ""
     i = 0
     while i < len(raw):
         ch = raw[i]
-        if quote:
-            if ch == quote:
-                quote = ""
-            i += 1
-            continue
-        if ch == "\\":
+        if ch == "\\" and quote != "'":
             # Escaped operator (``echo \|``) is a literal, same as quoting.
             i += 2
             continue
-        if ch in "\"'":
+        if quote != "'" and (ch == "`" or raw.startswith("$(", i)):
+            raise ValueError(
+                "watch commands do not support shell operators such as command "
+                "substitution (`...` or $(...)); put it in single quotes if it is "
+                "meant literally, or wrap the command in a script"
+            )
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
             quote = ch
         elif ch in _UNQUOTED_OPERATOR_CHARS:
             raise ValueError(
@@ -1054,9 +1216,171 @@ def _reject_unquoted_operators(raw: str) -> None:
         i += 1
 
 
+class _Word(str):
+    """A word of the watch text without its quotes, and how to pass it on."""
+
+    source: str  # as written, quotes and escapes included
+
+
+def _split_words(text: str) -> list[str]:
+    """``shlex.split`` whose words remember how they were written."""
+    tokens = shlex.split(text)  # raises on an unclosed quote
+    # The added newline ends the last word like the others: a word's source is
+    # then all the lexer read for it, without that one closing whitespace.
+    stream = io.StringIO(text + "\n")
+    lexer = shlex.shlex(stream, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words: list[str] = []
+    for token in tokens:
+        start = stream.tell()
+        lexer.get_token()
+        word = _Word(token)
+        word.source = text[start : stream.tell() - 1].lstrip(lexer.whitespace)
+        words.append(word)
+    return words
+
+
+def _shell_acts_on(source: str) -> bool:
+    """Whether the shell expands this word: ``~``, ``$HOME``, ``*.log``; or ``!``."""
+    if source == "!" or source.startswith("~"):
+        return True
+    quote = ""
+    i = 0
+    while i < len(source):
+        ch = source[i]
+        if ch == "\\" and quote != "'":
+            if quote and source[i + 1 : i + 2] in ("$", "`"):
+                return True  # the shell drops this backslash, shlex keeps it
+            i += 2
+            continue
+        if ch == "$" and quote != "'":
+            return True
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "*?[":
+            return True
+        i += 1
+    return False
+
+
 def _join_command(positional: list[str]) -> str:
-    """Join command tokens into the command string run by the worker."""
-    return shlex.join(positional)
+    """Join command words into the command string run by the worker.
+
+    A word that the shell expands stays as written. Every other word is quoted
+    anew, so the checks and the approval read it in its plain form.
+    """
+    return " ".join(
+        word.source
+        if isinstance(word, _Word) and _shell_acts_on(word.source)
+        else shlex.quote(word)
+        for word in positional
+    )
+
+
+@lru_cache(maxsize=1)
+def _launch_tracer() -> str | None:
+    """Path of ``gptme-sessions`` if its ``launch`` supports ``--only-agents``, else None.
+
+    Asked once per process: an older or missing install leaves watched commands
+    exactly as they were.
+    """
+    exe = shutil.which("gptme-sessions")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "launch", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (
+        str(Path(exe).absolute())
+        if out.returncode == 0 and "--only-agents" in out.stdout
+        else None
+    )
+
+
+# The wrapper stops its child with SIGTERM, then SIGKILL after this many seconds.
+# ``_kill_proc`` kills the wrapper itself 2 s after SIGTERM; a longer grace would
+# leave a SIGTERM-ignoring agent running without its wrapper.
+_TRACE_KILL_GRACE_S = "1"
+
+# Keep shell builtins/keywords in command position even if PATH also has a binary
+# with that name (e.g. dash's echo and /usr/bin/echo disagree about backslashes).
+# Include common /bin/sh extensions too; an explicit /bin/echo remains wrappable.
+_SHELL_COMMANDS = frozenset(
+    "! : . [ [[ ]] alias bg bind break builtin caller case cd command compgen "
+    "complete compopt continue coproc declare dirs disown do done echo elif else "
+    "enable esac eval exec exit export false fc fg fi for function getopts hash "
+    "help history if in jobs kill let local logout mapfile popd printf pushd pwd "
+    "read readarray readonly return select set shift shopt source suspend test "
+    "then time times trap true type typeset ulimit umask unalias unset until wait "
+    "while { }".split()
+)
+
+
+def _starts_an_external_program(command: str, cwd: Path | None = None) -> bool:
+    """True if the command's first word is a program the wrapper can exec.
+
+    The wrapper receives the command as arguments, so a leading ``FOO=1``, ``!``
+    or a builtin (``export``, ``source``) would stop meaning what the shell gave
+    it. Those commands run untraced.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words or words[0] in _SHELL_COMMANDS:
+        return False
+    directory = cwd or current_workspace()
+    # Match Popen's cwd for both ./program and relative/empty PATH entries.
+    program = str(directory / words[0]) if os.path.dirname(words[0]) else words[0]
+    search_path = os.pathsep.join(str(directory / part) for part in os.get_exec_path())
+    return shutil.which(program, path=search_path) is not None
+
+
+def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) -> str:
+    """Prefix *command* so a launched agent (``claude``, ``codex``, ``ssh host claude``...)
+    is recorded in the gptme-sessions launch ledger under this conversation.
+
+    ``--only-agents`` makes the wrapper run any other command untouched and write
+    nothing, and it never records the command or its arguments. The watch's own
+    description and the safety checks keep the plain command.
+    """
+    exe = _launch_tracer()
+    if exe is None or not _starts_an_external_program(command, cwd):
+        return command
+    caller = ["--caller-harness", "gptme"]
+    if logdir is not None:
+        caller += ["--caller-session-id", logdir.name]
+    # `exec`: dash keeps `sh -c CMD` alive as the parent, so `_kill_proc` would signal
+    # the shell and orphan the wrapper. `env` rather than a `VAR=x` prefix keeps the
+    # string a plain command that `exec` can take.
+    # This needs a single command: after `exec`, the `b` of `a && b` would never run.
+    # `_watch` guarantees that with `_reject_unquoted_operators` before it gets here.
+    # The shell still expands quotes, globs and variables in the text after the prefix.
+    prefix = shlex.join(
+        [
+            "exec",
+            "env",
+            f"GPTME_SESSIONS_LAUNCH_GRACE_S={_TRACE_KILL_GRACE_S}",
+            exe,
+            "launch",
+            "--only-agents",
+            *caller,
+            "--",
+        ]
+    )
+    return f"{prefix} {command}"
 
 
 def _require_safe_command(command: str) -> None:
@@ -1069,7 +1393,7 @@ def _require_safe_command(command: str) -> None:
 def _command_from_watch_content(content: str) -> str | None:
     """Return the inner shell command for ``run``/``until``/``stream``, else None."""
     try:
-        tokens = shlex.split(content or "")
+        tokens = _split_words(content or "")
     except ValueError:
         return None
     if not tokens or tokens[0] not in ("run", "until", "stream"):
@@ -1323,7 +1647,7 @@ def _watch(
     manager = LogManager.get_current_log()
     logdir = getattr(manager, "logdir", None) if manager else None
     branch = getattr(manager, "current_branch", "main")
-    tokens = shlex.split(code or "")
+    tokens = _split_words(code or "")
     if not tokens:
         raise ValueError(
             "usage: watch <run|until|stream|timer|tmux|list|cancel|wait> ..."
@@ -1346,13 +1670,9 @@ def _watch(
         if not rest:
             raise ValueError("usage: watch cancel <id>")
         w = _get(rest[0], logdir)
-        with w.lock:
-            w.cancelled = True
-            w.cancel_event.set()
-            proc = w.proc
         # A cancelled run/stream worker is blocked in communicate/readline;
         # kill the child so the daemon thread and its pipes are released.
-        _kill_proc(proc)
+        _cancel(w)
         return Message("system", f"Cancelled watch {w.id}.")
 
     if verb == "wait":
@@ -1421,32 +1741,19 @@ def _watch(
         if verb == "until":
             every = _parse_duration(opts.get("every", "30s"))
             return _spawn(w, _poll_until, command, every)
+        started: Future[None] = Future()
+        traced = _traced_command(command, logdir, w.cwd)
         if verb == "run":
-            proc = subprocess.Popen(
-                command,
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                cwd=w.cwd,
-            )
-            w.proc = proc
-            return _spawn(w, _poll_run, proc)
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            return _spawn(w, _start_and_poll, _poll_run, traced, started=started)
+        return _spawn(
+            w,
+            _start_and_poll,
+            _poll_stream,
+            traced,
+            started=started,
             stderr=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
             bufsize=1,
-            cwd=w.cwd,
         )
-        w.proc = proc
-        return _spawn(w, _poll_stream, proc)
 
     if verb == "tmux":
         opts, positional = _parse_opts(rest, _watch_opt_names_for(verb))
@@ -1504,7 +1811,10 @@ tool = ToolSpec(
         "block on a slow command: arm it, keep working, and get woken by a "
         "system message when the event fires. Prefer keep-working; never "
         "poll with `sleep N; check` (the shell refuses such chains while watch "
-        "is loaded).\n"
+        "is loaded). When the user asks for a watcher or to wait for an "
+        "event/change, use `watch` rather than spawning a background shell job; "
+        "shell background jobs are for long-running work you manage, not "
+        "requested event watchers.\n"
         "Arming a source:\n"
         "- `watch until <cmd> --every 30s`: fire once when cmd exits 0 (e.g. `gh pr checks`)\n"
         "- `watch run <cmd>`: fire when the process exits, with rc + a sanitized "
@@ -1518,9 +1828,9 @@ tool = ToolSpec(
         "- `watch timer 10m [desc]`: fire once after a duration (ScheduleWakeup)\n"
         "- `watch tmux <session> --pattern <re> --stable 5s`: fire on pane match/stability\n"
         "- `watch list`\n"
-        "- `watch cancel <id>`: disarm. For `run`/`stream`, also stop the child "
-        "we spawned (otherwise the worker and pipes leak). `until`/`timer`/`tmux` "
-        "have no long-lived child to kill.\n"
+        "- `watch cancel <id>`: disarm, and stop everything its command started, also "
+        "what a finished `run` or `until` command left in the background. Exiting "
+        "gptme does the same, so start a server that should stay up outside `watch`.\n"
         "- `watch wait <id> [timeout]`: blocking observation-only wait; never kills.\n"
         "Verb options: --timeout on run/until/stream/timer/tmux (unit "
         "required: 30s, 5m — a bare `--timeout 30` stays on the command, so "
