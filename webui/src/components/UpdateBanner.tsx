@@ -1,4 +1,4 @@
-import { useEffect, useState, type FC } from 'react';
+import { useEffect, useRef, useState, type FC } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { Button } from '@/components/ui/button';
 import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
@@ -18,6 +18,9 @@ export interface UpdateStatusResponse {
   current_version: string;
   available: UpdateInfo | null;
   ready_version: string | null;
+  /** A download or install runs; a reloaded page shows it, not the Update button. */
+  installing?: boolean;
+  progress?: UpdateProgressPayload | null;
 }
 
 interface UpdateProgressPayload {
@@ -39,6 +42,8 @@ export const UpdateBanner: FC = () => {
   const [restartWhenDone, setRestartWhenDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  // Includes local install commands, which may not have emitted progress yet.
+  const installRevision = useRef(0);
 
   // A turn that waits for an approval or an answer isn't done either: a restart
   // would end it just when it asks.
@@ -96,24 +101,43 @@ export const UpdateBanner: FC = () => {
     if (!isDesktopTauri) return;
     let active = true;
     const unlisteners: Array<() => void> = [];
+    // What the events said while the status was on its way. They are newer
+    // than the status or arrive again after it, so they win over it.
+    const heard = { offer: false };
 
     void Promise.all([
       listenTauri<UpdateInfo>('gptme-update-available', (info) => {
         if (!active) return;
+        heard.offer = true;
         setAvailable(info);
         setDismissed(false);
         setError(null);
       }),
       listenTauri<null>('gptme-update-withdrawn', () => {
         if (!active) return;
+        heard.offer = true;
         setAvailable(null);
       }),
       listenTauri<UpdateProgressPayload>('gptme-update-progress', (p) => {
         if (!active) return;
+        // Also a download that another page (this one before a reload) started.
+        installRevision.current++;
+        setDownloading(true);
         setProgress(p);
+        // A retry is running: the failure before it is over.
+        setError(null);
+      }),
+      listenTauri<string>('gptme-update-failed', (message) => {
+        if (!active) return;
+        installRevision.current++;
+        setDownloading(false);
+        setError(message);
+        setDismissed(false);
       }),
       listenTauri<string>('gptme-update-ready', (version) => {
         if (!active) return;
+        heard.offer = true;
+        installRevision.current++;
         setDownloading(false);
         setError(null);
         setReadyVersion(version);
@@ -127,14 +151,24 @@ export const UpdateBanner: FC = () => {
       }
       unlisteners.push(...fns);
       // Read the status only now: an event sent before the listeners were
-      // there is lost, and the check at the start runs only once.
+      // there is lost, and the check at the start runs only once. Events
+      // heard during registration precede this snapshot, so only events from
+      // now on may override it, including its false/null values.
+      heard.offer = false;
+      const snapshotInstallRevision = installRevision.current;
       return invokeTauri<UpdateStatusResponse>('get_update_status')
         .then((status) => {
           if (!active) return;
-          if (status.ready_version) {
+          if (!heard.offer) {
             setReadyVersion(status.ready_version);
-          } else if (status.available) {
             setAvailable(status.available);
+          }
+          if (installRevision.current === snapshotInstallRevision) {
+            if (status.ready_version || status.installing) setError(null);
+            setDownloading(!!status.installing);
+            setProgress(
+              status.installing ? (status.progress ?? { downloaded: 0, total: null }) : null
+            );
           }
         })
         .catch(() => {});
@@ -150,6 +184,7 @@ export const UpdateBanner: FC = () => {
   if (!available && !downloading && !readyVersion && !error) return null;
 
   const handleInstall = async () => {
+    installRevision.current++;
     setError(null);
     setDownloading(true);
     setProgress({ downloaded: 0, total: null });
