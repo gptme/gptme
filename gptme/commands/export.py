@@ -4,6 +4,7 @@ Export and replay commands: export, summarize, replay.
 
 import logging
 import shlex
+import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def _complete_replay(partial: str, _prev_args: list[str]) -> list[tuple[str, str
     completions.extend(
         (tool.name, f"Replay all {tool.name} operations")
         for tool in get_tools()
-        if tool.name.startswith(partial.lower())
+        if tool.execute and tool.name.startswith(partial.lower())
     )
 
     return completions
@@ -107,28 +108,27 @@ def cmd_replay(ctx: CommandContext) -> None:
 
 def _replay_tool(log, tool_name: str) -> None:
     """Replay all operations for a specific tool from the conversation log."""
+    from ..message import print_msg  # fmt: skip
     from ..tools import ToolUse, get_tool  # fmt: skip
 
     tool = get_tool(tool_name)
     if not tool:
         print(f"Tool '{tool_name}' is not available. Use /tools to see loaded tools.")
         return
+    if not tool.execute:
+        print(f"Tool '{tool_name}' has no calls of its own to replay.")
+        return
 
     print(f"Replaying all '{tool_name}' operations...")
     count = 0
 
-    helper_name = f"_{tool_name}"
+    # A tool can provide its own way to restore its state from the operations of a
+    # call (todo, whose native calls carry a single "command" string). The calls of
+    # every other tool run again, as with /replay last|all.
     # The tool's module may differ from its name (append lives in save.py,
     # ipython in python.py), so ask the spec where it is defined.
-    module_name = f"gptme.tools.{tool_name}"
-    execute = getattr(tool, "execute", None)
-    if execute is not None and getattr(execute, "__module__", None):
-        module_name = execute.__module__
-    try:
-        tool_module = __import__(module_name, fromlist=[helper_name])
-    except ImportError as e:
-        logger.warning(f"Cannot import {module_name} for {tool_name} replay: {e}")
-        tool_module = None
+    tool_module = sys.modules.get(tool.execute.__module__)
+    replay_lines = getattr(tool_module, "_replay_lines", None)
 
     for msg in log:
         # Only the conversation's own tool calls: the system prompt's tool
@@ -139,35 +139,22 @@ def _replay_tool(log, tool_name: str) -> None:
         for tooluse in ToolUse.iter_from_content(msg.content):
             if tooluse.tool != tool.name:
                 continue
-            # A tool can provide its own way to read the operations of a call
-            # (e.g. todo, whose native calls carry a single "command" string).
-            if tool_module is not None and hasattr(tool_module, "_replay_lines"):
-                lines = tool_module._replay_lines(tooluse)
-            else:
-                body = tooluse.content or ""
-                lines = [
-                    line.strip() for line in body.strip().split("\n") if line.strip()
-                ]
+            if replay_lines is None:
+                count += 1
+                for reply_msg in tooluse.execute():
+                    print_msg(reply_msg, oneline=False)
+                continue
+            lines = replay_lines(tooluse)
             if not lines:
                 continue
 
             count += 1
-            # Execute the tool operation
+            helper = getattr(tool_module, f"_{tool_name}")
             for line in lines:
-                # Use the tool's execute function directly
-                # For tools like todo, this will update internal state
                 try:
                     parts = shlex.split(line)
-                    if parts:
-                        # Import the tool's helper function if it exists
-                        # For todo, this would be _todowrite
-                        if tool_module is not None and hasattr(
-                            tool_module, helper_name
-                        ):
-                            helper_func = getattr(tool_module, helper_name)
-                            result = helper_func(*parts)
-                            if result:
-                                print(f"  {result}")
+                    if parts and (result := helper(*parts)):
+                        print(f"  {result}")
                 except Exception as e:
                     logger.warning(
                         f"Failed to replay {tool_name} operation '{line}': {e}"

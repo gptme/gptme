@@ -1011,20 +1011,28 @@ def test_replay_skips_malformed_native_call(native_tool_format):
     assert _get_todos()["1"]["text"] == "Survived"
 
 
-def test_replay_tool_does_not_raise_for_other_tools(tmp_path):
-    """Replaying a tool whose module differs from its name must not raise."""
+def test_replay_tool_runs_the_calls_of_other_tools(tmp_path, monkeypatch, capsys):
+    """/replay shell said that it had replayed the calls, and ran none of them."""
     from gptme.commands.export import _replay_tool
     from gptme.logmanager import Log
     from gptme.message import Message
+    from gptme.tools import init_tools
 
+    monkeypatch.chdir(tmp_path)
+    init_tools(["save", "append"])
     log = Log(
         messages=[
-            Message("user", "hi"),
-            Message("assistant", '@append(call_1): {"path": "x.txt"}'),
+            Message("user", "```append x.txt\nnot this one\n```"),
+            Message("assistant", "```append x.txt\none\n```\n```save y.txt\nno\n```"),
+            Message("assistant", "```append x.txt\ntwo\n```"),
         ]
     )
-    # append lives in save.py; the replay must not blow up on the import.
+    (tmp_path / "x.txt").write_text("zero\n")
+    # append lives in save.py, a module of another name.
     _replay_tool(log, "append")
+    assert (tmp_path / "x.txt").read_text() == "zero\none\ntwo\n"
+    assert not (tmp_path / "y.txt").exists()
+    assert "Replayed 2 'append' operations" in capsys.readouterr().out
 
 
 def test_replay_tool_ignores_system_prompt_examples(capsys):
