@@ -355,8 +355,36 @@ def _fd_position(path: str) -> int | None:
 
 
 # kcmp(KCMP_FILE). Same open file description compares equal; two opens of one
-# inode do not, even when both offsets are still 0.
-_KCMP_NR = {"x86_64": 312, "aarch64": 272, "armv7l": 378, "armv6l": 378, "i686": 349}
+# inode do not, even when both offsets are still 0. The number belongs to the
+# ABI this process runs in, not to the kernel: 32-bit userland on a 64-bit
+# kernel makes 32-bit syscalls. Keyed by (kernel machine, 64-bit process).
+_KCMP_NR = {
+    ("x86_64", True): 312,
+    ("aarch64", True): 272,
+    # i386 and ARM EABI tables, also used by 32-bit processes on 64-bit kernels.
+    **{(m, False): 349 for m in ("x86_64", "i386", "i486", "i586", "i686")},
+    **{(m, False): 378 for m in ("aarch64", "armv6l", "armv7l", "armv8l")},
+}
+
+
+def _kcmp_number_for(machine: str, is_64bit: bool, multiarch: str) -> int | None:
+    """kcmp's syscall number for a process ABI, or None where it is not known.
+
+    x32 (64-bit kernel, 32-bit pointers, its own syscall table) is left out
+    rather than given an unverified number.
+    """
+    if "x32" in multiarch:
+        return None
+    return _KCMP_NR.get((machine, is_64bit))
+
+
+def _kcmp_number() -> int | None:
+    return _kcmp_number_for(
+        os.uname().machine,
+        sys.maxsize > 2**32,
+        getattr(sys.implementation, "_multiarch", ""),
+    )
+
 
 # Dash and bash park the fd a redirection replaced here.
 _SAVED_STDIN_FD = 10
@@ -364,7 +392,7 @@ _SAVED_STDIN_FD = 10
 
 def _same_open_file(child_fd: int, pid: int, parent_fd: int) -> bool | None:
     """Whether the two descriptors are one open. None if ``kcmp`` cannot be asked."""
-    number = _KCMP_NR.get(os.uname().machine)
+    number = _kcmp_number()
     if number is None:
         return None
     import ctypes
@@ -396,7 +424,10 @@ def _saved_stdin_is_another_open(
 
 
 def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool | None:
-    """Whether the parent's stdin is the same open stream as ``fd``, not just the same file."""
+    """Whether the parent's stdin is the same open stream as ``fd``, not just the same file.
+
+    None when that cannot be proved either way.
+    """
     if not os.path.samestat(stdin, os.stat(f"/proc/{pid}/fd/0")):
         return False
     if not stat.S_ISREG(stdin.st_mode):
@@ -412,9 +443,14 @@ def _parent_has_this_stream(stdin: os.stat_result, fd: int, pid: int) -> bool | 
         if child is not None and parent is not None and child != parent:
             return False
     # A loop has already moved the shared offset. fd 0 still at the start,
-    # with the previous stdin saved aside, is the command's own redirect.
+    # with the previous stdin saved aside, is either the command's own
+    # `gptme explain <err.log` in dash, or a redirect of a whole loop in any
+    # shell (`while gptme explain; do read x; done <lines.txt`), which reads
+    # the file after gptme. Dash applies both in the shell itself, and its
+    # descriptors look the same in both, so neither owner is proved. (Bash
+    # applies a command's own redirect in the child; kcmp above proves that.)
     if child == 0 and _saved_stdin_is_another_open(pid, stdin, fd):
-        return False
+        return None
     # Equal offsets alone cannot distinguish independent opens. Preserve the
     # uncertainty when kcmp is unavailable, rather than silently hiding input.
     return same
@@ -426,9 +462,13 @@ def _parent_reads_from(stdin: os.stat_result, fd: int) -> bool | None:
     A ``while read`` loop and a program that runs gptme and then reads the
     pipe both own the text. Launchers that fork and wait (``uv run``,
     ``timeout``, ``poetry run``, ``hatch run``, ``time``, ``flock``) share
-    the stdin too, but read none of it, so they are passed over. None where
-    the process tree can't be read (no /proc, or another user's process),
-    or separate opens cannot be distinguished without kcmp.
+    the stdin too, but read none of it, so they are passed over. Any other
+    program in between (``pdm run``, ``pipenv run``, a script) counts as a
+    reader, so the run keeps its exit code; add a launcher here only after
+    checking how it really runs its child. None where the process tree
+    can't be read (no /proc, or another user's process), or where separate
+    opens cannot be told apart (no kcmp, or a redirect still at offset 0
+    with the shell's previous stdin saved aside).
     """
     try:
         pid = os.getppid()
@@ -479,7 +519,15 @@ def piped_text_left() -> bool | None:
     In ``list | while read x; do gptme tools; done``, and when a program runs
     gptme and then reads the pipe, the text belongs to that parent, so the
     answer is False. None means text is waiting but gptme can't tell whether
-    such a parent owns it.
+    such a parent owns it; the caller prints a note and keeps the exit code.
+
+    That uncertainty is expected in some loops over a file. Without kcmp
+    (seccomp, an unknown architecture), a loop that reads a file and
+    runs gptme on each line can get the note on every iteration, because
+    two opens at one offset look like one. A loop whose whole body is
+    redirected (``while gptme explain; do read x; done <lines.txt``) can
+    get it on the first iteration, before anything has read the file, when
+    the shell's own stdin is another open of that file.
     """
     if os.name != "posix":
         return False
