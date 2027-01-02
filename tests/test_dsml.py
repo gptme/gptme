@@ -389,3 +389,12 @@ def test_normalize_dsml_example_inside_reasoning_not_executed():
 def test_normalize_dsml_malformed_opener_does_not_eat_later_code_fence():
     content = '<｜DSML｜ invoke name="x"\nRun:\n```sh\necho a > out\n```\n'
     assert normalize_dsml_tool_calls(content, "tool") == content
+
+
+def test_normalize_dsml_preserves_native_call_arguments_containing_markup():
+    block = _block("shell", _param("command", "echo hi", "true"))
+    native = '@save(call_real): {"content": "<｜DSML｜ calls>"}'
+    content = f"<think>\nplan\n</think>\n\n{block}\n{native}\n"
+    out = normalize_dsml_tool_calls(content, "tool", model="venice/deepseek-v4")
+    assert native in out
+    assert "@shell(call_dsml_" not in out

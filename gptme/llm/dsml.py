@@ -117,6 +117,22 @@ def _existing_native_calls(
     return calls
 
 
+def _native_call_arg_spans(
+    content: str, fence_ranges: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    from ..tools.base import find_json_end, toolcall_re
+
+    spans: list[tuple[int, int]] = []
+    for match in toolcall_re.finditer(content):
+        if _starts_inside(match.start(), fence_ranges):
+            continue
+        start = match.start(3)
+        end = find_json_end(content, start)
+        if end is not None:
+            spans.append((start, end))
+    return spans
+
+
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
@@ -170,11 +186,15 @@ def normalize_dsml_tool_calls(
     if not entries and _DSML_TAG_RE.search(content) is None:
         return content
 
+    protected = _native_call_arg_spans(content, fence_ranges)
     remove_spans = [span for span, _ in entries]
     remove_spans.extend(
         m.span()
         for m in _DSML_TAG_RE.finditer(content)
         if not _starts_inside(m.start(), fence_ranges)
+        and not any(
+            m.start() < p_end and m.end() > p_start for p_start, p_end in protected
+        )
     )
 
     existing = _existing_native_calls(content, fence_ranges)
