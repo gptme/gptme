@@ -8,6 +8,11 @@ says they mean.
 
 Functions: ``jobs_list()``, ``job_output(job_id, new=False)``,
 ``job_wait(job_id, timeout=None)`` and ``job_stop(job_id)``.
+
+A job's exit code and output are reported automatically when it finishes: a
+notice in an interactive session, a completion prompt/hook in a non-interactive
+one. Do not call ``job_wait`` just to wait: use it only to deliberately block
+the current turn.
 """
 
 from __future__ import annotations
