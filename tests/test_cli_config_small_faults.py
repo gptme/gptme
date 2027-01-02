@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -49,12 +50,18 @@ def _run(
     ],
 )
 def test_reading_chats_starts_no_mcp_server(tmp_path: Path, args: list[str], says: str):
-    mark = tmp_path / "started"
-    script = json.dumps(f"touch {mark}; sleep 1")
+    mark = tmp_path / "started with spaces"
+    script = json.dumps(f"touch {shlex.quote(str(mark))}; sleep 1")
     config = (
         '[mcp]\nenabled = true\n[[mcp.servers]]\nname = "slow"\n'
         f'command = "sh"\nargs = ["-c", {script}]\n'
     )
+    # Positive control: this exact configured argv must create the marker even
+    # when its path contains spaces, or the absence check below proves nothing.
+    server = tomlkit.parse(config)["mcp"]["servers"][0]
+    subprocess.run([server["command"], *server["args"]], cwd=tmp_path, check=True)
+    assert mark.exists()
+    mark.unlink()
     result = _run(tmp_path, "gptme-util", "chats", *args, config=config)
     assert says in result.stdout + result.stderr  # it got as far as the chats
     assert "Traceback" not in result.stderr
