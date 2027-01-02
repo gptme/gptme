@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from test_cli_resume_model_tool_format import (
     ANTHROPIC,
+    OPENAI,
     _generations,
     _log_rows,
     _provider_context,
@@ -1201,3 +1202,59 @@ def test_rebuilding_a_stamped_prompt_keeps_custom_system_without_warning(tmp_pat
     context = _provider_context(tmp_path)
     assert custom in context
     assert "EXPLORER mode" in context
+
+
+@pytest.mark.slow
+def test_env_profile_over_an_old_resume_message_does_not_warn(tmp_path):
+    """An older resume added the saved profile as its own message, not inside
+    the prompt. The run-only profile supersedes that message: nothing stays."""
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "explorer", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    rows = _log_rows(tmp_path)
+    section = rows[0]["metadata"]["prompt_profile_text"]
+    _drop_profile_record(tmp_path, everything=True)
+    rows = _log_rows(tmp_path)
+    assert section in rows[0]["content"]
+    rows[0]["content"] = rows[0]["content"].replace(section, "")
+    applied = {
+        **rows[0],
+        "content": section,
+        "metadata": {"resume_key": "agent_profile"},
+    }
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in [*rows, applied]))
+    assert "EXPLORER mode" in _provider_context(tmp_path)
+
+    run = _run_cli(
+        tmp_path, "again", extra_env={"GPTME_AGENT_PROFILE": "default"}, tools=None
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "EXPLORER mode" not in _sent_during_last_run(tmp_path)
+
+
+def test_no_custom_system_warning_without_an_old_prompt(tmp_path, caplog):
+    """A first start that failed before writing its prompt left an empty log:
+    there is no old prompt whose --system could be lost."""
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+
+    class Manager:
+        log: list = []
+        logfile = tmp_path / "conversation.jsonl"
+
+        def append(self, msg):
+            self.log.append(msg)
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=OPENAI)
+    assert cfg.chat is not None and cfg.chat.tool_format == "tool"
+    cfg._cli_resume_prompt = ResumePromptArgs()
+    manager = Manager()
+    append_cli_resume_prompt(manager, model=OPENAI, tool_format="tool")
+    assert manager.log, "the format change still builds a prompt"
+    assert "did not record" not in caplog.text

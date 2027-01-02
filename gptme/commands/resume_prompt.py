@@ -427,7 +427,13 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
             )
         config._cli_resume_undo = None
         return
-    if unstamped and not args.system_prompt and not saved.system_prompt:
+    has_old_prompt = any(m.role == "system" for m in manager.log)
+    if (
+        unstamped
+        and has_old_prompt
+        and not args.system_prompt
+        and not saved.system_prompt
+    ):
         # gptme#8269: nothing says whether this prompt came from a custom
         # --system. The old prompt stays in the log, but the model stops getting it.
         logger.warning(
@@ -495,7 +501,8 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
     A startup prompt from before ``prompt_profile_text`` does not mark its profile
     section, and the user's own ``--system`` text may look like one, so it stays
     (gptme#8269). Such a prompt was made with the profile saved with the
-    conversation. One that has no instructions today is taken to have added none.
+    conversation, unless an older resume added that profile as its own message.
+    One that has no instructions today is taken to have added none.
     """
     from ..config import get_config  # fmt: skip
     from ..profiles import get_profile  # fmt: skip
@@ -516,6 +523,23 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
             break
     name = get_config()._cli_resume_saved_profile
     if not name or msg.content.startswith(f"# Agent Profile: {name}\n\n"):
+        return None
+    # An older resume may have added the profile as a message of its own, which
+    # this one supersedes. It is in the prompt only if the prompt holds its text.
+    applied = next(
+        (
+            m
+            for m in reversed(list(log))
+            if (m.metadata or {}).get("resume_key") == "agent_profile"
+            and "run_scope" not in (m.metadata or {})
+        ),
+        None,
+    )
+    if applied is not None and not any(
+        isinstance(m.content, str) and applied.content in m.content
+        for m in _leading_system_messages(log)
+        if m is not applied
+    ):
         return None
     profile = get_profile(name)
     if profile is not None and not profile.system_prompt:
