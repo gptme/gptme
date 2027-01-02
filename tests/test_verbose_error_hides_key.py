@@ -35,9 +35,11 @@ def _server_answer(
         return error
 
 
-def _logged(error: BaseException, caplog: pytest.LogCaptureFixture) -> str:
+def _logged(
+    error: BaseException, caplog: pytest.LogCaptureFixture, *, verbose: bool = True
+) -> str:
     with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
-        _log_fatal_error(error, verbose=True)
+        _log_fatal_error(error, verbose=verbose)
     return caplog.text  # the records as a handler prints them, traceback included
 
 
@@ -141,3 +143,77 @@ def test_one_letter_key_leaves_the_name_of_the_error_alone(in_group):
     assert "requests.exceptions.HTTPError: " in text
     if in_group:
         assert "ExceptionGroup: two" in text
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_provider_error_hides_sent_key_and_keeps_advice(
+    caplog: pytest.LogCaptureFixture, verbose: bool
+) -> None:
+    """Both normal and verbose fatal-error logs redact sent keys and keep advice."""
+    logged = _logged(
+        _server_answer(model="openai/gpt-4o", status=404), caplog, verbose=verbose
+    )
+
+    assert KEY not in logged
+    assert "[REDACTED]" in logged
+    assert "retired gpt-4o" in logged
+    if verbose:
+        assert "in _server_answer" in logged
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_chained_provider_diagnostic_hides_sent_key_in_both_modes(
+    caplog: pytest.LogCaptureFixture, verbose: bool, explicit: bool
+) -> None:
+    """Chained provider diagnostic text must redact sent credentials in both modes."""
+    try:
+        try:
+            raise _server_answer(model="openai/gpt-4o", status=404)
+        except Exception as first:
+            msg = f"provider call failed: {first}"
+            if explicit:
+                raise RuntimeError(msg) from first
+            raise RuntimeError(msg)  # noqa: B904
+    except RuntimeError as error:
+        logged = _logged(error, caplog, verbose=verbose)
+
+    assert KEY not in logged
+    assert "[REDACTED]" in logged
+    if verbose:
+        assert "in _server_answer" in logged
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_exception_group_diagnostic_hides_sent_key_in_both_modes(
+    caplog: pytest.LogCaptureFixture, verbose: bool
+) -> None:
+    """ExceptionGroup diagnostics must redact child sent credentials in both modes."""
+    first = _server_answer(model="openai/gpt-4o", status=404)
+    error = ExceptionGroup(f"batch failed: {first}", [ValueError("a"), first])
+
+    logged = _logged(error, caplog, verbose=verbose)
+
+    assert KEY not in logged
+    assert "[REDACTED]" in logged
+    if verbose:
+        assert "in _server_answer" in logged
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_keyerror_chained_provider_diagnostic_hides_sent_key_in_both_modes(
+    caplog: pytest.LogCaptureFixture, verbose: bool
+) -> None:
+    """Single-arg KeyError wrapping a provider error redacts keys in both modes."""
+    try:
+        try:
+            raise _server_answer(model="openai/gpt-4o", status=404)
+        except Exception as first:
+            raise KeyError(f"missing key context: {first}") from first
+    except KeyError as error:
+        logged = _logged(error, caplog, verbose=verbose)
+
+    assert KEY not in logged
+    assert "[REDACTED]" in logged
+    if verbose:
+        assert "in _server_answer" in logged
