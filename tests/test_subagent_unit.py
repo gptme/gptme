@@ -10383,3 +10383,23 @@ def test_completion_message_carries_structured_identity(status):
         "subagent_completion": {"agent_id": "worker-1", "status": status}
     }
     assert msg.to_dict()["metadata"]["subagent_completion"]["status"] == status
+
+
+def test_subagent_examples_have_no_doubled_braces():
+    """Subagent ipython examples must be valid Python without doubled braces."""
+    import ast
+
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+    from gptme.tools.subagent import tool
+
+    init_tools(["ipython", "subagent"])
+    cells = [
+        u.content or ""
+        for u in ToolUse.iter_from_content(tool.get_examples("markdown"))
+        if u.tool == "ipython"
+    ]
+    assert cells
+    assert [c for c in cells if "{{" in c or "}}" in c] == []
+    for cell in cells:
+        ast.parse(cell)
