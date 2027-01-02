@@ -1,5 +1,6 @@
 """``gptme --verbose`` shows the traceback of a fatal error, but not the API key."""
 
+import json
 import re
 from builtins import ExceptionGroup
 
@@ -166,18 +167,20 @@ def test_short_key_is_only_taken_out_as_a_word(key):
     assert text.count("[REDACTED]") == 1
 
 
-def test_short_key_inside_a_word_is_taken_out_of_the_error_that_holds_it():
-    """A password such as "hunter2" can be written as key_hunter2."""
+def test_short_password_is_taken_out_of_words_too():
+    """Wherever the traceback repeats it: in a note, or quoted by a later error."""
     first = _server_answer("hunter2")
-    first.args = ("bad key_hunter2\nfor you",)
+    first.args = ("bad key_hunter2\rfor you",)
+    first.add_note("sent key_hunter2")
     try:
-        raise RuntimeError("gave up") from first
+        raise RuntimeError(f"gave up ({first})") from first
     except RuntimeError as error:
         text = traceback_without_sent_keys(ExceptionGroup("two", [error]))
 
     assert text
-    assert "HTTPError: bad key_[REDACTED]\n" in text
     assert "hunter2" not in text
+    assert "HTTPError: bad key_[REDACTED]\r" in text
+    assert "sent key_[REDACTED]\n" in text
 
 
 def test_key_cut_off_at_the_end_of_a_message_is_taken_out(caplog):
@@ -234,6 +237,22 @@ def test_checking_a_key_that_cannot_be_sent_does_not_show_it(caplog, provider):
 
     assert KEY not in message
     assert KEY not in caplog.text
+
+
+def test_checking_a_key_hides_it_only_in_the_words_of_the_provider(monkeypatch):
+    def answer(status: int, error: object = None):
+        response = requests.Response()
+        response.status_code = status
+        response._content = json.dumps({"error": error}).encode()
+        monkeypatch.setattr(requests, "get", lambda *args, **kwargs: response)
+
+    answer(401)
+    _, message = validate_api_key_status("a", "openai")
+    assert message == "Invalid API key. Please check your key and try again."
+
+    answer(400, {"message": f"no project for {KEY}"})
+    _, message = validate_api_key_status(KEY, "gemini")
+    assert message == "no project for [REDACTED]"
 
 
 def test_listing_models_does_not_show_the_key(caplog, monkeypatch):

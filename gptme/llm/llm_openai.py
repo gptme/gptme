@@ -4036,11 +4036,11 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.
         # Lazy: credential_errors reads this module's clients.
-        from .credential_errors import redact_keys
+        from .credential_errors import redact_keys_in_prose
 
         setattr(e, SENT_KEYS_ATTR, (api_key,))  # callers can show the error too
         logger.error(
-            f"Failed to retrieve models from {provider}: {redact_keys(str(e), [api_key])}"
+            f"Failed to retrieve models from {provider}: {redact_keys_in_prose(str(e), [api_key])}"
         )
         forget_catalog_failure()
         _catalog_failure[url, api_key] = (

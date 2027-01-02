@@ -259,11 +259,6 @@ def _spellings(key: str) -> set[str]:
     return {spelling for spelling in spellings if spelling}
 
 
-# A shorter key is one made up for a local server, such as "x" or "test", and also an
-# ordinary piece of text.
-_MIN_SECRET_LENGTH = 8
-
-
 def redact_keys(text: str, keys: Iterable[object]) -> str:
     """*text* with every spelling of *keys* taken out; non-keys are ignored."""
     secrets = {
@@ -288,6 +283,20 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     return text
 
 
+def redact_keys_in_prose(text: str, keys: Iterable[object]) -> str:
+    """Like ``redact_keys``, for text that is mostly not the provider's.
+
+    A key of up to three letters, made up for a local server, protects nothing and is
+    a part of many words. It is only taken out where it stands on its own.
+    """
+    found = {k for k in keys if isinstance(k, str) and k}
+    short = {k for k in found if len(k) <= 3}
+    text = redact_keys(text, found - short)
+    for key in short:
+        text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
+    return text
+
+
 def _keys_for(provider: str, error: BaseException) -> list[str]:
     """The keys that *error* can contain.
 
@@ -297,7 +306,8 @@ def _keys_for(provider: str, error: BaseException) -> list[str]:
     the SDK leaves the key out of it.
 
     An error that names neither its provider nor its key can come from any of them,
-    so it gets the keys of all clients. Only real ones: "test" is a word.
+    so it gets the keys of all clients. It may also have nothing to do with them, so
+    a key under 8 characters, such as "local" or "test", is left out.
     """
     from . import llm_anthropic, llm_openai
 
@@ -314,7 +324,7 @@ def _keys_for(provider: str, error: BaseException) -> list[str]:
         llm_anthropic._anthropic_gptme if unknown or provider == "gptme" else None,
     )
     keys = [*sent, *(getattr(c, "api_key", None) for c in clients)]
-    shortest = _MIN_SECRET_LENGTH if unknown else 1
+    shortest = 8 if unknown else 1
     return [k for k in keys if isinstance(k, str) and len(k) >= shortest]
 
 
@@ -559,28 +569,7 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
         r"| \(\d+ sub-exceptions?\)$)"
     )
 
-    # The message of an error that can hold a key loses all of it. Elsewhere in the
-    # chain a short key is only taken out as a word: "x" is a part of many others.
-    messages: dict[str, str] = {}
-    long_keys: set[str] = set()
-    short_keys: set[str] = set()
-    for e in errors:
-        keys = _keys_for(getattr(e, PROVIDER_ATTR, ""), e)
-        for line in str(e).splitlines():
-            if (redacted := redact_keys(line, keys)) != line:
-                messages[line] = redacted
-        for key in keys:
-            (short_keys if len(key) < _MIN_SECRET_LENGTH else long_keys).add(key)
-
-    def without_keys(text: str) -> str:
-        for line, redacted in messages.items():
-            whole_line = rf"(?m)(^[ |]*|: ){re.escape(line)}$"
-            escaped = redacted.replace("\\", r"\\")
-            text = re.sub(whole_line, rf"\g<1>{escaped}", text)
-        text = redact_keys(text, long_keys)
-        for key in short_keys - _PUBLIC_PLACEHOLDERS:
-            text = re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "[REDACTED]", text)
-        return text
+    keys = {key for e in errors for key in _keys_for(getattr(e, PROVIDER_ATTR, ""), e)}
 
     original = traceback.format_exception(error)
     parts = list(original)
@@ -589,6 +578,7 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
             # Odd indices are the type names the split keeps; the rest is message.
             pieces = type_name.split(part)
             parts[i] = "".join(
-                p if n % 2 else without_keys(p) for n, p in enumerate(pieces)
+                p if n % 2 else redact_keys_in_prose(p, keys)
+                for n, p in enumerate(pieces)
             )
     return "".join(parts) if parts != original else None

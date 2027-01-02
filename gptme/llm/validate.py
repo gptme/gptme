@@ -6,7 +6,7 @@ from enum import Enum
 import requests
 
 from . import PROVIDER_DEFAULT_MODELS
-from .credential_errors import redact_keys
+from .credential_errors import redact_keys, redact_keys_in_prose
 
 logger = logging.getLogger(__name__)
 
@@ -158,8 +158,6 @@ def validate_api_key_status(
             # Unknown or custom provider, skip validation
             logger.info(f"No validation available for provider: {provider}")
             return ApiKeyValidationStatus.UNSUPPORTED, ""
-        # Some of these messages are the provider's own words, which can repeat the key.
-        message = redact_keys(message, [api_key])
         if is_valid:
             return ApiKeyValidationStatus.VALID, message
         return ApiKeyValidationStatus.INVALID, message
@@ -177,7 +175,7 @@ def validate_api_key_status(
         return ApiKeyValidationStatus.UNREACHABLE, message
     except requests.exceptions.RequestException as e:
         # A key with a line break can't be sent, and the error quotes the whole key.
-        reason = redact_keys(str(e), [api_key])
+        reason = redact_keys_in_prose(str(e), [api_key])
         logger.error(f"Unexpected error validating {provider} API key: {reason}")
         return (
             ApiKeyValidationStatus.UNREACHABLE,
@@ -264,7 +262,8 @@ def _validate_anthropic(api_key: str, timeout: int) -> tuple[bool, str]:
             return False, "Invalid API key. Please check your key and try again."
         if "usage limits" in error_msg:
             # Key is valid but account has hit its usage quota
-            return True, f"API quota exhausted — {raw_msg}"
+            reason = redact_keys(str(raw_msg), [api_key])
+            return True, f"API quota exhausted — {reason}"
         return True, ""  # Key is valid, request format was just wrong
     if response.status_code == 404:
         # Anthropic checks the key before the model: only the probe model is gone.
@@ -381,7 +380,9 @@ def _validate_google(api_key: str, timeout: int) -> tuple[bool, str]:
         message = error.get("message")
         return (
             False,
-            message if isinstance(message, str) and message else "Unknown error",
+            redact_keys(message, [api_key])
+            if isinstance(message, str) and message
+            else "Unknown error",
         )
     if response.status_code == 403:
         return False, "API key forbidden. It may lack required permissions."
