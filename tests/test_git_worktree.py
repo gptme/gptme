@@ -461,3 +461,82 @@ def test_cleanup_worktree_ignores_prune_oserror(
     cleanup_worktree(wt)
 
     assert not wt.exists()
+
+
+_COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work"
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        (f"git checkout -q -b feature; {_COMMIT}", "feature"),
+        (f"{_COMMIT}; git checkout -q -b feature", "feature"),
+        (f"git branch -m feature; {_COMMIT}", "feature"),
+        (f"git checkout -q --detach; {_COMMIT}", "sub"),
+        (
+            f"{_COMMIT}; git checkout -q --detach HEAD~1; {_COMMIT.replace('new', 'b')}",
+            "sub-detached",
+        ),
+        (f"{_COMMIT}; git checkout -q other", "sub"),
+        ("git checkout -q other", None),
+        ("git checkout -q --detach other", None),
+        ("git checkout -q -b feature", None),
+    ],
+    ids=[
+        "own-branch",
+        "own-branch-after-commit",
+        "renamed",
+        "detached",
+        "detached-beside-commits",
+        "commit-then-visit",
+        "visit",
+        "visit-detached",
+        "empty-branch",
+    ],
+)
+def test_cleanup_names_the_branch_that_has_the_commits(
+    git_repo: Path, tmp_path: Path, script: str, expected: str | None
+) -> None:
+    """The commits of a subagent stay on a branch, and that branch is returned."""
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    # A branch with a commit that isn't the subagent's.
+    start = git(git_repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(git_repo, "checkout", "-q", "-b", "other")
+    git(git_repo, "commit", "-q", "--no-verify", "--allow-empty", "-m", "other")
+    git(git_repo, "checkout", "-q", start)
+
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    made = set(git(wt, "log", "-g", "--format=%H %s", "HEAD").splitlines())
+
+    kept = cleanup_worktree(wt, git_repo, keep_branch_if_changed=True)
+
+    assert kept == expected
+    assert not wt.exists()
+    reachable = git(git_repo, "log", "--branches", "--format=%H %s").splitlines()
+    assert made <= set(reachable)
+    if expected:
+        names = git(git_repo, "ls-tree", "--name-only", expected).splitlines()
+        assert {"new.py", "b.py"} & set(names)
+
+
+def test_cleanup_keeps_the_folder_when_commits_cannot_be_saved(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """Commits on a detached HEAD aren't dropped if no branch can take them."""
+    wt = create_worktree(git_repo, branch_name="sub", worktree_base=tmp_path / "wts")
+    script = f"git checkout -q --detach; {_COMMIT}"
+    subprocess.run(["bash", "-ec", script], cwd=wt, capture_output=True, check=True)
+    lock = git_repo / ".git" / "refs" / "heads" / "sub.lock"
+    lock.touch()
+
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == str(wt)
+    assert (wt / "new.py").exists()
+
+    lock.unlink()
+    assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"

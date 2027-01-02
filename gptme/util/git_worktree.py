@@ -640,6 +640,71 @@ def create_worktree(
     return worktree_path
 
 
+def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
+    """Return the branch that holds what was committed in the worktree.
+
+    Usually that is *owned*, the branch gptme created. A subagent can also check
+    out a branch of its own, rename the one it got, or commit on a detached HEAD.
+    No branch holds the commits of a detached HEAD, and removing the worktree
+    would lose them, so they are put on *owned*, or on a new branch beside it
+    when *owned* has other commits. A branch the subagent only looked at isn't
+    its work.
+
+    Returns None if there are no commits to keep. Raises when git fails.
+    """
+
+    def git(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            [*git_inspect_cmd(), *args],
+            env=git_inspect_env(),
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        if result.returncode not in ok:
+            raise subprocess.CalledProcessError(
+                result.returncode, result.args, stderr=result.stderr
+            )
+        return result
+
+    def contains(commit: str, ancestor: str) -> bool:
+        args = ("merge-base", "--is-ancestor", ancestor, commit)
+        return git(*args, ok=(0, 1)).returncode == 0
+
+    owned_ref = f"refs/heads/{owned}"
+    head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
+    if head_ref == owned_ref:
+        return owned if has_changes(worktree_path) else None
+
+    head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+    tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
+    # A renamed branch takes its reflog along. Without one, assume commits.
+    log = git("reflog", "show", "--format=%H", owned_ref).stdout.split() if tip else []
+    on_owned = owned if tip and (not log or log[-1] != tip) else None
+
+    # How HEAD got to this commit: only by checkouts means nothing was made there.
+    moves = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+    subjects = [move.partition(" ")[2] for move in moves if move.startswith(head)]
+    only_visited = bool(subjects) and all(
+        subject.startswith("checkout:") for subject in subjects
+    )
+    if only_visited or (log and log[-1] == head):
+        return on_owned
+    if head_ref:
+        # Two branches with work: both stay, and the one gptme made is named.
+        if tip and not contains(head, tip):
+            return on_owned or head_ref.removeprefix("refs/heads/")
+        return head_ref.removeprefix("refs/heads/")
+    if git("for-each-ref", "--count=1", f"--contains={head}").stdout:
+        return on_owned
+    target = owned if not tip or contains(head, tip) else f"{owned}-detached"
+    git("update-ref", f"refs/heads/{target}", head, tip if target == owned else "")
+    return target
+
+
 def cleanup_worktree(
     worktree_path: Path,
     repo_path: Path | None = None,
@@ -660,8 +725,10 @@ def cleanup_worktree(
             merge the changes later.
 
     Returns:
-        The preserved branch name when ``keep_branch_if_changed=True`` and
-        the worktree had changes; ``None`` otherwise.
+        The branch that holds the work when ``keep_branch_if_changed=True`` and
+        the worktree had changes; ``None`` otherwise. It can be another branch
+        than the one gptme created, see :func:`_branch_with_work`.
+        If git can't say, nothing is removed and the worktree's path is returned.
     """
     if not worktree_path.exists():
         logger.debug(f"Worktree already removed: {worktree_path}")
@@ -699,14 +766,21 @@ def cleanup_worktree(
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             repo_path = get_git_root(worktree_path)
 
-    # Smart cleanup: preserve the branch when the worktree has local changes.
-    # The working-tree directory is always removed; only the branch ref is kept.
+    # Smart cleanup: preserve the branch that holds the work. Only the branch ref
+    # is kept; the directory goes unless git can't tell.
     preserved_branch: str | None = None
-    if branch_name and keep_branch_if_changed and has_changes(worktree_path):
-        preserved_branch = branch_name
+    if branch_name and keep_branch_if_changed:
+        try:
+            preserved_branch = _branch_with_work(worktree_path, branch_name)
+        except (subprocess.SubprocessError, OSError) as e:
+            logger.warning(
+                f"Keeping {worktree_path}: no branch is sure to hold it: {e}"
+            )
+            return str(worktree_path)
+    if preserved_branch:
         logger.info(
-            f"Worktree {worktree_path} has changes — preserving branch {branch_name!r} "
-            "for inspection/merge. Directory will still be removed."
+            f"Worktree {worktree_path} has changes — preserving branch "
+            f"{preserved_branch!r} for inspection/merge. Directory will still be removed."
         )
 
     # Try git worktree remove (clean approach)
