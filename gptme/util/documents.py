@@ -1411,6 +1411,10 @@ def _number(v: str, kind: str, date1904: bool) -> str:
             if date1904
             else datetime(1899, 12, 30, tzinfo=timezone.utc)
         )
+        # Excel's 1900 system reserves serial 60 for a nonexistent leap day.
+        # The epoch above accounts for it only from March 1900 onward.
+        if not date1904 and 1 <= number < 60:
+            seconds += 86400
         d = base + timedelta(seconds=seconds)
     except (ValueError, OverflowError):
         return v
