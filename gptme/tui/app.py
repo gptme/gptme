@@ -4917,7 +4917,8 @@ class GptmeApp(App):
             chat.mount(
                 InfoMessage(
                     f"… {len(msgs) - MAX_INITIAL_MESSAGES} earlier messages not shown"
-                )
+                ),
+                before=self._chat_insert_point(),  # not below queued prompts
             )
             msgs = msgs[-MAX_INITIAL_MESSAGES:]
         self._flow_prev = None
@@ -6108,6 +6109,7 @@ class GptmeApp(App):
         if self._reading_back():
             self._rebuild_pending = True  # see _rebuild_when_back
             return None
+        self._rebuild_pending = False  # this draws the current log
         # The step is over, so nothing streams into the widgets removed here.
         self._clear_stream_view()
         self._clear_tool_placeholder()

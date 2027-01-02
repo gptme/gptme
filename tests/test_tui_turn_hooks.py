@@ -35,7 +35,9 @@ from gptme.tui.app import (
 
 
 @pytest.fixture
-def make_app(tmp_path):
+def make_app(tmp_path, monkeypatch):
+    # the auto-naming thread would outlive a test that ends right after a turn
+    monkeypatch.setattr("gptme.chat.try_auto_name", lambda *args, **kwargs: None)
     init(
         "mock/echo", interactive=True, tool_allowlist=["shell"], tool_format="markdown"
     )
@@ -240,6 +242,98 @@ async def test_compaction_leaves_the_history_you_are_reading(compact_after_tool)
         chat.scroll_end(animate=False, immediate=True)
         await _until(pilot, lambda: _shown(app, "compacted"))
         assert not _shown(app, "original")
+
+
+@pytest.mark.asyncio
+async def test_compaction_drawn_after_scrolling_back_is_not_drawn_twice(
+    compact_after_tool, hook, monkeypatch
+):
+    """Scrolled up at the step, back at the end by the turn's hooks: one draw."""
+    app, go = compact_after_tool
+    at_turn_end, release = Event(), Event()
+
+    def hold(manager, **kwargs):
+        at_turn_end.set()
+        assert release.wait(20), "test did not release the end-of-turn hook"
+        yield from ()
+
+    hook(HookType.TURN_POST, hold)
+    rebuilds = 0
+    real_rebuild = GptmeApp._rebuild_chat
+
+    def rebuild(self):
+        nonlocal rebuilds
+        rebuilds += 1
+        real_rebuild(self)
+
+    monkeypatch.setattr(GptmeApp, "_rebuild_chat", rebuild)
+    async with app.run_test(size=(100, 40)) as pilot:
+        chat = app.query_one("#chat")
+        await _until(pilot, lambda: chat.is_anchored and chat.scroll_y > 100)
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: app.generating)
+        chat.scroll_to(y=100, animate=False, immediate=True)
+        await pilot.pause()
+        go.set()
+        try:
+            await _until(pilot, at_turn_end.is_set)  # the step's redraw waited
+            assert app._rebuild_pending
+            chat.scroll_end(animate=False, immediate=True)
+            await pilot.pause()
+        finally:
+            release.set()
+        await _until(pilot, lambda: not app.generating)
+        await _until(pilot, lambda: len(_shown(app, "compacted")) == 30)
+        assert not app._rebuild_pending
+        assert rebuilds == 0
+
+
+@pytest.mark.asyncio
+async def test_earlier_messages_line_stays_above_queued_prompts(
+    compact_after_tool, hook, monkeypatch
+):
+    """A compacted chat longer than the limit keeps its "not shown" line on top."""
+    monkeypatch.setattr(tui_app, "MAX_INITIAL_MESSAGES", 10)
+    app, go = compact_after_tool
+    at_turn_end, release = Event(), Event()
+
+    def hold(manager, **kwargs):
+        at_turn_end.set()
+        assert release.wait(20), "test did not release the end-of-turn hook"
+        yield from ()
+
+    hook(HookType.TURN_POST, hold)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: app.generating)
+        await _send(app, pilot, "queued while it compacts")
+        await _until(pilot, lambda: app._queued_widgets)
+        go.set()
+        try:
+            await _until(pilot, at_turn_end.is_set)
+            await _until(pilot, lambda: len(_shown(app, "compacted")) == 10)
+            children = list(app.query_one("#chat").children)
+            notice = next(
+                i
+                for i, w in enumerate(children)
+                if "earlier messages not shown" in str(w.render())
+            )
+            queued = children.index(app._queued_widgets[0])
+            shown = [
+                i for i, w in enumerate(children) if isinstance(w, AssistantMessage)
+            ]
+            assert notice < min(shown)
+            assert queued > max(shown)
+        finally:
+            release.set()
+        await _until(pilot, lambda: not app.generating and not app.prompt_queue)
+        await _until(
+            pilot,
+            lambda: (
+                not app.generating
+                and any("queued while" in m.content for m in app.manager.log)
+            ),
+        )
 
 
 @pytest.mark.asyncio
