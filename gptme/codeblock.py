@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
+from ._codeblock_ansi import _decode_ansi_c_quote
 from ._codeblock_fences import (
     _EXEC_LANGS,
     _JOINED_FENCE,
@@ -17,6 +18,7 @@ from ._codeblock_fences import (
     _recover_repeated_closer,
     _wide_fence_openers,
 )
+from ._codeblock_source import BlockFactory, SourceMap
 from .telemetry import trace_function
 
 
@@ -27,6 +29,9 @@ class Codeblock:
     path: str | None = None
     start: int | None = field(default=None, compare=False)
     fence: str = field(default_factory=lambda: "```", compare=False, repr=False)
+    end: int | None = field(default=None, compare=False, repr=False)
+    source_start: int | None = field(default=None, compare=False, repr=False)
+    source_end: int | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         # init path if path is None and lang is pathy
@@ -118,14 +123,23 @@ class Codeblock:
 
     @classmethod
     def iter_from_markdown(
-        cls, markdown: str, streaming: bool = False
+        cls, markdown: str, streaming: bool = False, *, preserve_positions: bool = False
     ) -> list["Codeblock"]:
         """Extract codeblocks from markdown.
 
         Note: Tracing removed from this function as it's called hundreds of times
         per conversation, creating ~97% of all trace spans (see Issue #199).
+
+        ``start`` and ``end`` are inclusive line indices. With
+        ``preserve_positions=True``, they refer to the original input, and
+        ``source_start``/``source_end`` delimit its half-open character span.
+        Parsing is identical in both modes, including reasoning removal.
         """
-        return list(_extract_codeblocks(markdown, streaming=streaming))
+        return list(
+            _extract_codeblocks(
+                markdown, streaming=streaming, preserve_positions=preserve_positions
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -159,41 +173,10 @@ _HEREDOC_WORD_PART = re.compile(
     r"""\$'((?:[^'\\]|\\.)*)'|'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)|."""
 )
 _DOUBLE_QUOTE_ESCAPE = re.compile(r'\\([$\x60"\\])')
-_ANSI_C_ESCAPE = re.compile(
-    r"""\\([0-7]{1,3}|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|c[\x20-\x7e]|.)"""
-)
-_ANSI_C_SIMPLE = dict(zip(r"""abefnrtvE\'"?""", "\a\b\x1b\f\n\r\t\v\x1b\\'\"?"))
+
 _ARITHMETIC_KEYWORD = re.compile(
     r"(?:^|[ \t;&|()])(?:if|elif|while|until|for|then|do|else)\Z"
 )
-
-
-def _decode_ansi_c_quote(value: str) -> str:
-    """Decode Bash's $'...' word part without executing a shell."""
-    raw = bytearray()
-    pos = 0
-    for match in _ANSI_C_ESCAPE.finditer(value):
-        raw.extend(value[pos : match.start()].encode())
-        escape = match[1]
-        if escape in _ANSI_C_SIMPLE:
-            raw.extend(_ANSI_C_SIMPLE[escape].encode())
-        elif escape[0] in "01234567":
-            raw.append(int(escape, 8) & 0xFF)
-        elif escape.startswith("x") and len(escape) > 1:
-            raw.append(int(escape[1:], 16))
-        elif escape.startswith(("u", "U")) and len(escape) > 1:
-            point = int(escape[1:], 16)
-            if point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF:
-                raw.extend(chr(point).encode())
-            else:
-                raw.extend(match[0].encode())
-        elif escape.startswith("c") and len(escape) == 2:
-            raw.append(127 if escape[1] == "?" else ord(escape[1]) & 31)
-        else:
-            raw.extend(match[0].encode())
-        pos = match.end()
-    raw.extend(value[pos:].encode())
-    return raw.partition(b"\0")[0].decode(errors="surrogateescape")
 
 
 def _scan_expansion(
@@ -1297,6 +1280,7 @@ def _extract_codeblocks(
     markdown: str,
     streaming: bool = False,
     heredoc_losses: list[UnterminatedHeredoc] | None = None,
+    preserve_positions: bool = False,
 ) -> Generator[Codeblock, None, None]:
     """
     Extracts code blocks from a markdown string using context-aware pattern matching.
@@ -1323,6 +1307,7 @@ def _extract_codeblocks(
     # Normalize line endings first: the thinking-tag boundary checks below match
     # on "\n", so a CR-only "<think>" would otherwise escape the unclosed-tag exit
     # and normalization would then expose its fences as code blocks.
+    source_map = SourceMap(markdown) if preserve_positions else None
     markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
     # Line count of the reply as the user sees it, before reasoning is stripped.
     reply_line_count = markdown.count("\n") + 1
@@ -1452,11 +1437,11 @@ def _extract_codeblocks(
                         _start = _gemini_fence_start
                     else:
                         _start = 0
-                    markdown = (
-                        markdown[:_start]
-                        + ("\n" if _start > 0 else "")
-                        + markdown[_think_end + len(_think_end_tag) :]
-                    )
+                    _end = _think_end + len(_think_end_tag)
+                    _padding = "\n" if _start > 0 else ""
+                    if source_map is not None:
+                        source_map.remove(_start, _end, _padding)
+                    markdown = markdown[:_start] + _padding + markdown[_end:]
                     _stripped = True
                     break
                 # Found </think> but didn't strip: opening was inline in prose,
@@ -1501,6 +1486,7 @@ def _extract_codeblocks(
         return
 
     lines = markdown.split("\n")
+    make_block = BlockFactory(Codeblock, source_map, lines)
     wide_openers = (
         _wide_fence_openers(lines, streaming=streaming)
         if "``````" in markdown
@@ -1514,6 +1500,7 @@ def _extract_codeblocks(
         line = _recover_repeated_closer(
             lines[i], after_triple_closer and i not in wide_openers
         )
+        make_block.advance(i, len(lines[i]) - len(line))
         after_triple_closer = False
 
         # Look for code block start (3+ backticks)
@@ -1562,15 +1549,18 @@ def _extract_codeblocks(
                 if nesting_depth == 1 and line.startswith("`" * fence_len):
                     rest = line[fence_len:]
                     if _JOINED_FENCE.match(rest):
-                        yield Codeblock(
+                        yield make_block(
                             lang,
                             "\n".join(content_lines),
                             start=start_line,
                             fence="`" * fence_len,
+                            end=i,
+                            closing_width=0 if i in wide_openers else fence_len,
                         )
                         # Keep a confirmed wide opener intact when the
                         # preceding block is missing its own closer.
                         if i not in wide_openers:
+                            make_block.advance(i, fence_len)
                             lines[i] = rest
                         reprocess_current_line = True
                         break
@@ -1579,12 +1569,15 @@ def _extract_codeblocks(
                     # e.g. "```<think>". Recover by treating the leading fence as the
                     # closing delimiter and reprocessing the remainder on the same line.
                     if rest.startswith(("<think>", "<thinking>")):
-                        yield Codeblock(
+                        yield make_block(
                             lang,
                             "\n".join(content_lines),
                             start=start_line,
                             fence="`" * fence_len,
+                            end=i,
+                            closing_width=fence_len,
                         )
+                        make_block.advance(i, fence_len)
                         lines[i] = rest
                         reprocess_current_line = True
                         break
@@ -1709,11 +1702,12 @@ def _extract_codeblocks(
                                     # Incomplete block - don't extract
                                     break
                                 # Either not streaming, or streaming with blank line - extract
-                                yield Codeblock(
+                                yield make_block(
                                     lang,
                                     "\n".join(content_lines),
                                     start=start_line,
                                     fence="`" * fence_len,
+                                    end=i,
                                 )
                                 i += 1
                                 break
@@ -1809,11 +1803,12 @@ def _extract_codeblocks(
                                         if not streaming:
                                             nesting_depth -= 1
                                             if nesting_depth == 0:
-                                                yield Codeblock(
+                                                yield make_block(
                                                     lang,
                                                     "\n".join(content_lines),
                                                     start=start_line,
                                                     fence="`" * fence_len,
+                                                    end=i,
                                                 )
                                                 i += 1
                                                 break
@@ -1858,11 +1853,12 @@ def _extract_codeblocks(
                                         and outer_closer_scans[fence_len][1][i + 1]
                                         is False
                                     ):
-                                        yield Codeblock(
+                                        yield make_block(
                                             lang,
                                             "\n".join(content_lines),
                                             start=start_line,
                                             fence="`" * fence_len,
+                                            end=i,
                                         )
                                         i += 1
                                         break
@@ -1898,11 +1894,12 @@ def _extract_codeblocks(
                                     and not next_is_fence
                                 ):
                                     break
-                                yield Codeblock(
+                                yield make_block(
                                     lang,
                                     "\n".join(content_lines),
                                     start=start_line,
                                     fence="`" * fence_len,
+                                    end=i,
                                 )
                                 i += 1
                                 break
@@ -1912,11 +1909,12 @@ def _extract_codeblocks(
                             elif next_is_blank or next_is_tool_opener:
                                 nesting_depth -= 1
                                 if nesting_depth == 0:
-                                    yield Codeblock(
+                                    yield make_block(
                                         lang,
                                         "\n".join(content_lines),
                                         start=start_line,
                                         fence="`" * fence_len,
+                                        end=i,
                                     )
                                     i += 1
                                     break
@@ -1932,11 +1930,12 @@ def _extract_codeblocks(
                             nesting_depth -= 1
                             if nesting_depth == 0:
                                 # This closes our top-level block
-                                yield Codeblock(
+                                yield make_block(
                                     lang,
                                     "\n".join(content_lines),
                                     start=start_line,
                                     fence="`" * fence_len,
+                                    end=i,
                                 )
                                 i += 1  # Move past the closing ```
                                 break
