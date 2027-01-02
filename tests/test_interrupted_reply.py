@@ -277,24 +277,54 @@ async def test_tui_provider_error_keeps_shown_text(tmp_path: Path, monkeypatch):
     assert log[-1].content.startswith(LLM_REQUEST_FAILED_PREFIX)
 
 
-def test_half_reply_of_a_retried_attempt_is_not_kept(tmp_path: Path, monkeypatch):
-    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
-    replies = iter(["Once upon", "A whole story."])
+@pytest.mark.parametrize(
+    ("attempts", "saved"),
+    [
+        (["Once upon", "There was"], "There was" + INTERRUPTED_SUFFIX),
+        (["Once upon", ""], None),
+    ],
+)
+def test_only_the_last_attempt_is_kept(tmp_path: Path, monkeypatch, attempts, saved):
+    """A retry took the earlier text off the screen."""
+    manager = LogManager([], logdir=tmp_path, lock=False)
+    left = iter(attempts)
 
-    def gen(text: str):
-        yield text
-        if text == "Once upon":
-            raise httpx.RemoteProtocolError("peer closed connection")
+    def gen():
+        if text := next(left):
+            yield text
+        raise httpx.RemoteProtocolError("peer closed connection")
 
-    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", str(len(attempts)))
     monkeypatch.setattr("gptme.llm.recovery.backoff_wait", lambda *a, **kw: False)
     monkeypatch.setattr(
-        llm,
-        "_stream",
-        lambda *a, **kw: llm._StreamWithMetadata(gen(next(replies)), MODEL),
+        llm, "_stream", lambda *a, **kw: llm._StreamWithMetadata(gen(), MODEL)
     )
+    monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: None)
 
-    chat._process_message_conversation(manager, True, "markdown", MODEL)
+    _run_loop(manager, interactive=True)
 
-    log = LogManager.load(tmp_path, lock=False).log
-    assert [m.content for m in log if not m.hide] == ["a story", "A whole story."]
+    assert next(left, None) is None
+    log = [m for m in LogManager.load(tmp_path, lock=False).log if not m.hide]
+    assert [m.content for m in log[1:-1]] == ([saved] if saved else [])
+
+
+@pytest.mark.asyncio
+async def test_tui_own_fault_is_not_logged_as_a_provider_error(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from gptme.tui.app import GptmeApp
+
+    manager = LogManager([Message("user", "a story")], logdir=tmp_path, lock=False)
+    app = GptmeApp(manager, workspace=tmp_path, tool_format="markdown")
+    _break_off(monkeypatch, "Once upon a time\n")
+
+    def broken(token: str) -> None:
+        raise ValueError("a bug in the display")
+
+    monkeypatch.setattr(app, "_on_token", broken)
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+
+    async with app.run_test():
+        await asyncio.to_thread(app._generation_body)
+
+    assert [m.content for m in manager.log] == ["a story"]
