@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gptme.tools.convert import convert_file
-from gptme.util.documents import document_to_text
+from gptme.util.documents import MAX_CHARS, document_to_text
 
 _OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _NS = (
@@ -131,7 +131,7 @@ def test_lists_count_on_or_start_again(tmp_path):
         tmp_path / "lists.docx",
         _p("a", 1)
         + _p("b", 1)
-        + _p("same rules, separate list", 2)
+        + _p("same rules, so it counts on", 2)
         + _p("starts again", 3)
         + _p("and goes on", 3)
         + _p("point", 4)
@@ -146,7 +146,7 @@ def test_lists_count_on_or_start_again(tmp_path):
     assert _lines(path) == [
         "1. a",
         "2. b",
-        "1. same rules, separate list",
+        "3. same rules, so it counts on",
         "1. starts again",
         "2. and goes on",
         "- point",
@@ -440,19 +440,73 @@ def test_saved_metadata_is_not_used_in_page_parts_or_notes(tmp_path: Path) -> No
     assert _lines(path) == ["[Page header]", "Letterhead", "Main[^1]", "[^1]: Terms"]
 
 
-def test_interleaved_list_instances_keep_independent_counters(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("nums", "start", "shown"),
+    [
+        ((1, 2, 3, 4), 0, ["1.", "2.", "3.", "4."]),
+        ((1, 1, 2, 1), 0, ["1.", "2.", "3.", "4."]),
+        ((1, 1, 2, 1), 10, ["1.", "2.", "10.", "11."]),
+        ((1, 1, 2, 2, 1, 2), 1, ["1.", "2.", "1.", "2.", "3.", "4."]),
+    ],
+)
+def test_lists_with_the_same_rules_share_one_count(
+    tmp_path: Path, nums: tuple[int, ...], start: int, shown: list[str]
+) -> None:
+    """The expected numbers are what LibreOffice 26.8 shows for these files."""
+    override = (
+        f'<w:lvlOverride w:ilvl="0"><w:startOverride w:val="{start}"/></w:lvlOverride>'
+    )
     path = _word(
-        tmp_path / "interleaved.docx",
-        _p("first", 1) + _p("second", 1) + _p("other", 2) + _p("third", 1),
+        tmp_path / "shared.docx",
+        "".join(_p("x", num) for num in nums),
         numbering=_abstract(0, _level(0, "decimal", "%1."))
-        + _num(1, 0)
-        + _num(
-            2,
-            0,
-            '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride>',
+        + "".join(
+            _num(num, 0, override if start and num == 2 else "")
+            for num in sorted(set(nums))
         ),
     )
-    assert _lines(path) == ["1. first", "2. second", "10. other", "3. third"]
+    assert _lines(path) == [f"{number} x" for number in shown]
+
+
+def test_level_of_the_paragraph_beats_the_level_of_its_style(tmp_path: Path) -> None:
+    direct = (
+        '<w:p><w:pPr><w:pStyle w:val="Kop1"/><w:numPr><w:ilvl w:val="1"/></w:numPr>'
+        "</w:pPr><w:r><w:t>below</w:t></w:r></w:p>"
+    )
+    path = _word(
+        tmp_path / "direct.docx",
+        _p("one", style="Kop1") + direct + _p("two", style="Kop1"),
+        numbering=_abstract(
+            0,
+            _level(0, "upperRoman", "Article %1", '<w:pStyle w:val="Kop1"/>'),
+            _level(1, "lowerLetter", "(%2)"),
+        )
+        + _num(1, 0),
+        styles='<w:style w:type="paragraph" w:styleId="Kop1"><w:pPr><w:numPr>'
+        '<w:numId w:val="1"/></w:numPr></w:pPr></w:style>',
+    )
+    assert _lines(path) == ["Article I one", "(a) below", "Article II two"]
+
+
+def test_endless_address_does_not_hide_the_next_one(tmp_path: Path) -> None:
+    def link(name: str, text: str) -> str:
+        return (
+            f'<w:p><w:hyperlink r:id="{name}"><w:r><w:t>{text}</w:t></w:r>'
+            "</w:hyperlink></w:p>"
+        )
+
+    path = _word(
+        tmp_path / "endless.docx",
+        link("link", "first") + link("second", "https://bank.example"),
+        # _word writes one link; the second relationship goes in beside it.
+        link="https://a.example/" + "x" * (MAX_CHARS + 1) + '"/><Relationship '
+        f'Id="second" Type="{_OFFICE}/hyperlink" TargetMode="External" '
+        'Target="https://evil.test',
+    )
+    first, second = _lines(path)
+    assert first.startswith("first (https://a.example/xxx")
+    assert first.endswith("x...)") and len(first) < 2100
+    assert second == "https://bank.example (https://evil.test)"
 
 
 @pytest.mark.parametrize("inherited", [False, True])
@@ -510,7 +564,7 @@ def test_numbering_style_link_preserves_overrides(tmp_path: Path) -> None:
         styles='<w:style w:type="numbering" w:styleId="S"><w:pPr><w:numPr>'
         '<w:numId w:val="2"/></w:numPr></w:pPr></w:style>',
     )
-    assert _lines(path) == ["5. linked start", "10. own start", "6. counts on"]
+    assert _lines(path) == ["5. linked start", "10. own start", "11. counts on"]
 
 
 def test_cyclic_numbering_style_link_still_reads_text(tmp_path: Path) -> None:

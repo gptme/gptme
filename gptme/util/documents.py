@@ -760,6 +760,11 @@ def _docx_link_targets(r: _ZipReader, part: str) -> dict[str, str]:
     }
 
 
+# Enough to see where a link leads. An endless one must not use up the room for
+# the addresses of the links after it.
+MAX_LINK_CHARS = 2000
+
+
 def _bare_address(text: str) -> str:
     """An address without the parts that people leave out when they write it."""
     return re.sub(r"^(mailto:|https?://)?(www\.)?", "", text).rstrip("/")
@@ -785,8 +790,10 @@ def _docx_mark_links(body: ET.Element, targets: dict[str, str]) -> None:
         shown = "".join(e.text or "" for e in texts).strip()
         if not shown or not target or _docx_shows_address(shown, target):
             continue
+        if len(target) > MAX_LINK_CHARS:
+            target = target[:MAX_LINK_CHARS] + "..."
         room -= len(target)
-        if room < 0:
+        if room < 0:  # the addresses alone already fill the output
             return
         texts[-1].text = f"{texts[-1].text} ({target})"
 
@@ -870,14 +877,14 @@ def _docx_number_paragraphs(
             default_style = style_id
 
     counts: dict[str | None, dict[int, int]] = {}
-
+    started: set[tuple[str | None, int]] = set()
     for p in _docx_live(body):
         if _local(p.tag) != "p":
             continue
         num_id, ilvl = _docx_num_pr(p)
         prop = _docx_prop(p, "pPr", "pStyle")
         style_id = _attr(prop, "val") if prop is not None else default_style
-        from_style = num_id is None
+        from_style = num_id is None and ilvl is None
         seen: dict[str | None, None] = {}
         name = style_id
         while name in own and name not in seen and (num_id is None or ilvl is None):
@@ -920,11 +927,14 @@ def _docx_number_paragraphs(
         rule = levels.get(level)
         if rule is None:
             continue
-        # A numId is a list instance, even when it shares another list's rules.
-        count = counts.setdefault(num_id, {})
-        if level in count:
+        # Lists with the same rules count on, unless one says where it starts.
+        # Checked against LibreOffice; a new numId alone does not start again.
+        count = counts.setdefault(abstract, {})
+        first = level in starts and (num_id, level) not in started
+        if level in count and not first:
             count[level] += 1
         else:
+            started.add((num_id, level))
             count[level] = starts.get(level, rule.start)
         for n in [n for n in count if n > level]:
             restart = levels[n].restart if n in levels else None
