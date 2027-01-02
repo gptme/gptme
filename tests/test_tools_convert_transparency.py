@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
@@ -95,6 +96,40 @@ def test_opaque_picture_gets_no_note(tmp_path: Path, backend: str, mode: str) ->
         assert output.getpixel((32, 32)) == pytest.approx((200, 30, 40), abs=8)
 
 
+def test_opaque_first_frame_gets_no_note(tmp_path: Path, backend: str) -> None:
+    src = tmp_path / "animation.png"
+    first = Image.new("RGBA", (64, 64), (200, 30, 40, 255))
+    later = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    first.save(src, save_all=True, append_images=[later], duration=200)
+
+    result = convert_file(src, tmp_path / "out.jpg")
+
+    assert result.success, result.error
+    assert result.warnings == []
+
+
+def test_animation_stays_transparent_in_a_gif(tmp_path: Path, backend: str) -> None:
+    if backend == "imagemagick":
+        pytest.skip("ImageMagick reads only the first frame of an animated PNG")
+    src, dest = tmp_path / "animation.png", tmp_path / "out.gif"
+    left = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    right = left.copy()
+    left.paste((200, 30, 40, 255), (0, 0, 32, 64))
+    right.paste((200, 30, 40, 255), (32, 0, 64, 64))
+    left.save(src, save_all=True, append_images=[right], duration=200)
+
+    result = convert_file(src, dest)
+
+    assert result.success, result.error
+    shown = []
+    with Image.open(dest) as output:
+        for frame in range(2):
+            output.seek(frame)
+            alpha = output.convert("RGBA").getchannel("A")
+            shown.append((alpha.getpixel((8, 32)), alpha.getpixel((56, 32))))
+    assert shown == [(255, 0), (0, 255)]
+
+
 def test_svg_background_becomes_white(tmp_path: Path, backend: str) -> None:
     """Pillow can't read SVG, so the background is filled without asking it."""
     src, dest = tmp_path / "logo.svg", tmp_path / "out.jpg"
@@ -102,11 +137,17 @@ def test_svg_background_becomes_white(tmp_path: Path, backend: str) -> None:
         '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">'
         '<rect x="32" y="16" width="32" height="32"/></svg>'
     )
+    plain = str(tmp_path / "plain.jpg")
+    command = ["ffmpeg", "-i"] if backend == "ffmpeg" else ["convert"]
+    probe = subprocess.run(
+        [*command, str(src), plain], capture_output=True, check=False
+    )
+    if probe.returncode:
+        pytest.skip(f"this {backend} was built without SVG support")
 
     result = convert_file(src, dest)
 
-    if not result.success:
-        pytest.skip(f"this {backend} was built without SVG support")
+    assert result.success, result.error
     with Image.open(dest) as output:
         pixels = output.convert("RGB")
     assert pixels.getpixel((8, 8)) == pytest.approx((255,) * 3, abs=8)

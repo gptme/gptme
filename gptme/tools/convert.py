@@ -153,7 +153,7 @@ def _is_multi_frame(path: Path) -> bool:
         return True
 
 
-def _is_transparent(path: Path) -> bool | None:
+def _is_transparent(path: Path, *, first_frame: bool) -> bool | None:
     """Whether a picture has see-through parts; None if Pillow can't tell (SVG)."""
     from PIL import Image
 
@@ -161,7 +161,7 @@ def _is_transparent(path: Path) -> bool | None:
         with Image.open(path) as image:
             if not image.has_transparency_data:
                 return False
-            if getattr(image, "n_frames", 1) > 1:
+            if not first_frame and getattr(image, "n_frames", 1) > 1:
                 return True  # a later frame may be see-through
             # Many screenshots have an alpha channel that is opaque everywhere.
             alpha = image.convert("RGBA").getchannel("A")
@@ -696,7 +696,11 @@ class ImageConverter(Converter):
         lossy = dest_ext in ("jpg", "jpeg", "webp")
         single_frame = dest_ext in ("png", "jpg", "jpeg", "bmp")
         no_alpha = dest_ext in ("jpg", "jpeg", "bmp")
-        transparent = _is_transparent(src) if no_alpha or dest_ext == "gif" else False
+        transparent = (
+            _is_transparent(src, first_frame=single_frame)
+            if no_alpha or dest_ext == "gif"
+            else False
+        )
         warnings = (
             [f"{dest_ext.upper()} has no transparency: see-through parts are now white"]
             if no_alpha and transparent
