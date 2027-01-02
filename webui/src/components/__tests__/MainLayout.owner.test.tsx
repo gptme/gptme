@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
+import { openHit } from '@/utils/openAtMessage';
 import {
   closeAllRightSidebarTabs,
   leftSidebarVisible$,
@@ -484,6 +485,34 @@ describe('MainLayout right sidebar owner threading', () => {
     expect(screen.getByTestId('location')).toHaveTextContent(
       `/chat/remote-only?demo=1&server=${SECONDARY_SERVER_ID}`
     );
+  });
+
+  it('opens an older text hit on its source server despite a loaded secondary duplicate', async () => {
+    mockPrimaryHasNextPage = true;
+    mockSecondaryConversations = [
+      { id: 'letter', name: 'Unrelated secondary letter', serverId: SECONDARY_SERVER_ID },
+    ];
+    const navigate = jest.fn();
+    openHit(
+      navigate,
+      {
+        id: 'letter',
+        name: 'Letter to the landlord',
+        modified: 1,
+        serverId: SERVER_ID,
+        message_index: 42,
+        role: 'user',
+        before: 'The ',
+        match: 'boiler',
+        after: ' is broken',
+      },
+      'boiler'
+    );
+    renderLayout(navigate.mock.calls[0][0], 'letter');
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(`letter:${SERVER_ID}`)
+    );
+    expect(screen.getByTestId('location')).toHaveTextContent(`/chat/letter?server=${SERVER_ID}`);
   });
 
   it('does not pin a provisional secondary match before the primary list finishes loading', () => {
