@@ -8,6 +8,7 @@ import json
 import os
 import re
 import traceback
+from builtins import BaseExceptionGroup
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
@@ -480,3 +481,30 @@ def describe_provider_failure(error: BaseException) -> str:
         or _describe_serialized_body(error)
         or str(error)
     )
+
+
+# A traceback entry for a line of code, also inside an exception group.
+_FRAME = re.compile(r'[ |]*  File "')
+
+
+def traceback_without_sent_keys(error: BaseException) -> str | None:
+    """The traceback of *error* with the keys taken out, or None if it has none.
+
+    It also prints the errors that led to *error*, and each can carry its own key.
+    The lines of code stay as they are: a made-up key such as "x" is in most paths.
+    """
+    errors: list[BaseException] = [error]
+    for e in errors:  # grows while it runs
+        linked = [e.__cause__, e.__context__]
+        if isinstance(e, BaseExceptionGroup):
+            linked += e.exceptions
+        errors += [x for x in linked if x and not any(x is seen for seen in errors)]
+
+    original = traceback.format_exception(error)
+    parts = list(original)
+    for i, part in enumerate(parts):
+        if not _FRAME.match(part):
+            for e in errors:
+                part = without_sent_key(part, getattr(e, PROVIDER_ATTR, ""), e)
+            parts[i] = part
+    return "".join(parts) if parts != original else None
