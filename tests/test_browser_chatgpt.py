@@ -76,7 +76,7 @@ def test_a_chatgpt_conversation_searches_through_its_login(post, monkeypatch):
     assert browser.search("meishi size") == "91 x 55 mm"
     body = post.call_args.kwargs["json"]
     assert body["model"] == "gpt-6-astra"
-    assert body["input"][0]["content"][0]["text"] == "meishi size"
+    assert body["input"][-1]["content"][0]["text"] == "meishi size"
     assert body["tools"] == [{"type": "web_search"}]
     assert body["tool_choice"] == "required"
     assert body["reasoning"] == {"effort": "low"}
