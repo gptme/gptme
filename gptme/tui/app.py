@@ -4482,16 +4482,17 @@ class GptmeApp(App):
         self._conversation_name = self._read_conversation_name()
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
-        self.watch(
-            self.query_one("#chat", VerticalScroll),
-            "scroll_y",
-            lambda: (
-                self.call_next(self._rebuild_when_back)
-                if self._rebuild_pending
-                else None
-            ),
-            init=False,
-        )
+        if not self.inline:  # inline mode has no chat to rebuild
+            self.watch(
+                self.query_one("#chat", VerticalScroll),
+                "scroll_y",
+                lambda: (
+                    self.call_next(self._rebuild_when_back)
+                    if self._rebuild_pending
+                    else None
+                ),
+                init=False,
+            )
         # confirmation dialog for tool execution; takes precedence over the
         # CLI hook (priority 0) registered by init(), but runs after the shell
         # and watch allowlists (10), so read-only commands need no answer
@@ -5873,7 +5874,12 @@ class GptmeApp(App):
                         try:
                             if cmd in ("summarize", "replay"):
                                 set_output_format("text")
-                            return execute_cmd(msg, self.manager, from_user=from_user)
+                            return execute_cmd(
+                                msg,
+                                self.manager,
+                                from_user=from_user,
+                                ask=functools.partial(self._ask_for_command, cmd),
+                            )
                         finally:
                             set_output_format(output_format)
 
@@ -6073,8 +6079,9 @@ class GptmeApp(App):
         for start in range(0, len(msgs), REDRAW_BATCH):
             if self._quitting:
                 return
-            self.call_from_thread(  # type: ignore[arg-type]
-                self._redraw_batch, msgs[start : start + REDRAW_BATCH]
+            self.call_from_thread(
+                self._redraw_batch,  # type: ignore[arg-type]
+                msgs[start : start + REDRAW_BATCH],
             )
 
     def _start_redraw(self) -> list[Message]:
@@ -7056,6 +7063,23 @@ class GptmeApp(App):
             finally:
                 self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
+
+    def _ask_for_command(
+        self, cmd: str, request: ElicitationRequest
+    ) -> ElicitationResponse:
+        """A slash-command's own question. Ctrl+C there answers it, like Esc.
+
+        The command goes on, so the log must not say that it was interrupted.
+        """
+        self._interrupt_event.clear()  # an earlier one, which the command handled
+        try:
+            answer = self._tui_elicit_hook(request)
+        except KeyboardInterrupt:
+            self._interrupt_event.clear()
+            answer = ElicitationResponse.cancel()
+        if not self._quitting:
+            self.call_from_thread(self._set_state, f"running /{cmd}…")
+        return answer
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():
