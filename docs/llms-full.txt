@@ -6579,6 +6579,13 @@ profiles supply their own starting list; their relative selectors, and relative
 Exclusions that cannot be established without loading a configured
 pattern, hint, or custom tool file are refused: use exact tool names instead.
 
+When you resume a conversation that has its own tool selection, ``--tools +tool``
+and ``--tools=-tool`` change that selection, not ``TOOL_ALLOWLIST``: a conversation
+started with ``--tools read,save`` and resumed with ``--tools=-save`` keeps
+``read``. A conversation without one starts from ``TOOL_ALLOWLIST`` or the
+defaults, as a new one does. If its tools came from an agent profile, the flag
+starts from the defaults.
+
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the
 conversation is resumed — so a tool that later becomes a default is included,
@@ -24102,7 +24109,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 426,980 source lines · 686,123 test lines · generated 2027-01-02T11:05:07+00:00
+Profile: **monorepo** · 427,054 source lines · 686,225 test lines · generated 2027-01-02T11:18:37+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24148,15 +24155,15 @@ Counts exclude prose and configuration files.
 | 16306 | 2,516 | 41 | `gptme/cli/util.py` |
 | 16135 | 2,379 | 45 | `gptme/llm/llm_anthropic.py` |
 | 15721 | 1,950 | 64 | `gptme/server/api_v2_sessions.py` |
+| 15519 | 1,987 | 60 | `gptme/cli/main.py` |
 | 15512 | 2,832 | 29 | `gptme/tools/shell_background.py` |
-| 15391 | 1,987 | 59 | `gptme/cli/main.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 165,895 | 12,095 | 7% | 2027-01-02 |
-| Tools | 75,254 | 0 | 0% | 2027-01-02 |
+| Core | 165,951 | 12,095 | 7% | 2027-01-02 |
+| Tools | 75,272 | 0 | 0% | 2027-01-02 |
 | Web UI | 71,028 | 84,130 | 54% | 2027-01-02 |
 | Server | 35,347 | 0 | 0% | 2027-01-02 |
 | Eval | 33,786 | 153 | 0% | 2027-01-02 |
@@ -24166,7 +24173,7 @@ Counts exclude prose and configuration files.
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 742 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 589,045 | 100% | 2027-01-02 |
+| Tests | 0 | 589,147 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24179,7 +24186,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | 9332f756d6 | 426,980 | 686,123 | `gptme/tui/app.py` (7,453) |
+| 2026-W53 | e37601d1b3 | 427,054 | 686,225 | `gptme/tui/app.py` (7,453) |
 
 
    :parser: myst_parser.parsers.docutils_

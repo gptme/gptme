@@ -818,6 +818,12 @@ profiles supply their own starting list; their relative selectors, and relative
 <code class="docutils literal notranslate"><span class="pre">GPTME_TOOL_ALLOWLIST</span></code> values, do not compose with <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code>.
 Exclusions that cannot be established without loading a configured
 pattern, hint, or custom tool file are refused: use exact tool names instead.</p>
+<p>When you resume a conversation that has its own tool selection, <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">+tool</span></code>
+and <code class="docutils literal notranslate"><span class="pre">--tools=-tool</span></code> change that selection, not <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code>: a conversation
+started with <code class="docutils literal notranslate"><span class="pre">--tools</span> <span class="pre">read,save</span></code> and resumed with <code class="docutils literal notranslate"><span class="pre">--tools=-save</span></code> keeps
+<code class="docutils literal notranslate"><span class="pre">read</span></code>. A conversation without one starts from <code class="docutils literal notranslate"><span class="pre">TOOL_ALLOWLIST</span></code> or the
+defaults, as a new one does. If its tools came from an agent profile, the flag
+starts from the defaults.</p>
 <p>Otherwise, relative selections (<code class="docutils literal notranslate"><span class="pre">+tool</span></code> / <code class="docutils literal notranslate"><span class="pre">-tool</span></code>) are stored as that
 expression and re-resolved against the current default toolset when the
 conversation is resumed — so a tool that later becomes a default is included,
