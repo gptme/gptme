@@ -52,7 +52,11 @@ def _commands(episode: list[Message]) -> list[str]:
                     denied_ids.add(result.call_id)
                 else:
                     denied_indices.add(metadata.get("tool_call"))
-        for index, tu in enumerate(ToolUse.iter_from_content(m.content)):
+        # A resumed conversation may now use a different parser.
+        tool_format = (m.metadata or {}).get("tool_format")
+        for index, tu in enumerate(
+            ToolUse.iter_from_content(m.content, tool_format_override=tool_format)
+        ):
             if tu.call_id in denied_ids or index in denied_indices:
                 continue
             if tu.tool not in _RUN_TOOLS:

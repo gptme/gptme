@@ -1,5 +1,7 @@
 """The notice that lists what ran before a headless run may end (gptme#6491)."""
 
+from collections.abc import Generator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools import init_tools
-from gptme.tools.base import set_tool_format
+from gptme.tools.base import ToolFormat, set_tool_format
 from gptme.tools.complete import (
     _TASK_COMPLETE_MSG,
     SessionCompleteException,
@@ -30,7 +32,12 @@ COMPLETE = [
 @pytest.fixture(autouse=True)
 def _setup(monkeypatch):
     init_tools(allowlist=["complete", "save", "shell", "ipython"])
-    for var in ("GPTME_PERSIST", "GPTME_VERIFY_COMPLETION", "GPTME_MAX_STEPS"):
+    for var in (
+        "GPTME_PERSIST",
+        "GPTME_VERIFY_COMPLETION",
+        "GPTME_MAX_STEPS",
+        "GPTME_SUBAGENT_AGENT_ID",
+    ):
         monkeypatch.delenv(var, raising=False)
     _set_interactive(monkeypatch, False)
 
@@ -139,6 +146,64 @@ def test_native_tool_calls_are_listed():
         set_tool_format("markdown")
     assert notice is not None
     assert "- shell: python check_viewer.py\n- ipython: import viewer" in notice.content
+
+
+@pytest.mark.parametrize("written_format", ["markdown", "xml", "tool"])
+@pytest.mark.parametrize("resumed_format", ["markdown", "xml", "tool"])
+def test_notice_uses_the_recorded_format_after_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written_format: ToolFormat,
+    resumed_format: ToolFormat,
+) -> None:
+    """Execute in one format, then inspect that history after changing format."""
+    from gptme.logmanager import Log
+    from gptme.tools import execute_msg, get_tool
+    from gptme.tools.base import ToolSpec
+
+    executed: list[str] = []
+
+    def execute(
+        code: str | None, args: list[str] | None, kwargs: dict[str, str] | None
+    ) -> Generator[Message, None, None]:
+        executed.append(code or (kwargs or {}).get("command", ""))
+        yield Message("system", "checked helper only")
+
+    fake = ToolSpec(name="shell", desc="test", execute=execute)
+    monkeypatch.setattr(
+        "gptme.tools.get_tool", lambda name: fake if name == "shell" else get_tool(name)
+    )
+    calls = {
+        "markdown": "```shell\npython check_viewer.py\n```",
+        "xml": "<tool-use><shell>python check_viewer.py</shell></tool-use>",
+        "tool": '@shell(call_1): {"command": "python check_viewer.py"}',
+    }
+    # This other-format example must not be reinterpreted as a second command.
+    example = (
+        "```shell\npython viewer.py\n```"
+        if written_format == "xml"
+        else "<tool-use><shell>python viewer.py</shell></tool-use>"
+    )
+    set_tool_format(written_format)
+    try:
+        reply = Message(
+            "assistant",
+            calls[written_format] + "\n\nExample only:\n" + example,
+            metadata={"tool_format": written_format},
+        )
+        results = list(execute_msg(reply))
+        assert executed == ["python check_viewer.py"]
+        # Read the saved log in the new format, as on resume.
+        path = tmp_path / "conversation.jsonl"
+        Log([reply, *results]).write_jsonl(path)
+        set_tool_format(resumed_format)
+        history = Log.read_jsonl(path).messages
+        notice = ran_vs_asked_notice(history)
+        assert notice is not None
+        assert "- shell: python check_viewer.py" in notice.content
+        assert "python viewer.py" not in notice.content
+    finally:
+        set_tool_format("markdown")
 
 
 def test_long_lists_keep_the_first_and_last_commands():
