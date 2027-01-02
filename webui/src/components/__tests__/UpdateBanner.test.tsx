@@ -438,6 +438,82 @@ describe('UpdateBanner', () => {
     expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument();
   });
 
+  describe('an event heard while the listeners are being set up', () => {
+    const offer = { version: '0.41.0', current_version: '0.40.2', notes: '' };
+    const idle: UpdateStatusResponse = {
+      current_version: '0.40.2',
+      available: null,
+      ready_version: null,
+      installing: false,
+      progress: null,
+    };
+    const statuses: Record<string, UpdateStatusResponse> = {
+      nothing: idle,
+      offer: { ...idle, available: offer },
+      installing: {
+        ...idle,
+        available: offer,
+        installing: true,
+        progress: { downloaded: 40, total: 100 },
+      },
+      ready: { ...idle, available: offer, ready_version: '0.41.0' },
+    };
+    const events: Record<string, unknown> = {
+      'gptme-update-available': { ...offer, version: '0.40.9' },
+      'gptme-update-withdrawn': null,
+      'gptme-update-progress': { downloaded: 10, total: 100 },
+      'gptme-update-failed': 'the connection was lost',
+      'gptme-update-ready': '0.40.9',
+    };
+
+    async function show(status: UpdateStatusResponse, heard: string | null) {
+      jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+      jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+      const listeners: Record<string, (payload: unknown) => void> = {};
+      jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+        listeners[event] = cb as (payload: unknown) => void;
+        if (event === heard) listeners[event](events[event]);
+        return () => {};
+      });
+      jest
+        .spyOn(tauri, 'invokeTauri')
+        .mockImplementation(async (cmd) => (cmd === 'get_update_status' ? status : undefined));
+      const { container, unmount } = render(<UpdateBanner />);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      return { container, unmount, listeners };
+    }
+
+    for (const [name, status] of Object.entries(statuses)) {
+      for (const event of Object.keys(events)) {
+        // The status doesn't carry a failure, so one that nothing followed stays.
+        const staysFailed =
+          event === 'gptme-update-failed' && (name === 'nothing' || name === 'offer');
+        it(`${event}, then status "${name}": ${staysFailed ? 'the failure stays' : 'the status wins'}`, async () => {
+          const plain = await show(status, null);
+          const expected = plain.container.innerHTML;
+          plain.unmount();
+
+          const { container } = await show(status, event);
+          if (staysFailed) {
+            expect(container).toHaveTextContent('Update failed');
+          } else {
+            expect(container.innerHTML).toBe(expected);
+          }
+        });
+      }
+    }
+
+    it('shows a retry that another page starts after a failure', async () => {
+      const { container, listeners } = await show(statuses.offer, 'gptme-update-failed');
+      expect(container).toHaveTextContent('Update failed');
+      act(() => listeners['gptme-update-progress']({ downloaded: 50, total: 100 }));
+      expect(container).not.toHaveTextContent('Update failed');
+      expect(container).toHaveTextContent('50%');
+    });
+  });
+
   it('restarts by itself only when no chat runs, waits for the user or goes on', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);

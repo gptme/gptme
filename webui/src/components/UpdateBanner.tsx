@@ -124,6 +124,8 @@ export const UpdateBanner: FC = () => {
         installRevision.current++;
         setDownloading(true);
         setProgress(p);
+        // A retry is running: the failure before it is over.
+        setError(null);
       }),
       listenTauri<string>('gptme-update-failed', (message) => {
         if (!active) return;
@@ -162,7 +164,7 @@ export const UpdateBanner: FC = () => {
             setAvailable(status.available);
           }
           if (installRevision.current === snapshotInstallRevision) {
-            if (status.ready_version) setError(null);
+            if (status.ready_version || status.installing) setError(null);
             setDownloading(!!status.installing);
             setProgress(
               status.installing ? (status.progress ?? { downloaded: 0, total: null }) : null
