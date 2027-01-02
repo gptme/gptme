@@ -428,9 +428,10 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 > [!IMPORTANT]
 > gptme runs commands and edits files on your computer, with your permissions.
-> With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for commands that only read, such as `ls`.
-> It does **not** ask with `-y` or `-n`, and not in most scripts, CI jobs and other agents' shells:
-> see [when it asks](#when-it-asks).
+> With default confirmation settings at a terminal, it asks before it runs a command or changes a file, except for a short built-in list of commands such as `ls`.
+> It does **not** ask with `-y` (approve everything, you can still chat) or `-n` (approve everything, exit when done),
+> and not in most scripts, CI jobs and shells that another program types into. Who started it makes no difference,
+> only where its input and output go: see [when it asks](#when-it-asks).
 > Saved confirmation settings and `GPTME_NO_CONFIRM`/`GPTME_NON_INTERACTIVE` can also disable asking.
 > For a first try, use an empty folder or a copy of your files. The folder is only a starting point and
 > doesn't lock gptme in; [Docker](https://gptme.org/docs/docker.html) does. More in [Security][docs-security].
@@ -539,12 +540,17 @@ on the command line, without `-y`, `-n` or a setting that turns confirmations of
 | How you start it | What gptme does |
 |---|---|
 | At a terminal, also as `git diff \| gptme '...'`, even if the pipe is empty | asks |
-| Empty pipe, output not to a terminal: `git diff \| gptme '...' > out.txt` without a diff, many scripts and CI jobs | **goes ahead without asking** |
+| Empty pipe, output not to a terminal: `git diff \| gptme '...' > out.txt` when `git diff` prints nothing, many scripts and CI jobs | **goes ahead without asking** |
 | Input from an empty file or `/dev/null`, even at a terminal | **goes ahead without asking** |
-| Text in the pipe, output not to a terminal | can't ask, so it declines |
+| Text in the pipe, output not to a terminal | can't ask, so it declines what it would have asked about, and stops |
 
-Commands that only read can run without asking in every row. In a script, say what you want:
-`-n` to go ahead, or `--tools` to limit what gptme can use.
+A short built-in list of shell commands, such as `ls` and `cat`, runs without asking in every row, unless the rest of
+the line does more: `ls > files.txt` asks. Other commands ask even if they only read, such as `git status`.
+The list is `allowlist_commands` in [`shell_validation.py`](https://github.com/gptme/gptme/blob/master/gptme/tools/shell_validation.py).
+
+In a script, say what you want: `-n` to go ahead, or `--tools` to limit what gptme can use. A run that declined
+something still exits with `0`. [Getting Started](https://gptme.org/docs/getting-started.html#when-it-asks)
+has the remaining cases and the tools other than the shell.
 
 For more, see the [Getting Started][docs-getting-started] guide and the [Examples][docs-examples] in the [documentation][docs].
 
