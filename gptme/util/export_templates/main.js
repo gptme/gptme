@@ -33,10 +33,10 @@ marked.use({
         const open = /^ {0,3}<(think|thinking)>/.exec(src);
         if (!open) return undefined;
         // The first closing tag that isn't quoted in code ends it.
-        const next = new RegExp(`\`\`\`[^]*?\`\`\`|\`[^\`\\n]*\`|</${open[1]}>`, "g");
+        const next = new RegExp(`\`\`\`[^]*?\`\`\`|~~~[^]*?~~~|\`[^\`\\n]*\`|</${open[1]}>`, "g");
         next.lastIndex = open[0].length;
         let close = next.exec(src);
-        while (close && close[0][0] === "`") close = next.exec(src);
+        while (close && !close[0].startsWith("</")) close = next.exec(src);
         if (!close) return undefined;
         return {
           type: "thinking",
