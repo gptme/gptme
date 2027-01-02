@@ -491,6 +491,78 @@ def test_auto_naming_reuses_config_after_discarding_a_stale_result(
     assert config.title == _title(logdir)
 
 
+def test_auto_naming_reuses_config_after_a_later_clear(logs, monkeypatch):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+    calls = []
+
+    def generate(messages, model):
+        calls.append(model)
+        if len(calls) == 1:
+            result = CliRunner().invoke(chats_rename, [logdir.name, "Mine"])
+            assert result.exit_code == 0, result.output
+        return "Generated"
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert config.name == "Mine"
+    # The saved name still blocks generation until another caller clears it.
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert len(calls) == 1
+    current = ChatConfig.from_logdir(logdir)
+    current.set_title(None, origin="manual", pinned=False)
+    current.save()
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") == "Generated"
+    assert len(calls) == 2
+    assert config.name == "Generated"
+    assert config.title == _title(logdir)
+    assert config.title.origin == "auto"
+
+
+@pytest.mark.parametrize("origin", ["auto", "manual", "unknown"])
+def test_auto_naming_observes_clear_of_a_loaded_name(logs, monkeypatch, origin):
+    logdir = _chat(logs)
+    config = ChatConfig.from_logdir(logdir)
+    config.set_title("Saved", origin=origin, pinned=origin != "auto")
+    config.save()
+    config = ChatConfig.from_logdir(logdir)
+    current = ChatConfig.from_logdir(logdir)
+    current.set_title(None, origin="manual", pinned=False)
+    current.save()
+    monkeypatch.setattr(
+        auto_naming, "auto_generate_display_name", lambda *_: "Generated"
+    )
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") == "Generated"
+    assert config.name == "Generated"
+    assert config.title == _title(logdir)
+
+
+@pytest.mark.parametrize("choice", ["constructed", "assigned", "set-title"])
+def test_auto_naming_keeps_unsaved_name_after_external_clear(logs, monkeypatch, choice):
+    logdir = _chat(logs)
+    assert rename_conversation(logdir.name, "Mine")
+    config = ChatConfig.from_logdir(logdir)
+    if choice == "constructed":
+        config = ChatConfig(_logdir=logdir, name="Unsaved")
+    elif choice == "assigned":
+        config.name = "Unsaved"
+    else:
+        # Even choosing the same words again is an intentional unsaved choice.
+        config.set_title("Mine", origin="manual", pinned=True)
+    name = config.name
+    current = ChatConfig.from_logdir(logdir)
+    current.set_title(None, origin="manual", pinned=False)
+    current.save()
+
+    def generate(*_):
+        pytest.fail("An unsaved name must not trigger generation")
+
+    monkeypatch.setattr(auto_naming, "auto_generate_display_name", generate)
+    assert auto_naming.try_auto_name(config, MESSAGES, "test/model") is None
+    assert config.name == name
+    assert _title(logdir).name is None
+
+
 def test_auto_naming_reuses_config_after_a_later_unpin(logs, monkeypatch):
     logdir = _chat(logs)
     config = ChatConfig.from_logdir(logdir)

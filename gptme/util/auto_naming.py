@@ -376,15 +376,23 @@ def try_auto_name(
     lock under which it changes and deletes conversations as ``save_lock``; it is
     held to save the name, not during the LLM call.
     """
-    if config.name:
+    # Keep intentionally unsaved names, but check persisted snapshots before
+    # skipping: another process may have cleared a previously observed name.
+    title = getattr(config, "_title", None)
+    if config.name and (
+        title is None or config.name != title.name or config._title_change is not None
+    ):
         return None
     # A rename, pin or undo while the name is generated makes it stale, also when
     # the conversation is unnamed again by then.
-    title = getattr(config, "_title", None)
     logdir = getattr(config, "_logdir", None)
-    if (title is None or title.pinned) and logdir and Path(logdir).exists():
-        # Establish a missing snapshot, or check whether a pin observed on an
-        # earlier attempt has since been cleared by another process.
+    if (
+        (title is None or title.pinned or config.name)
+        and logdir
+        and Path(logdir).exists()
+    ):
+        # Establish a missing snapshot, or check whether a name or pin observed
+        # on an earlier attempt has since been cleared by another process.
         try:
             from ..config import ChatConfig as _ChatConfig
 
