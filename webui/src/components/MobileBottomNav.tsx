@@ -100,6 +100,7 @@ export const MobileBottomNav: FC = () => {
             {homeUrl && (
               <a
                 href={homeUrl}
+                onClick={() => setMoreOpen(false)}
                 className="flex min-h-11 items-center gap-3 rounded-md px-2 text-sm text-muted-foreground"
               >
                 <House className="h-4 w-4" />
