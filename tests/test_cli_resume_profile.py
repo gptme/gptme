@@ -1375,3 +1375,72 @@ def test_cli_saved_missing_tool_survives_profile_exit(
         assert "## read" in _provider_context(tmp_path)
         assert "## shell" not in _provider_context(tmp_path)
         assert "EXPLORER mode" not in _provider_context(tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "change",
+    ["edited", "tool file removed", "tools setting removed", "profile removed"],
+)
+def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
+    tmp_path, change
+):
+    """gptme#8269: tools that no longer match the profile are kept, never widened."""
+    tool_file = tmp_path / "mine.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition + f'tools = ["read", "{tool_file}"]\n')
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    kept = _saved(logdir)["tools"]
+    assert "## save" not in _provider_context(tmp_path)
+    if change == "edited":
+        profile.write_text(definition + 'tools = ["read", "chats"]\n')
+    elif change == "tools setting removed":
+        profile.write_text(definition)
+    elif change == "profile removed":
+        profile.unlink()
+    else:
+        tool_file.unlink()
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "profile 'custom'" in left.stderr
+    assert "--tools" in left.stderr
+    assert _saved(logdir)["agent_profile"] == "default"
+    # Ownership is unresolved: the restriction stays, on this run and the next.
+    assert _saved(logdir)["tools"] == kept
+    assert "## save" not in _provider_context(tmp_path)
+    plain = _run_cli(tmp_path, "once more", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "profile 'custom'" not in plain.stderr
+    assert _saved(logdir)["tools"] == kept
+    assert "## save" not in _provider_context(tmp_path)
+
+    # Further changes between profiles without tools must not attribute the
+    # retained list to those profiles or repeat the warning.
+    (profiles / "observer.toml").write_text('name = "observer"\ndescription = "test"\n')
+    for next_profile in ("observer", "default"):
+        changed = _run_cli(
+            tmp_path, "--agent-profile", next_profile, "again", tools=None
+        )
+        assert changed.returncode == 0, changed.stderr
+        assert "Keeping this conversation's tools" not in changed.stderr
+        assert _saved(logdir)["agent_profile"] == next_profile
+        assert _saved(logdir)["tools"] == kept
+        assert "profile_tool_spec" not in _saved(logdir)
+        assert "## save" not in _provider_context(tmp_path)
+
+    chosen = _run_cli(tmp_path, "now save", tools="read,save")
+    assert chosen.returncode == 0, chosen.stderr
+    assert _saved(logdir)["tools"] == ["read", "save"]
+    assert "## save" in _provider_context(tmp_path)

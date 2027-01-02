@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover - POSIX
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
+from ._mcp_remove import cut_mcp_servers
 from ._plugins_migration import note_generated_empty_enabled
 from .env_table import drop_overridden_names, sets_env
 from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
@@ -1843,10 +1844,13 @@ def remove_mcp_server(name: str) -> list[Path]:
             ]
             if not matches:
                 continue
+            before = tomlkit.dumps(doc)
             for i in reversed(matches):
                 del servers[i]
             _back_up_before_reencoding(str(path))
-            _write_config_doc(path, doc)
+            after = tomlkit.dumps(doc)
+            cut = cut_mcp_servers(before, matches, after)
+            _write_config_text(path, after if cut is None else cut)
             changed.append(path)
 
     if changed:

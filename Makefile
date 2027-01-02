@@ -57,7 +57,8 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # pytest-xdist workers. Every worker re-collects the whole suite (~90s of CPU on
 # a GitHub runner), so more workers than cores mostly buys duplicated collection:
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
-# first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
+# first test ran. `auto` = one worker per physical core if psutil is installed, so 2 on
+# that runner, else one per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
 # A worker that runs out of tests takes some from another one. With xdist's default
 # (`load`), one worker got all the slow TUI dialog tests as its last batch, and the
@@ -88,7 +89,11 @@ test-perf: ## Run performance tests without xdist worker contention
 		-o junit_family=legacy
 
 test-api: ## Run only API-dependent tests (requires_api marker)
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
+	@# Collect only the files that name the marker; collecting everything costs minutes
+	@files=$$(grep -rl requires_api ${SRCDIRS} --include='test_*.py') || { \
+		echo 'No test files containing requires_api found, or file search failed' >&2; exit 1; }; \
+	set --; while IFS= read -r file; do set -- "$$@" "$$file"; done <<< "$$files"; \
+	uv run pytest "$$@" -v --log-level INFO --durations=5 \
 		--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html --junitxml=junit.xml \
 		-m "requires_api" \
 		--timeout 60 --retries 2 --retry-delay 5

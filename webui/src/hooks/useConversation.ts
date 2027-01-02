@@ -48,10 +48,7 @@ import {
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
 import { speakText } from '@/utils/tts';
-import {
-  findLatestAssistantIndexForError,
-  retryAfterRefusal,
-} from '@/utils/conversationErrorHandling';
+import { retryAfterRefusal } from '@/utils/conversationErrorHandling';
 import { notifyGenerationComplete, notifyToolConfirmation } from '@/utils/notifications';
 import {
   ApiClientError,
@@ -75,7 +72,7 @@ import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandl
 import { deletedElsewhere } from '@/utils/deletedElsewhere';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
-import { markLastReplyInterrupted } from '@/lib/interruptedReply';
+import { markLastReplyInterrupted, settleReplyOnError } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 import * as chatLoads from '@/lib/unattendedLoads';
@@ -430,7 +427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // Keep stream ownership by identity: a late attachment POST can append
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
-        const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
+        const streamingMessage = (options: { allowComplete?: boolean; create?: boolean } = {}) => {
           showMainForLiveEvent(conversationId);
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
@@ -465,6 +462,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             streamingTimestamp = rebound?.timestamp.get();
             return rebound;
           }
+          if (options.create === false) return undefined;
           const placeholder: StreamingMessage = {
             role: 'assistant',
             content: '',
@@ -567,6 +565,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 }
                 clearUnconfirmedStepFailure(conversationId);
               }
+              // A later generation may miss its start: it must not own this finished row.
+              streamingTimestamp = undefined;
 
               // Fallback: clear generating state after 100ms to allow onToolPending to
               // fire first. On updated servers this timer is cancelled and superseded by
@@ -862,7 +862,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
               clearUnconfirmedStepFailure(conversationId);
             },
-            onError: (error) => {
+            onError: (error, message) => {
               console.error('[useConversation] Error:', error);
               showMainForOpenTurn(conversationId);
               setGenerating(conversationId, false);
@@ -873,24 +873,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               messageJustCompleted.current = false;
 
               const messages$ = conversation$?.data.log;
-              const assistantIndex = findLatestAssistantIndexForError(messages$?.peek());
-              const assistantMessage$ =
-                assistantIndex >= 0 ? messages$?.[assistantIndex] : undefined;
-              const streamingAssistantMessage$ = assistantMessage$ as
-                | (typeof assistantMessage$ & { isComplete?: { set: (value: boolean) => void } })
-                | undefined;
-
-              if (assistantMessage$?.role.get() === 'assistant') {
-                const content = assistantMessage$.content.get();
-                if (content === '') {
-                  const timestamp = assistantMessage$.timestamp?.get();
-                  if (timestamp) {
-                    removeMessage(conversationId, timestamp);
-                  }
-                } else if (streamingAssistantMessage$?.isComplete) {
-                  streamingAssistantMessage$.isComplete.set(true);
-                }
-              }
+              // Before Retry takes its snapshot of the turn below.
+              settleReplyOnError(conversationId, message, streamingMessage);
 
               // Classify so a refusal the user must act on (HTTP 402 payment
               // required, 401) is labelled as such instead of a generic

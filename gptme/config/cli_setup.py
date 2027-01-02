@@ -497,6 +497,22 @@ def setup_config_from_cli(
                     existing_chat_config.profile_tool_spec,
                     existing_chat_config.tools_before_profile,
                 )
+            if (
+                old_name
+                and not left_profile_tools
+                and existing_chat_config.profile_tool_spec is not None
+                and saved_tools is not None
+            ):
+                # Which tools the edited or removed profile brought is unknown.
+                # Never widen an explicit restriction on a guess.
+                logger.warning(
+                    "Keeping this conversation's tools (%s): they no longer match "
+                    "what profile %r defines, so gptme cannot tell which of them "
+                    "it brought. To change them, resume with --tools and the "
+                    "tools you want, e.g. --tools shell,read,save,patch",
+                    ", ".join(saved_tools) or "none",
+                    old_name,
+                )
             # Tools that stay are the conversation's own from here on.
             saved_profile_tool_spec = None
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as

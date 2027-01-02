@@ -4,10 +4,12 @@ Nothing here sends a dangerous signal for real. Either the target is a process o
 this test, or the real ``os.kill`` is replaced by a recorder.
 """
 
+import functools
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -19,10 +21,22 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals o
 
 @pytest.fixture
 def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
-    """What would have reached the real os.kill and os.killpg."""
+    """What this test would have sent to the real os.kill and os.killpg.
+
+    A thread left over from an earlier test may still ask after its own process.
+    """
     calls: list[tuple[int, int]] = []
+    test_thread = threading.get_ident()
+
+    def record(real, *call) -> None:
+        if threading.get_ident() == test_thread:
+            calls.append(call)
+        else:
+            real(*call)
+
     for name in ("_real_kill", "_real_killpg"):
-        monkeypatch.setattr(kill_guard, name, lambda *call: calls.append(call))
+        real = getattr(kill_guard, name)
+        monkeypatch.setattr(kill_guard, name, functools.partial(record, real))
     return calls
 
 

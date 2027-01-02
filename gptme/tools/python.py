@@ -775,6 +775,9 @@ def _new_ipython():
 
         def init_user_ns(self) -> None:  # also runs on %reset
             super().init_user_ns()
+            # %reset removes module metadata too. multiprocessing's spawn and
+            # forkserver require __main__.__spec__, even for an interactive shell.
+            self.user_global_ns.setdefault("__spec__", None)
             # IPython's own exit/quit need a terminal app and fail here with an
             # AttributeError. The cell ends, the session stays.
             self.user_ns.update(exit=sys.exit, quit=sys.exit)

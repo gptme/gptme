@@ -137,3 +137,36 @@ def test_systemd_accepts_the_generated_unit(
     )
     assert parsed.returncode == 0, parsed.stderr
     assert f"WorkingDirectory: {workspace}\n" in parsed.stdout, parsed.stdout
+
+
+@pytest.mark.parametrize("reinstall", [False, True])
+def test_install_fails_when_systemd_rejects_the_service(
+    manager: SystemdManager,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    reinstall: bool,
+):
+    unit, timer = manager._service_path("test"), manager._timer_path("test")
+    if reinstall:
+        unit.write_text("old service")
+        timer.write_text("old timer")
+    calls: list[tuple[str, ...]] = []
+
+    def systemctl(*args: str) -> subprocess.CompletedProcess:
+        # systemd reloads and starts the timer, whatever is wrong with the service
+        calls.append(args)
+        out = "LoadState=bad-setting\n" if args[0] == "show" else ""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    workspace = tmp_path / "a\\b"
+    with patch.object(manager, "_run_systemctl", side_effect=systemctl):
+        assert not manager.install("test", workspace, schedule="daily")
+
+    assert str(workspace) in caplog.text
+    assert not [c for c in calls if c[0] in ("enable", "start")]
+    if reinstall:
+        assert unit.read_text() == "old service"
+        assert timer.read_text() == "old timer"
+    else:
+        assert not unit.exists()
+        assert not timer.exists()

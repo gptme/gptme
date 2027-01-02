@@ -321,18 +321,19 @@ def test_transport_deadline_kills_cli_and_its_child(hook_env: dict[str, Any]) ->
     # The SIGKILL is sent to the process group, but the grandchild may briefly
     # still be running ('R') before the kernel delivers the signal, then briefly
     # be a zombie ('Z') until PID 1 reaps it. Poll up to 1s for the child to die.
-    child_pid_val = int(child_pid.read_text())
+    child_stat = Path(f"/proc/{child_pid.read_text()}/stat")
+
+    def child_state() -> str | None:
+        """None once it is gone, which can happen in the middle of a read."""
+        try:
+            return child_stat.read_text(encoding="utf-8").split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+
     poll_deadline = time.monotonic() + 1.0
-    while time.monotonic() < poll_deadline:
-        proc_stat = Path(f"/proc/{child_pid_val}/stat")
-        if not proc_stat.exists():
-            break
-        if proc_stat.read_text(encoding="utf-8").split()[2] not in ("R", "S", "D"):
-            break
+    while child_state() in ("R", "S", "D") and time.monotonic() < poll_deadline:
         time.sleep(0.05)
-    proc_stat = Path(f"/proc/{child_pid_val}/stat")
-    if proc_stat.exists():
-        assert proc_stat.read_text().split()[2] == "Z"
+    assert child_state() in (None, "Z")
     assert not marker.exists()
 
 
