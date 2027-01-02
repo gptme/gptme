@@ -426,7 +426,7 @@ def test_interrupted_setup_keeps_a_picked_conversation(
     (picked / "notes.txt").write_text("keep me")
     if picked_existing:
         (picked / "conversation.jsonl").touch()
-    monkeypatch.setattr("gptme.cli.main.pick_log", lambda: picked)
+    monkeypatch.setattr("gptme.cli.main.pick_log_or_question", lambda: (picked, ""))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the menu off
 
