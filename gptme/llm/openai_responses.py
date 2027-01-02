@@ -38,9 +38,10 @@ TEXT_TOOL_FORMAT_NOTE = (
     "not carry your tools. Your tools are described in this prompt and every one of "
     "them is available. To use a tool, write the call as text in your reply, in the "
     "format shown in this prompt (never as a function call). If a task needs a tool, "
-    "start your first reply with the call itself: a message that only says what you "
-    "are about to do ends your turn, and nothing is done. Never say a tool is "
-    "unavailable, and never guess what a tool would have returned."
+    "call it in your first reply. Never say a tool is unavailable, and never guess "
+    "what a tool would have returned. Start your reply with the call itself: a reply "
+    "that only says what you will do ends your turn and nothing happens. The result "
+    "comes back in the next message, never within the same reply."
 )
 
 
@@ -49,9 +50,10 @@ def text_tool_format_note(tools: list[Any] | None, instructions: str | None) -> 
 
     The note says the tools are described in the prompt, so it is only sent when
     ``instructions`` holds the tools overview: not for a title or summary request
-    built from its own short prompt while the session has tools loaded.
+    built from its own short prompt while the session has tools loaded. A request
+    that must not call tools, but sends the conversation, passes ``tools=[]``.
     """
-    if tools:
+    if tools is not None:
         return ""
     from ..tools import get_tool_format, get_tools  # fmt: skip
 

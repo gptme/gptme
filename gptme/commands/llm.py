@@ -742,16 +742,16 @@ def _ask_btw(manager: "LogManager", question: str, model: "ModelMeta") -> "Messa
     )
     msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
 
-    # tools=None: no tool schemas are offered. The answer is never appended to
+    # tools=[]: this request has no tools, in any format. The answer is never appended to
     # the log or passed to execute_msg, so any tool block in it is ignored.
     # The Anthropic adapter adds its native search tool from an env var even
-    # when tools=None, so opt this thread's request out of it.
+    # when there are none, so opt this thread's request out of it.
     with (
         native_web_search_disabled(),
         independent_recovery_scope(inherit_deadline=False),
     ):
         return reply(
-            msgs, model.full, stream=True, tools=None, workspace=manager.workspace
+            msgs, model.full, stream=True, tools=[], workspace=manager.workspace
         )
 
 

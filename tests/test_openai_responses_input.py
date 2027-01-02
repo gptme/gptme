@@ -441,16 +441,21 @@ def test_result_pairs_only_with_a_call_from_its_own_turn(first_answered: bool) -
 
 @pytest.mark.parametrize("route", ["responses", "chat"])
 @pytest.mark.parametrize(
-    ("tool_format", "overview", "expect_note"),
+    ("tool_format", "overview", "api_tools", "expect_note"),
     [
-        ("markdown", "# Tools Overview", True),
-        ("xml", "<tools>\n</tools>", True),
-        ("tool", "# Tools Overview", False),
-        ("markdown", "", False),  # a title or summary request has no tools in it
+        ("markdown", "# Tools Overview", None, True),
+        ("xml", "<tools>\n</tools>", None, True),
+        ("tool", "# Tools Overview", None, False),
+        ("markdown", "# Tools Overview", [], False),  # /btw or a compaction summary
+        ("markdown", "", None, False),  # a title or summary request has no tools in it
     ],
 )
 def test_api_routes_tell_the_model_its_tools_are_in_the_prompt(
-    route: str, tool_format: str, overview: str, expect_note: bool
+    route: str,
+    tool_format: str,
+    overview: str,
+    api_tools: list | None,
+    expect_note: bool,
 ):
     """gpt-6-luna said "no tool is available" when the API's tool list was empty."""
     from gptme.llm import llm_openai
@@ -466,11 +471,11 @@ def test_api_routes_tell_the_model_its_tools_are_in_the_prompt(
     try:
         if route == "responses":
             prompt, _, tools = llm_openai._prepare_messages_for_responses_api(
-                messages, "openai/gpt-6-luna", None
+                messages, "openai/gpt-6-luna", api_tools
             )
         else:
             sent = llm_openai._prepare_messages_for_api(
-                messages, "openrouter/openai/gpt-6-luna", None
+                messages, "openrouter/openai/gpt-6-luna", api_tools
             )[0]
             assert "hello" in str(sent[-1]["content"])
             prompt, tools = str(sent), None
