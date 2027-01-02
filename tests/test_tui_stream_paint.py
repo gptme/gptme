@@ -124,4 +124,5 @@ def test_truncated_parameter_stays_folded_when_thinking_closes() -> None:
         assert _preview_segments("<think>" + draft + suffix) == [
             ("thinking", "plan [tool draft]")
         ]
-    assert _display_reply(draft) == "plan [tool draft]"
+    assert _display_reply(draft, reasoning=True) == "plan [tool draft]"
+    assert _display_reply(draft).endswith("first\n\nsecond")

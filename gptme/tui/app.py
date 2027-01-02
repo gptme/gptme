@@ -363,7 +363,9 @@ _DSML_DISPLAY_RE = re.compile(
 )
 
 
-def _display_reply(content: str, *, streaming: bool = False) -> str:
+def _display_reply(
+    content: str, *, streaming: bool = False, reasoning: bool = False
+) -> str:
     """Fold leaked calls in the view only, never in the execution buffer."""
     if "｜" not in content:
         return content
@@ -402,8 +404,10 @@ def _display_reply(content: str, *, streaming: bool = False) -> str:
             ).search(content, match.end())
             if boundary and boundary.group("close"):
                 pos = boundary.end()
-            elif tag == "parameter" and re.compile(r"\s+name\s*=").match(
-                content, match.end()
+            elif (
+                (streaming or reasoning)
+                and tag == "parameter"
+                and re.compile(r"\s+name\s*=").match(content, match.end())
             ):
                 # A truncated named parameter still owns its value, including
                 # blank lines, up to the next independent block.
@@ -920,7 +924,7 @@ def _preview_segments(buffer: str) -> list[tuple[str, str]]:
     for i, (kind, text) in enumerate(segments):
         if kind != "tool_call":
             live = i == len(segments) - 1 and buffer.rstrip().endswith(text.rstrip())
-            text = _display_reply(text, streaming=live)
+            text = _display_reply(text, streaming=live, reasoning=kind == "thinking")
         if text.strip():
             out.append((kind, text))
     return out
@@ -1516,7 +1520,7 @@ class AssistantMessage(Vertical):
         for is_think, text in think_segs:
             if is_think:
                 thinking = Collapsible(
-                    ChatMarkdown(_display_reply(text)),
+                    ChatMarkdown(_display_reply(text, reasoning=True)),
                     title="Thinking",
                     collapsed=not self.show_thinking,
                     classes="thinking-block",
@@ -2184,7 +2188,7 @@ def renderables_for_message(
                 elif is_think:
                     items.append(
                         Panel(
-                            _rich_markdown(_display_reply(text)),
+                            _rich_markdown(_display_reply(text, reasoning=True)),
                             title="Thinking",
                             expand=False,
                         )
