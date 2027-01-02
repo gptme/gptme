@@ -276,8 +276,23 @@ WantedBy=timers.target
                 )
                 self._undo_install(name, previous, was_disabled)
                 return False
+            if command == ("daemon-reload",) and self._is_rejected(name):
+                logger.error(
+                    "systemd can't run a script at this path: %s. A backslash, a "
+                    "quote or a tab in a folder's name does that; rename the folder.",
+                    workspace,
+                )
+                self._undo_install(name, previous, was_disabled)
+                return False
 
         return True
+
+    def _is_rejected(self, name: str) -> bool:
+        """Whether systemd refuses the service file. The timer starts all the same."""
+        shown = self._run_systemctl(
+            "show", f"gptme-agent-{name}.service", "--property=LoadState"
+        )
+        return shown.stdout.strip() == "LoadState=bad-setting"
 
     def _undo_install(
         self, name: str, previous: dict[Path, str | None], was_disabled: bool
