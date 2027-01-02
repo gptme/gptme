@@ -439,14 +439,11 @@ def _offer_take_back(
 
     def agrees_in_dialog(question: str, details: str) -> bool:
         assert ask is not None
-        try:
-            answer = ask(
-                ElicitationRequest(
-                    "confirmation", question, default=False, description=details
-                )
+        answer = ask(
+            ElicitationRequest(
+                "confirmation", question, default=False, description=details
             )
-        except KeyboardInterrupt:
-            return False  # as Ctrl-C at the question in the terminal
+        )
         return not answer.cancelled and answer.value == "yes"
 
     found = file_history.changes(logdir, turn)
@@ -472,7 +469,11 @@ def _offer_take_back(
     offered = found.changed + found.created
     if ask is not None:
         # The dialog scrolls, so the differences are in it from the start.
-        details = "\n".join([*listing, _differences(logdir, turn, offered)])
+        try:
+            differences = _differences(logdir, turn, offered)
+        except KeyboardInterrupt:  # comparing two large files can take long
+            differences = "\nStopped comparing the files."
+        details = "\n".join([*listing, differences])
         if not agrees_in_dialog("Take the files back too?", details):
             print("The files stay as they are.")
             return

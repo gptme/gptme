@@ -29,6 +29,7 @@ class CommandContext:
     full_args: str
     manager: "LogManager"
     # Asks the user where the command can't read the terminal itself (the TUI).
+    # Ctrl-C at the question is a cancelled answer, not a KeyboardInterrupt.
     ask: "Callable[[ElicitationRequest], ElicitationResponse] | None" = None
 
 

@@ -1,5 +1,6 @@
 """`/undo` in the TUI asks in a dialog whether to take the turn's files back."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.tools.save import execute_save
 from gptme.tui.app import ElicitScreen, GptmeApp, InfoMessage
+from gptme.util import file_history
 
 
 async def _until(pilot, condition) -> None:
@@ -82,7 +84,8 @@ async def test_undo_offers_the_files(
         assert "no terminal" not in info
     assert ((tmp_path / "old.txt").read_text() == "before\n") is taken_back
     assert (tmp_path / "new.txt").exists() is not taken_back
-    assert not [m for m in app.manager.log if m.role in ("user", "assistant")]
+    # Only the system prompt: no "Interrupted" for the model after Ctrl+C either.
+    assert [m.content for m in app.manager.log] == ["sys"]
 
 
 @pytest.mark.asyncio
@@ -103,3 +106,38 @@ async def test_a_file_changed_since_needs_a_second_yes(
     expected = "before\n" if overwrite else "edited by hand\n"
     assert (tmp_path / "old.txt").read_text() == expected
     assert not (tmp_path / "new.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_while_comparing_still_asks_for_every_turn(
+    app: GptmeApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.manager.append(Message("user", "one more"))
+    _write(tmp_path / "later.txt", "made later\n")
+    app.manager.append(Message("assistant", "Done."))
+    comparing: list[Path] = []
+
+    def slow(_logdir: Path, _turn: str, path: Path) -> list[str]:
+        comparing.append(path)
+        if len(comparing) == 1:
+            for _ in range(1000):
+                time.sleep(0.01)
+            raise AssertionError("not interrupted")
+        return ["+x"]
+
+    monkeypatch.setattr(file_history, "diff_lines", slow)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        app._handle_command("/undo 4", from_user=True)
+        await _until(pilot, lambda: comparing)
+        await pilot.press("ctrl+c")
+        shown = await _question(app, pilot)
+        assert "later.txt" in shown and "Stopped comparing" in shown
+        first = app.screen
+        await pilot.press("y")
+        assert "old.txt" in await _question(app, pilot, after=first)
+        await pilot.press("y")
+        await _until(pilot, lambda: not app.generating)
+    assert not (tmp_path / "later.txt").exists()
+    assert (tmp_path / "old.txt").read_text() == "before\n"
+    assert [m.content for m in app.manager.log] == ["sys"]

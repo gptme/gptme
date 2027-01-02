@@ -5840,7 +5840,7 @@ class GptmeApp(App):
                             msg,
                             self.manager,
                             from_user=from_user,
-                            ask=self._tui_elicit_hook,
+                            ask=self._ask_for_command,
                         )
 
                 handled = self._chat_ctx.run(execute_owned_command)
@@ -6886,6 +6886,18 @@ class GptmeApp(App):
             finally:
                 self.secret_forms.discard(this_form)
         return self._ask_elicit(request)
+
+    def _ask_for_command(self, request: ElicitationRequest) -> ElicitationResponse:
+        """A slash-command's own question. Ctrl+C there answers it, like Esc.
+
+        The command goes on, so the log must not say that it was interrupted.
+        """
+        self._interrupt_event.clear()  # an earlier one, which the command handled
+        try:
+            return self._tui_elicit_hook(request)
+        except KeyboardInterrupt:
+            self._interrupt_event.clear()
+            return ElicitationResponse.cancel()
 
     def _elicit_notice(self, message: str) -> None:
         if message := message.strip():
