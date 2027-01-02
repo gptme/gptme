@@ -1599,3 +1599,60 @@ def test_cli_profile_glob_addition_restores_the_tools_chosen_before_it(
         assert "## chats" not in context
         assert "## shell" not in context
         assert "EXPLORER mode" not in context
+
+
+@pytest.mark.slow
+def test_cli_adding_a_tool_the_profile_already_has_restores_the_earlier_list(
+    tmp_path: Path,
+) -> None:
+    """``+read`` on explorer must not reorder the list and block the exit."""
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read,save")
+    assert first.returncode == 0, first.stderr
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="+read")
+    assert entered.returncode == 0, entered.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == ["read", "save"]
+        context = _provider_context(tmp_path)
+        assert "## save" in context
+        assert "## chats" not in context
+        assert "## shell" not in context
+
+
+@pytest.mark.slow
+def test_cli_a_glob_brings_back_a_tool_excluded_from_the_profile(
+    tmp_path: Path,
+) -> None:
+    """``+r*`` after ``-read`` brings ``read`` back; the exclusion is applied first.
+
+    Replaying ``-read,+r*`` through the profile resolver rejects the pair, and
+    the exit then keeps the profile's list. ``read`` was already removed from
+    the tools chosen before the profile, so the restored list starts at
+    ``save`` and the glob adds ``read`` back.
+    """
+    first = _run_cli(tmp_path, "-m", "mock/echo", "hi", tools="read,save")
+    assert first.returncode == 0, first.stderr
+    entered = _run_cli(tmp_path, "--agent-profile", "explorer", "again", tools="-read")
+    assert entered.returncode == 0, entered.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    assert "read" not in _saved(logdir)["tools"]
+    edited = _run_cli(tmp_path, "again", tools="+r*")
+    assert edited.returncode == 0, edited.stderr
+    for args in (["--agent-profile", "default"], []):
+        run = _run_cli(tmp_path, *args, "again", tools=None)
+        assert run.returncode == 0, run.stderr
+        assert _saved(logdir)["tools"] == [
+            "save",
+            "rag",
+            "read",
+            "recall",
+            "request_tool_change",
+            "restart",
+        ]
+        context = _provider_context(tmp_path)
+        assert "## read" in context
+        assert "## save" in context
+        assert "## chats" not in context
+        assert "## shell" not in context

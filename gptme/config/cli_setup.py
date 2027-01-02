@@ -225,26 +225,23 @@ def _apply_to_own_tools(spec: str, tools: list[str]) -> list[str] | None:
     """``tools`` with a ``+x``/``-x`` applied, in the form they are saved in."""
     if relative_tool_selector(tools) is None:
         # Excluding what the profile had and these tools don't changes nothing.
-        names = {*(expand_tool_allowlist_presets(tools) or []), "complete"}
-        excluded = [t for t in relative_spec_exclusions(spec) if t in names]
+        # Apply the exclusion first, then the additions. A later ``+r*`` brings
+        # an excluded name back; asking the profile resolver to hold both at
+        # once rejects that pair and the exit then keeps the profile's list.
+        # A preset such as ``read-only`` is one saved name. The exit compares
+        # the names it stands for, which is what that resolver saves.
+        expanded = expand_tool_allowlist_presets(tools) or []
+        names = {*expanded, "complete"}
+        excluded = {t for t in relative_spec_exclusions(spec) if t in names}
         added = relative_spec_additions(spec)
-        if excluded:
-            spec = "-" + ",".join([*excluded, *(f"+{t}" for t in added)])
-        elif added:
-            spec = "+" + ",".join(added)
-        else:
+        if not excluded and not added:
             return tools
-        # Only additions are new input. Existing saved files may have vanished.
-        selection = apply_spec_to_profile_tools(spec, tools)
+        # Only additions are new input. Existing saved files may have vanished,
+        # so the names already here are not validated again.
+        base = [t for t in expanded if t not in excluded]
         normalized_added = _normalize_tool_allowlist(list(added)) or []
-        # A glob such as ``r*`` expands to names the profile already has.
-        # Drop the pattern, keep each name once, or the exit comparison
-        # disagrees with the deduplicated list that was saved.
         return list(
-            dict.fromkeys(
-                [t for t in selection.split(",") if t and t not in added]
-                + normalized_added
-            )
+            dict.fromkeys([*base, *(t for t in normalized_added if t not in base)])
         )
     return _saved_form_strict(tools, spec)
 
