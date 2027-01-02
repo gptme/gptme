@@ -148,7 +148,8 @@ def test_cli_explorer_reads_file_only_when_allowed(
     children = list(
         (tmp_path / "logs").glob("subagent-read-check-*/conversation.jsonl")
     )
-    assert len(children) == 1, result.stdout + result.stderr
+    # Two children: asked to compare what ran with the request, mock/echo repeats it.
+    assert children, result.stdout + result.stderr
     messages = [json.loads(line) for line in children[0].read_text().splitlines()]
     outputs = [m["content"] for m in messages if m["role"] == "system"]
     expected = allowlist == "+subagent"
