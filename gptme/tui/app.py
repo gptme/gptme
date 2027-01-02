@@ -115,7 +115,7 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager
-from ..message import Message, turn_messages
+from ..message import Message, get_output_format, set_output_format, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
 from ..step_follow_up import StepFollowUp
 from ..tools import ToolFormat, ToolUse
@@ -5840,7 +5840,15 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager, from_user=from_user)
+                        # Capture these commands' printed results in the TUI,
+                        # without weakening quiet output in subagent threads.
+                        output_format = get_output_format()
+                        try:
+                            if cmd in ("summarize", "replay"):
+                                set_output_format("text")
+                            return execute_cmd(msg, self.manager, from_user=from_user)
+                        finally:
+                            set_output_format(output_format)
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
@@ -6008,15 +6016,23 @@ class GptmeApp(App):
         self.prompt_queue.extend(rest)
         self._start_generation()
 
-    def _rebuild_chat(self) -> None:
+    def _rebuild_chat(self, *, between_steps: bool = False) -> None:
         if self.inline:
             # scrollback can't be rewritten; the change is noted via output
             return
-        if self.generating:
+        if self.generating and not between_steps:
             # the live stream/tool widgets would be removed from under the
             # running turn: rebuild once it ends (_generation_done)
             self._rebuild_pending = True
             return
+        if between_steps:
+            # The worker waits synchronously here after finalizing the step.
+            # Drop its widget references before rendering the new view and
+            # letting the next step start. No active stream can be removed.
+            self._clear_stream_view()
+            self._clear_tool_placeholder()
+            self._provisional_assistant = None
+            self._message_pre_rendered = False
         notices, self._notices_since_pending = self._notices_since_pending, []
         self._rebuild_pending = False
         chat = self.query_one("#chat", VerticalScroll)
@@ -6500,7 +6516,7 @@ class GptmeApp(App):
             self._terminal_outcome = "idle"
             manager.append(Message("system", INTERRUPT_CONTENT))
         if manager.current_view != view:  # compacted: the log is another one
-            self.call_from_thread(self._rebuild_chat)
+            self.call_from_thread(self._rebuild_chat, between_steps=True)
         else:
             for msg in manager.log.messages[before:]:
                 self.call_from_thread(self._on_step_message, msg)

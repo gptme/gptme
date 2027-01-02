@@ -3,8 +3,11 @@
 import asyncio
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from contextvars import copy_context
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -144,7 +147,7 @@ async def test_ctrl_c_stops_a_slow_hook(make_app, hook):
 
 
 @pytest.mark.asyncio
-async def test_long_conversation_is_compacted(make_app, monkeypatch):
+async def test_long_conversation_is_compacted(make_app, monkeypatch, hook):
     """With the real compaction: the model writes a summary, then a view replaces the log."""
     monkeypatch.setattr(
         "gptme.tools.autocompact.hook.get_context_budget", lambda *a, **k: 3000
@@ -155,17 +158,31 @@ async def test_long_conversation_is_compacted(make_app, monkeypatch):
         for role in ("user", "assistant")
     ]
     app = make_app([Message("system", "You are a bot"), *history])
+    started, release = Event(), Event()
+
+    def pause_after_compaction(manager, **kwargs):
+        assert manager.current_view
+        started.set()
+        assert release.wait(20), "test did not release the end-of-turn hook"
+        yield from ()
+
+    hook(HookType.TURN_POST, pause_after_compaction)
     async with app.run_test(size=(100, 40)) as pilot:
-        await _send(app, pilot, "hello")
-        await _until(pilot, lambda: not app.generating and app.manager.current_view)
-        await pilot.pause()
-        shown = [w.content for w in app.query(AssistantMessage)]
-    assert len(app.manager.log) < len(history)
-    assert len(shown) < 20  # the screen follows the log
+        try:
+            await _send(app, pilot, "hello")
+            await _until(pilot, started.is_set)
+            assert app.generating  # inspect before _generation_done can rebuild
+            await pilot.pause()
+            shown = [w.content for w in app.query(AssistantMessage)]
+            assert len(app.manager.log) < len(history)
+            assert len(shown) < 20  # the screen follows the compacted log live
+        finally:
+            release.set()
+            await _until(pilot, lambda: not app.generating)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/summarize", "/replay last"])
+@pytest.mark.parametrize("command", ["/summarize", "/replay last", "/replay all"])
 async def test_command_output_is_shown(make_app, monkeypatch, command):
     monkeypatch.setattr(
         "gptme.llm.summarize", lambda msgs: Message("system", "THE OUTPUT")
@@ -179,6 +196,38 @@ async def test_command_output_is_shown(make_app, monkeypatch, command):
         await _until(pilot, lambda: not app.generating)
         await pilot.pause(0.1)
         assert "THE OUTPUT" in _screen(app)
+        assert app._chat_ctx.run(get_output_format) == "quiet"
+
+
+@pytest.mark.parametrize("command", ["/summarize", "/replay last", "/replay all"])
+@pytest.mark.parametrize("output_format", ["quiet", "text"])
+def test_command_output_respects_thread_output_format(
+    make_app, monkeypatch, capsys, command, output_format
+):
+    """Use the subagent caller's user-command path in its own quiet context."""
+    from gptme.commands import execute_cmd
+
+    monkeypatch.setattr(
+        "gptme.llm.summarize", lambda msgs: Message("system", "THE OUTPUT")
+    )
+    monkeypatch.setattr(
+        "gptme.tools.execute_msg", lambda msg: [Message("system", "THE OUTPUT")]
+    )
+    manager = make_app(
+        [Message("user", "x"), Message("assistant", "```shell\nls\n```")]
+    ).manager
+    msg = Message("user", command)
+    manager.append(msg)
+    capsys.readouterr()
+
+    def run():
+        set_output_format(output_format)
+        assert execute_cmd(msg, manager)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(copy_context().run, run).result()
+    assert ("THE OUTPUT" in capsys.readouterr().out) == (output_format == "text")
+    assert get_output_format() == "quiet"  # child did not change the parent
 
 
 @pytest.mark.parametrize("fork", [True, False])

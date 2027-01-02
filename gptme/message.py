@@ -1296,15 +1296,11 @@ def print_msg(
     oneline: bool = False,
     highlight: bool = True,
     show_hidden: bool = False,
-    requested: bool = False,
 ) -> int:
-    """Prints the log to the console. Returns the number of messages shown.
-
-    ``requested``: the output of a command somebody typed, shown in quiet mode too.
-    """
+    """Prints the log to the console. Returns the number of messages shown."""
     # Quiet mode: suppress terminal output (not JSON — JSON is the structured interface).
     # Only skip if we're not in JSON mode.
-    if is_output_quiet() and not requested:
+    if is_output_quiet() and not is_output_json():
         return 0
 
     # if not tty, force highlight=False (for tests and such)
