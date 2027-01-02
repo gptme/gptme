@@ -90,7 +90,9 @@ def main():
         "gptme",
         "<system>The user has some terminal output they need help with and have thus run `gptme-wut` to start this session (ignore it in the output)</system>",
     ] + gptme_args
-    sys.exit(subprocess.run(cmd, check=False, input=content, text=True).returncode)
+    status = subprocess.run(cmd, check=False, input=content, text=True).returncode
+    # As in a shell: 128 + N when signal N ended it.
+    sys.exit(status if status >= 0 else 128 - status)
 
 
 if __name__ == "__main__":

@@ -68,12 +68,13 @@ def test_other_arguments_reach_gptme_in_order(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs tmux")
+@pytest.mark.parametrize(("returncode", "status"), [(3, 3), (-9, 137)])
 def test_returns_the_exit_status_of_gptme(
-    run: Mock, monkeypatch: pytest.MonkeyPatch
+    run: Mock, monkeypatch: pytest.MonkeyPatch, returncode: int, status: int
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["gptme-wut"])
     pane = run.return_value
-    run.side_effect = [pane, subprocess.CompletedProcess([], 3)]
+    run.side_effect = [pane, subprocess.CompletedProcess([], returncode)]
     with pytest.raises(SystemExit) as exit_info:
         wut.main()
-    assert exit_info.value.code == 3
+    assert exit_info.value.code == status
