@@ -522,3 +522,81 @@ def test_a_wrong_scope_names_the_scope_that_has_the_memory(tmp_path, monkeypatch
     assert "no memory root for scope 'explicit'" in error("diet")
     assert "'diet' is saved in scope user" in error("diet")
     assert "is saved in" not in error("unknown")
+
+
+def test_save_over_a_memory_says_so_before_and_after(tmp_path, monkeypatch):
+    """A name already in use loses its earlier text, so neither line may read as new."""
+    from gptme.hooks.confirm import ConfirmationResult
+    from gptme.tools.base import ToolUse
+    from gptme.tools.memory import prepare_pending_memory
+
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    asked: list[str] = []
+
+    def answer(**kwargs):
+        asked.append(kwargs["preview_header"])
+        return ConfirmationResult.confirm()
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", answer)
+    first = "Deploy key lives in vault A\n\nAsk Anna."
+    results = [
+        next(execute_memory(text, ["notes"], None)).content
+        for text in (first, "Erik prefers tabs")
+    ]
+
+    target = tmp_path / "notes.md"
+    assert asked == [
+        f"Save memory 'notes' (scope: explicit) to `{target}`?",
+        f"Replace memory 'notes' (scope: explicit) at `{target}`? "
+        "It now says: Deploy key lives in vault A",
+    ]
+    assert results == [
+        f"Memory 'notes' saved (scope: explicit) to `{target}`.",
+        f"Memory 'notes' saved (scope: explicit) to `{target}` (overwritten).",
+    ]
+    # The server builds its approval card before the tool runs.
+    header = prepare_pending_memory(
+        ToolUse("memory", ["notes"], "new"), tmp_path
+    ).confirmation_header
+    assert header is not None
+    assert header.endswith("It now says: Erik prefers tabs")
+
+
+def test_save_over_an_unreadable_file_still_asks(tmp_path):
+    from gptme.tools.memory import _save_prompt
+
+    target = tmp_path / "notes.md"
+    target.write_bytes(b"\xff\xfe broken")
+    assert (
+        _save_prompt("notes", "user", target)
+        == f"Replace memory 'notes' (scope: user) at `{target}`?"
+    )
+
+
+@pytest.mark.parametrize("text", ["word " * 200, "長" * 900])
+def test_replace_question_escapes_and_shortens_the_earlier_text(tmp_path, text):
+    from gptme.memory import MemoryRoot, MemoryStore
+    from gptme.tools.memory import _save_prompt
+
+    store = MemoryStore([MemoryRoot("user", tmp_path)])
+    target = store.save("notes", "a\u202eb " + text, "body", scope="user")
+    prompt = _save_prompt("notes", "user", target)
+    assert "\u202e" not in prompt
+    assert prompt.endswith("…")
+    assert text[:50] in prompt
+    assert len(prompt) < 300 + len(str(target))
+
+
+def test_a_save_that_will_be_refused_is_not_asked_about(tmp_path, monkeypatch):
+    """Two names with one slug: the store refuses, so there is nothing to approve."""
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    list(execute_memory("First version", ["prefer short-answers"], None))
+
+    def must_not_ask(**kwargs):
+        raise AssertionError(kwargs["preview_header"])
+
+    monkeypatch.setattr("gptme.hooks.get_confirmation", must_not_ask)
+    (message,) = execute_memory("Other", ["prefer-short answers"], None)
+    assert message.content.startswith("Error saving memory 'prefer-short answers'")
+    assert "already exists" in message.content
+    assert "First version" in (tmp_path / "prefer-short-answers.md").read_text()
