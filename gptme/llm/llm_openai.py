@@ -4293,7 +4293,7 @@ def _prepare_messages_for_api(
     )
 
     # The Responses route sends this note too. Only measured on GPT-5 and later.
-    if re.search(r"(^|/)gpt-([5-9]|\d\d)", model_meta.model):
+    if _GPT5_PLUS_RE.match(model_meta.model.rpartition("/")[2]):
         leading = list(takewhile(lambda m: m.role == "system", messages))
         prompt = "\n\n".join(m.content for m in leading)
         if note := text_tool_format_note(tools, prompt):

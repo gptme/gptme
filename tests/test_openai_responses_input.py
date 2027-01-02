@@ -480,10 +480,9 @@ def test_api_routes_tell_the_model_its_tools_are_in_the_prompt(
             assert "hello" in str(sent[-1]["content"])
             prompt, tools = str(sent), None
             # Models it was not measured on don't get it.
-            other = llm_openai._prepare_messages_for_api(
-                messages, "openrouter/openai/gpt-oss-120b", None
-            )[0]
-            assert TEXT_TOOL_FORMAT_NOTE not in str(other)
+            for model in ("openrouter/openai/gpt-oss-120b", "azure/gpt-35-turbo"):
+                other = llm_openai._prepare_messages_for_api(messages, model, None)[0]
+                assert TEXT_TOOL_FORMAT_NOTE not in str(other)
     finally:
         # The format lives in a context variable that outlasts the test.
         set_tool_format(previous_format)
