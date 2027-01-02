@@ -912,10 +912,15 @@ def _streaming_all_segments(buffer: str) -> list[tuple[str, str]]:
 
 def _preview_segments(buffer: str) -> list[tuple[str, str]]:
     # As in the final transcript, recognize tool calls before folding drafts.
-    return [
-        (kind, text if kind == "tool_call" else _display_reply(text, streaming=True))
-        for kind, text in _streaming_all_segments(buffer)
-    ]
+    segments = _streaming_all_segments(buffer)
+    out = []
+    for i, (kind, text) in enumerate(segments):
+        if kind != "tool_call":
+            live = i == len(segments) - 1 and buffer.rstrip().endswith(text.rstrip())
+            text = _display_reply(text, streaming=live)
+        if text.strip():
+            out.append((kind, text))
+    return out
 
 
 def _native_call_spans(
@@ -1517,8 +1522,8 @@ class AssistantMessage(Vertical):
                 continue
             for is_tool, fmt, seg in _split_all_tool_calls(text):
                 if not is_tool:
-                    if seg.strip():
-                        parts.append(("prose", ChatMarkdown(_display_reply(seg))))
+                    if (prose := _display_reply(seg)).strip():
+                        parts.append(("prose", ChatMarkdown(prose)))
                     continue
                 if fmt == "xml":
                     renderables = list(_xml_tool_renderables(seg))
