@@ -4868,6 +4868,8 @@ class TestLoadSessionResume:
         The saved system prompt predates them, so a hidden system message
         describes them to the model for this live session only.
         """
+        import importlib
+
         from gptme.message import Message
         from gptme.tools.base import ToolSpec
 
@@ -4922,7 +4924,9 @@ class TestLoadSessionResume:
 
         agent._session_models["with-mcp"] = "openai/gpt-4o-mini"
         agent._session_commands_advertised.add("with-mcp")
-        with patch("gptme.chat.step", side_effect=step):
+        with patch.object(
+            importlib.import_module("gptme.chat"), "step", side_effect=step
+        ):
             _run(
                 agent.prompt(
                     session_id="with-mcp", prompt=[{"type": "text", "text": "hello"}]
