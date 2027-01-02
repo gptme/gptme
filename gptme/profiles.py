@@ -435,10 +435,18 @@ def is_read_only_profile(name: str | None) -> bool:
     """Whether the profile saved with a conversation is read-only.
 
     False without a profile, or when it no longer exists: the conversation then
-    goes on without one, as it does when the CLI resumes it.
+    goes on without one, as it does when the CLI resumes it. True when a profile
+    file of that name exists but cannot be loaded: it may have been read-only.
     """
-    profile = get_profile(name) if name else None
-    return bool(profile and profile.behavior.read_only)
+    if not name:
+        return False
+    profile = get_profile(name)
+    if profile is None:
+        profiles_dir = get_user_profiles_dir()
+        return any(
+            (profiles_dir / f"{name}{ext}").is_file() for ext in (".toml", ".md")
+        )
+    return profile.behavior.read_only
 
 
 def list_profiles() -> dict[str, Profile]:

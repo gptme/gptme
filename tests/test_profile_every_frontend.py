@@ -217,6 +217,18 @@ def test_acp_load_fails_closed_when_profile_cannot_be_read(tmp_path):
     agent._cleanup_session("unreadable")
 
 
+def test_unloadable_profile_file_counts_as_read_only(tmp_path_factory, monkeypatch):
+    """A malformed ``<name>.toml`` is not an absent profile: it may be read-only."""
+    from gptme.profiles import get_user_profiles_dir, is_read_only_profile
+
+    (get_user_profiles_dir() / "garbled.toml").write_text(
+        "name = [unterminated", encoding="utf-8"
+    )
+    assert is_read_only_profile("garbled")
+    assert not is_read_only_profile("never-existed")
+    assert not is_read_only_profile(None)
+
+
 def test_acp_load_fails_closed_when_saved_config_cannot_be_read(tmp_path):
     """A config.toml that does not parse may have named a read-only profile."""
     pytest.importorskip("acp")
