@@ -147,9 +147,14 @@ def test_metadata_without_a_top_level_message_is_shown(serialized: bool) -> None
 
 
 @pytest.mark.parametrize(
-    "raw", ["<html>502 Bad Gateway</html>", '"<html>502 Bad Gateway</html>"']
+    "raw",
+    [
+        "<html>502 Bad Gateway</html>",
+        '"<html>502 Bad Gateway</html>"',
+        '{"message": "<html>502 Bad Gateway</html>"}',
+    ],
 )
-def test_html_is_ignored_even_inside_a_json_string(raw: str) -> None:
+def test_html_is_ignored_even_inside_json(raw: str) -> None:
     assert _shown(_error({"raw": raw})) == "Error code: 400 - Provider returned error"
 
 

@@ -696,9 +696,12 @@ def _openrouter_upstream_reason(body: object) -> str | None:
     raw = metadata.get("raw")
     if isinstance(raw, str):
         try:
-            # JSON without a sentence in it is still better than nothing.
             parsed = json.loads(raw)
-            raw = parsed if isinstance(parsed, str) else _reason_in_body(parsed) or raw
+            reason = _reason_in_body(parsed)
+            # JSON without a sentence in it is still better than nothing, but
+            # not when the sentence was left out for being an HTML page.
+            if reason or isinstance(parsed, str) or "<html" in raw.lower():
+                raw = reason
         except (ValueError, RecursionError):
             pass
     reason = _reason_in_body(raw)
