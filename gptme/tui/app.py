@@ -83,6 +83,8 @@ from textual.worker import Worker, WorkerState
 from ..chat import (
     StepPersister,
     _close_interrupted_tool_calls,
+    _should_prompt_for_input,
+    _trigger_turn_post,
     maybe_start_auto_naming,
     step,
 )
@@ -124,8 +126,9 @@ from ..llm.recovery import (
     recovery_notifications,
 )
 from ..logmanager import LogManager
-from ..message import Message, turn_messages
+from ..message import Message, get_output_format, set_output_format, turn_messages
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
+from ..step_follow_up import StepFollowUp
 from ..tools import ToolFormat, ToolUse
 from ..tools.base import ToolUse as ToolUseType
 from ..tools.base import find_json_end, get_tool_format
@@ -161,6 +164,7 @@ from ..util.terminal import (
     title_sequence,
 )
 from ..util.tokens import len_tokens
+from ..util.turn_state import mid_turn_hook_msg
 from ..util.unrun_results import correction_after_step
 from ..util.url_confirm import PASTED_LINKS_NOTE, has_pasted_urls
 from .gc_policy import TurnGC
@@ -187,6 +191,8 @@ logger = logging.getLogger(__name__)
 
 # Max messages rendered when resuming a long conversation
 MAX_INITIAL_MESSAGES = 100
+# Messages drawn at once when compaction replaces the chat during a turn
+REDRAW_BATCH = 5
 # Max lines of the inline queued-prompts view (matches #queued max-height)
 MAX_QUEUED_SHOWN = 5
 
@@ -4417,6 +4423,7 @@ class GptmeApp(App):
         self.highlight = _highlight_default()
         self.group_turns = _group_turns_default()
         self._rebuild_pending = False  # see _rebuild_chat
+        self._drawn_view: str | None = None  # the compacted view in the chat, if any
         # notices shown meanwhile (not in the log): re-shown after the rebuild
         self._notices_since_pending: list[tuple[str, bool]] = []
         # the last chat item's place in the turn (see _place_in_turn)
@@ -4627,6 +4634,17 @@ class GptmeApp(App):
         self._conversation_name = self._read_conversation_name()
         self._named_logdir = self.manager.logdir
         self._write_title(push=True)
+        if not self.inline:  # inline mode has no chat to rebuild
+            self.watch(
+                self.query_one("#chat", VerticalScroll),
+                "scroll_y",
+                lambda: (
+                    self.call_next(self._rebuild_when_back)
+                    if self._rebuild_pending
+                    else None
+                ),
+                init=False,
+            )
         # confirmation dialog for tool execution; takes precedence over the
         # CLI hook (priority 0) registered by init(), but runs after the shell
         # and watch allowlists (10), so read-only commands need no answer
@@ -5037,18 +5055,35 @@ class GptmeApp(App):
             close_mcp_clients()
 
     def _render_history(self) -> None:
+        self._render_messages(self._start_history())
+        self.query_one("#chat", VerticalScroll).anchor(False)  # for the new content
+        self.call_after_refresh(self._anchor_chat)
+
+    def _start_history(self) -> list[Message]:
+        """Prepare an empty chat for the log. Returns the messages to show in it."""
+        self._drawn_view = self.manager.current_view
         chat = self.query_one("#chat", VerticalScroll)
         msgs = [m for m in self.manager.log if self.show_hidden or not m.hide]
         if len(msgs) > MAX_INITIAL_MESSAGES:
             chat.mount(
                 InfoMessage(
                     f"… {len(msgs) - MAX_INITIAL_MESSAGES} earlier messages not shown"
-                )
+                ),
+                before=self._chat_insert_point(),  # not below queued prompts
             )
             msgs = msgs[-MAX_INITIAL_MESSAGES:]
         self._flow_prev = None
         self._turn_step = None
         self._watch_burst = None
+        return msgs
+
+    def _render_messages(
+        self, msgs: list[Message]
+    ) -> list[tuple[Widget, Awaitable[object]]]:
+        """Add messages to the chat. Returns what was mounted, to wait for it."""
+        mounted: list[tuple[Widget, Awaitable[object]]] = []
+        chat = self.query_one("#chat", VerticalScroll)
+        before = self._chat_insert_point()
         for msg in msgs:
             if self._join_watch_burst(msg):
                 continue
@@ -5058,13 +5093,12 @@ class GptmeApp(App):
             self._watch_burst = widget if isinstance(widget, WatchBurst) else None
             slot = self._place_in_turn(widget, _flow_kind(msg), msg)
             if slot is None:
-                chat.mount(widget)
+                mounted.append((widget, chat.mount(widget, before=before)))
             elif slot.is_attached:
-                slot.mount(widget)
+                mounted.append((widget, slot.mount(widget)))
             else:
                 slot.pending.append(widget)
-        chat.anchor(False)  # re-evaluated for the new content
-        self.call_after_refresh(self._anchor_chat)
+        return mounted
 
     def _anchor_chat(self, *_: object) -> None:
         """Anchor the chat to the bottom once its content overflows.
@@ -5223,7 +5257,7 @@ class GptmeApp(App):
             self._turn_step = widget
 
     def _show_info(self, text: str, error: bool = False) -> None:
-        if self._rebuild_pending:
+        if self._rebuild_pending or self._view_changed():
             self._notices_since_pending.append((text, error))
         if self.inline:
             self._print_above(Text(text, style="red" if error else "bright_black"))
@@ -5988,12 +6022,20 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(
-                            msg,
-                            self.manager,
-                            from_user=from_user,
-                            ask=functools.partial(self._ask_for_command, cmd),
-                        )
+                        # Capture these commands' printed results in the TUI,
+                        # without weakening quiet output in subagent threads.
+                        output_format = get_output_format()
+                        try:
+                            if cmd in ("summarize", "replay"):
+                                set_output_format("text")
+                            return execute_cmd(
+                                msg,
+                                self.manager,
+                                from_user=from_user,
+                                ask=functools.partial(self._ask_for_command, cmd),
+                            )
+                        finally:
+                            set_output_format(output_format)
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
@@ -6170,15 +6212,95 @@ class GptmeApp(App):
             # running turn: rebuild once it ends (_generation_done)
             self._rebuild_pending = True
             return
-        notices, self._notices_since_pending = self._notices_since_pending, []
         self._rebuild_pending = False
+        self._queued_widgets.clear()  # removed with the rest, mounted again below
         chat = self.query_one("#chat", VerticalScroll)
         chat.remove_children()
         self._render_history()
         self._remount_queued_prompts()
-        # e.g. the error that ended the turn: not in the log, keep it shown
+        self._show_notices_again()
+
+    def _show_notices_again(self) -> None:
+        """E.g. the error that ended the turn: not in the log, keep it shown."""
+        if self._rebuild_pending:
+            return  # that rebuild shows them
+        notices, self._notices_since_pending = self._notices_since_pending, []
         for text, error in notices:
             self._show_info(text, error=error)
+
+    def _view_changed(self) -> bool:
+        """Whether the log was compacted since it was drawn, by a hook or by a
+        step recovering from a context overflow."""
+        # scrollback can't be rewritten
+        return not self.inline and self.manager.current_view != self._drawn_view
+
+    def _redraw_compacted(self) -> bool:
+        """Show a compacted log between two steps. In the worker.
+
+        Drawn a few messages at a time: a long chat takes a second or more,
+        and the user may be typing. False if there was nothing to draw, or not
+        now.
+        """
+        msgs = self.call_from_thread(self._start_redraw)
+        if msgs is None:
+            return False
+        for start in range(0, len(msgs), REDRAW_BATCH):
+            if self._quitting:
+                break
+            self.call_from_thread(
+                self._redraw_batch,  # type: ignore[arg-type]
+                msgs[start : start + REDRAW_BATCH],
+            )
+        self.call_from_thread(self._show_notices_again)
+        return True
+
+    def _start_redraw(self) -> list[Message] | None:
+        if not self._view_changed():
+            return None
+        if self._reading_back():
+            self._rebuild_pending = True  # see _rebuild_when_back
+            return None
+        self._rebuild_pending = False  # this draws the current log
+        # The step is over, so nothing streams into the widgets removed here.
+        self._clear_stream_view()
+        self._clear_tool_placeholder()
+        self._provisional_assistant = None
+        self._message_pre_rendered = False
+        chat = self.query_one("#chat", VerticalScroll)
+        chat.remove_children(
+            [w for w in chat.children if w not in self._queued_widgets]
+        )
+        chat.anchor(False)
+        return self._start_history()
+
+    async def _redraw_batch(self, msgs: list[Message]) -> None:
+        widgets = []
+        for widget, mounted in self._render_messages(msgs):
+            await mounted
+            widgets.append(widget)
+        self.call_after_refresh(self._anchor_chat)
+        # Textual paints nothing while any Markdown is being built. Without a
+        # pause between batches, typed keys would show only after the last one.
+        markdowns = [
+            md.rendered.wait()
+            for widget in widgets
+            for md in widget.query(ChatMarkdown)
+        ]
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                _rendered(self.query_one("#chat"), markdowns), REVEAL_TIMEOUT
+            )
+
+    def _reading_back(self) -> bool:
+        """Whether the user has scrolled up, away from the end of the chat."""
+        chat = self.query_one("#chat", VerticalScroll)
+        # is_anchored stays true while the user has scrolled up
+        return chat.is_anchored and chat._anchor_released
+
+    def _rebuild_when_back(self) -> None:
+        """Do a rebuild that waited for the user to scroll back to the end."""
+        if self._rebuild_pending and not self.generating and not self._reading_back():
+            self._rebuild_chat()
 
     def _remount_queued_prompts(self) -> None:
         """Queued prompts live only in the TUI, not the log.
@@ -6398,6 +6520,14 @@ class GptmeApp(App):
             with contextlib.suppress(ValueError):
                 max_steps = int(max_steps_str)
         step_count = 0
+        follow_up = StepFollowUp()
+        turn_post_ran = False
+
+        def turn_post(manager: LogManager) -> None:
+            nonlocal turn_post_ran
+            turn_post_ran = True
+            _trigger_turn_post(manager)
+
         invocation_id = self._active_skill_invocation_id
         outcome: SkillPhase = "abandoned"
         error_type: str | None = None
@@ -6407,6 +6537,7 @@ class GptmeApp(App):
             if turn_msgs := trigger_hook(HookType.TURN_PRE, manager=manager):
                 for msg in turn_msgs:
                     manager.append(msg)
+                    self.call_from_thread(self._on_step_message, msg)
             while True:
                 # step() itself does not run this lifecycle boundary. Keep
                 # cancel/steer and completion hooks consistent with the CLI.
@@ -6422,6 +6553,7 @@ class GptmeApp(App):
                     self.call_from_thread(self._on_step_message, msg)
                 if self._interrupt_event.is_set() or self._quitting:
                     break
+                follow_up.before_step(manager)
                 self.call_from_thread(self._begin_stream)
                 interrupted = False
                 interrupt_recorded = False
@@ -6504,7 +6636,10 @@ class GptmeApp(App):
                 if interrupted or declined:
                     # Back at the prompt waiting for the user, not done.
                     self._terminal_outcome = "idle"
-                if interrupted or declined or self._interrupt_event.is_set():
+                if interrupted or self._interrupt_event.is_set():
+                    break
+                if declined:
+                    self._run_hooks(manager, turn_post)
                     break
                 # Name the conversation after its first replies, like the CLI.
                 try:
@@ -6517,7 +6652,17 @@ class GptmeApp(App):
                     logger.warning("Failed to start auto-naming", exc_info=True)
                 if turn_ended:  # on an empty reply, before the step limit counts it
                     outcome = "completed"
+                    self._run_hooks(manager, turn_post)
                     break
+
+                def finish_step(manager: LogManager) -> None:
+                    for msg in trigger_hook(HookType.STEP_POST, manager=manager):
+                        manager.append(mid_turn_hook_msg(msg))
+                    follow_up.after_step(manager)
+
+                if not self._run_hooks(manager, finish_step):
+                    break
+                goes_on = follow_up.goes_on(manager)
                 step_count += 1
                 if max_steps is not None and step_count >= max_steps:
                     self.call_from_thread(
@@ -6525,15 +6670,12 @@ class GptmeApp(App):
                         f"Reached max steps limit ({max_steps}), stopping.",
                     )
                     # Mirror the natural-exit check: a step-boundary exit on a
-                    # nonempty final response (no pending runnable tools) is a
-                    # completion, not an abandonment.
+                    # nonempty final response (no tools or compaction pending)
+                    # is a completion, not an abandonment.
                     if (
                         response is not None
                         and response.content.strip()
-                        and not any(
-                            t.is_runnable or t.call_id
-                            for t in ToolUse.iter_from_content(response.content)
-                        )
+                        and not goes_on
                     ):
                         outcome = "completed"
                     else:
@@ -6542,10 +6684,20 @@ class GptmeApp(App):
                         # must not say done either. The user is back at the
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
+                    before = len(manager.log)
+                    if (
+                        self._run_hooks(manager, turn_post)
+                        and len(manager.log) > before
+                        and not _should_prompt_for_input(manager.log, manager)
+                    ):  # e.g. failed checks that the model can no longer fix
+                        outcome = "abandoned"
+                        self._terminal_outcome = "idle"
                     break
                 # A reply that reports what no tool did gets one more step.
-                if correction := correction_after_step(
-                    manager.log.messages, self.workspace
+                if not follow_up.compacting and (
+                    correction := correction_after_step(
+                        manager.log.messages, self.workspace
+                    )
                 ):
                     manager.append(correction)
                     self.call_from_thread(self._on_step_message, correction)
@@ -6553,12 +6705,18 @@ class GptmeApp(App):
                 # continue stepping while the last assistant msg has runnable tools
                 if response is None:
                     break
-                if not any(
-                    t.is_runnable or t.call_id
-                    for t in ToolUse.iter_from_content(response.content)
-                ):
+                if not goes_on:
                     if response.content.strip():
                         outcome = "completed"
+                    before = len(manager.log)
+                    if (
+                        self._run_hooks(manager, turn_post)
+                        and len(manager.log) > before
+                        and not _should_prompt_for_input(manager.log, manager)
+                    ):
+                        outcome = "abandoned"  # unless the next step ends well
+                        turn_post_ran = False
+                        continue  # e.g. failed checks, for the model to fix
                     break
                 # Steering: prompts queued meanwhile join the turn now, so the
                 # next step sees them instead of waiting for the turn to end.
@@ -6568,6 +6726,11 @@ class GptmeApp(App):
             # complete tool is filtered out in interactive TUI mode, but a
             # resumed autonomous conversation may still have it loaded
             outcome = "completed"
+            if not turn_post_ran:  # or the signal came from one of these hooks
+                try:
+                    self._run_hooks(manager, turn_post)
+                except Exception:  # as in the CLI, the turn still counts as done
+                    logger.exception("TURN_POST during session-complete failed")
             self.call_from_thread(self._show_info, "Session marked complete.")
         except Exception as e:
             outcome = "failed"
@@ -6597,6 +6760,36 @@ class GptmeApp(App):
         # on_worker_state_changed, which fires only after this thread has
         # fully exited self._chat_ctx — dispatching from here would make the
         # next worker re-enter a still-entered Context and crash.
+
+    def _run_hooks(
+        self, manager: LogManager, run: Callable[[LogManager], None]
+    ) -> bool:
+        """Run hooks between steps or after a turn, and show what they add.
+
+        In the worker. Ctrl+C stops them like a step, since they can take long
+        (compaction asks the model, checks run commands). False if it did.
+        """
+        view, before = manager.current_view, len(manager.log)
+        self._step_processes = start_tracking()
+        try:
+            with self._step_lock:
+                if self._interrupt_event.is_set() or self._quitting:
+                    return False
+                self._in_step = True
+            run(manager)
+        except KeyboardInterrupt:
+            self._interrupt_event.set()
+        finally:
+            self._leave_step()
+            self._restore_terminal()
+        if interrupted := self._interrupt_event.is_set():
+            self._terminal_outcome = "idle"
+            manager.append(Message("system", INTERRUPT_CONTENT))
+        # If these hooks compacted, the messages are in another log.
+        if not self._redraw_compacted() and manager.current_view == view:
+            for msg in manager.log.messages[before:]:
+                self.call_from_thread(self._on_step_message, msg)
+        return not interrupted
 
     def _on_retry(self, notice: RetryNotice) -> None:
         """Discard only the failed attempt's preview before streaming restarts.
@@ -6905,8 +7098,9 @@ class GptmeApp(App):
         self._stop_running_tool()
         self._provisional_assistant = None
         self._settle_tool_placeholder(running)
-        if self._rebuild_pending:
-            self._rebuild_chat()  # a display change made during the turn
+        if self._view_changed():
+            self._rebuild_pending = True  # e.g. compacted in a step that failed
+        self._rebuild_when_back()  # or a display change made during the turn
         await self._dispatch_queue()
 
     def _settle_tool_placeholder(self, running: _RunningTool | None) -> None:
