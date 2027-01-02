@@ -171,6 +171,20 @@ def test_unrelated_or_malformed_payload_is_left_alone(fmt, payload):
     assert _action(fmt, adapters.respond(fmt, payload)) == "allow"
 
 
+def test_cwd_from_payload_selects_the_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    payload = _payload("claude", "git checkout -f", tmp_path)
+    assert adapters.respond("claude", payload) is None
+    subprocess.run([*git, "config", "safety.sharedCheckout", "true"], check=True)
+    response = adapters.respond("claude", payload)
+    assert response is not None
+    reason = response["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "[rule: git-shared-checkout]" in reason
+
+
 def test_ask_becomes_deny_for_codex(monkeypatch):
     monkeypatch.setattr(guards, "_rules", {})
     guards.register_rule("p", lambda *_: guards.Decision("ask", "sure?", "p"))

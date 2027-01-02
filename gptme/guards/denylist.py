@@ -6,8 +6,12 @@ same denylist without importing ``gptme.tools``.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ._rm_targets import find_rm_of_everything
 from ._shell_heredoc import (
@@ -23,7 +27,17 @@ from ._shell_heredoc import (
     _shell_context,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 RULE = "shell-denylist"
+
+# The one group with exits: see :func:`gptme.guards.git.allows_broad_staging`.
+_BROAD_STAGING_REASON = (
+    "Instead of bulk git operations, use selective commands: `git add <specific-files>` "
+    "to stage only intended files, then `git commit`. The user can allow them for a "
+    "repository with `git config safety.allowBroadStaging true`: ask, don't set it yourself."
+)
 
 # Commands that should be denied without user confirmation due to their dangerous nature
 # Define deny groups with shared reasons
@@ -35,13 +49,19 @@ deny_groups = [
             # `)` is data, not a delimiter — `is_denylisted()` skips it.
             # `-a` must be the first short-option letter so `-am` is
             # denied but `-ma` / `-mabc` (message values) are not.
-            r"git\s+add\s+\.(?:\s|$|[;&|)<>])",  # Match 'git add .' but not '.gitignore'
-            r"git\s+add\s+-A(?:\s|$|[;&|)<>])",
-            r"git\s+add\s+--all(?:\s|$|[;&|)<>])",
+            # `stage` is git's alias for `add`. `:/` is the tree from its root.
+            r"git\s+(?:add|stage)\s+(?:(?:-u|--update)\s+)?(?:--\s+)?(?:\.|:/)(?:\s|$|[;&|)<>])",  # not '.gitignore' or ':/src'
+            r"git\s+(?:add|stage)\s+(?:-A|--all)(?:\s|$|[;&|)<>])",
+            # `-u`, `-uv`, `-u -v`, `-u --` without a path; `-u <path>` is scoped, `-n` is a dry run.
+            # `(?-i:` as the patterns ignore case, but `-N` (--intent-to-add) stages.
+            r"git\s+(?:add|stage)"
+            r"(?![^;&|\n]*[ \t](?:(?-i:-[a-zA-Z]*n[a-zA-Z]*)|--dry-run)(?![\w-]))"
+            r"(?=[^;&|\n]*[ \t](?:(?-i:-[a-zA-Z]*u[a-zA-Z]*)|--update)(?![\w-]))"
+            r"(?:[ \t]+-(?!-(?:\s|$))[\w-]+)+(?:[ \t]+--)?(?=[ \t]*(?:$|\\;|[;&|)\n#]|\d*[<>]))",
             r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)<>])",  # -a / -am, not -ma / --amend
             r"git\s+commit\s+--all(?:\s|$|[;&|)<>])",
         ],
-        "Instead of bulk git operations, use selective commands: `git add <specific-files>` to stage only intended files, then `git commit`.",
+        _BROAD_STAGING_REASON,
     ),
     (
         [
@@ -387,10 +407,48 @@ def _join_pass(cmd: str, one_line: bool) -> str:
     return "".join(out) + cmd[end:]
 
 
-def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
+def _matches_any(patterns: list[str], words: str) -> bool:
+    return any(re.match(p, words, re.IGNORECASE) for p in patterns)
+
+
+# The one heredoc of a line, with a quoted delimiter: its body is plain text.
+_LITERAL_HEREDOC_RE = re.compile(r"(?:(?!<<).)*<<-?[ \t]*['\"\\](?:(?!<<).)*")
+
+_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+_SHELL_NAME_RE = re.compile(r"\b(?:ba|da|fi|k|z)?sh\b")
+
+
+def _literal_positions(cmd: str, positions: set[int]) -> set[int]:
+    """Those of *positions* in text that bash never runs, such as a commit message.
+
+    :func:`gptme.guards.git.broad_staging_exempt` looks into a ``$(...)`` and into a
+    heredoc that a shell reads, so nothing that may be in one counts as such.
+    """
+    text = _blank_heredoc_bodies(cmd)
+    contexts = _shell_context(text)
+    literal: set[int] = set()
+    # Quotes inside ``"$(...)"`` pair up differently from what the contexts say.
+    if not any(contexts[m.start()] == _DOUBLE for m in _SUBSTITUTION_RE.finditer(text)):
+        quoted = (_SINGLE, _ANSI_C, _DOUBLE)
+        literal = {pos for pos in positions if contexts[pos] in quoted}
+    if _SHELL_NAME_RE.search(cmd):
+        return literal
+    for start, end in _find_heredoc_regions(cmd):
+        header = cmd[cmd.rfind("\n", 0, start - 1) + 1 : start - 1]
+        body = cmd[start:end]
+        if _LITERAL_HEREDOC_RE.fullmatch(header) or not _SUBSTITUTION_RE.search(body):
+            literal.update(pos for pos in positions if start <= pos < end)
+    return literal
+
+
+def is_denylisted(
+    cmd: str, cwd: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[bool, str | None, str | None]:
     """Check if a command contains dangerous patterns that should be denied.
 
     Only checks actual commands, not content in quoted strings or heredocs.
+    *cwd* (default: the process's) and *env* say which repository broad staging
+    targets, as some repositories allow it.
 
     Returns:
         tuple[bool, str | None, str | None]: (is_denied, reason_if_denied, matched_command)
@@ -405,8 +463,11 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     # Apart from joined lines the command is checked as written: normalizing it
     # further would break heredoc detection.
     for patterns, reason in deny_groups:
+        found: list[re.Match[str]] = []
+        mentions: set[int] = set()  # also in quotes
         for pattern in patterns:
             for match in re.finditer(pattern, cmd, re.IGNORECASE):
+                mentions.add(match.start())
                 # Skip quoted/heredoc text. Keep scanning so a later
                 # unquoted occurrence (echo '...'; rm -rf /) still matches.
                 if _is_in_quoted_region(match.start(), safe_regions):
@@ -419,7 +480,25 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
                     match.end() - 1, safe_regions
                 ):
                     continue
-                return True, reason, match.group(0)
+                found.append(match)
+        if not found:
+            continue
+        if reason == _BROAD_STAGING_REASON:
+            from . import git
+
+            try:
+                mentions -= _literal_positions(cmd, mentions)
+                if git.broad_staging_exempt(
+                    cmd,
+                    (cwd or Path.cwd()).resolve(),
+                    partial(_matches_any, patterns),
+                    len(mentions),
+                    env=os.environ if env is None else env,
+                ):
+                    continue
+            except OSError:
+                pass  # say, the working directory was deleted: not exempt
+        return True, reason, found[0].group(0)
 
     rm = find_rm_of_everything(cmd)
     if rm is not None:
@@ -438,9 +517,11 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     return False, None, None
 
 
-def detect(cmd: str) -> str | None:
+def detect(
+    cmd: str, cwd: Path | None = None, env: Mapping[str, str] | None = None
+) -> str | None:
     """Return a denial reason if *cmd* matches the shell denylist, else None."""
-    denied, reason, matched = is_denylisted(cmd)
+    denied, reason, matched = is_denylisted(cmd, cwd, env)
     if not denied:
         return None
     block_reason = f"Destructive shell command blocked: {reason}"

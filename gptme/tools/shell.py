@@ -129,7 +129,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     _workspace_cwd as _workspace_cwd,
 )
-from ..util.workspace import get_sandbox_root
+from ..util.workspace import current_workspace, get_sandbox_root
 from ..util.workspace import (
     get_workspace_cwd as get_workspace_cwd,
 )
@@ -4968,7 +4968,11 @@ def execute_shell(
             return
         yield Message("system", shellcheck_msg)
 
-    is_denied, deny_reason, matched_cmd = is_denylisted(cmd)
+    def run_cwd() -> Path:
+        """Where the command will run: a background job ignores a foreground cd."""
+        return current_workspace() if background else get_shell().get_cwd()
+
+    is_denied, deny_reason, matched_cmd = is_denylisted(cmd, run_cwd())
     if is_denied:
         yield policy_block_message(
             "denylist", format_denylist_denial(matched_cmd, deny_reason)
@@ -4979,7 +4983,7 @@ def execute_shell(
 
     def execute_fn(command: str, path: Path | None) -> Generator[Message, None, None]:
         is_edited_denied, edited_deny_reason, edited_matched_cmd = is_denylisted(
-            command
+            command, run_cwd()
         )
         if is_edited_denied:
             yield policy_block_message(
@@ -5031,7 +5035,7 @@ def execute_shell(
         preview_lang="bash",
         confirm_msg="Run command in background?" if background else "Run command?",
         allow_edit=True,
-        confirmation_workspace=get_shell().get_cwd(),
+        confirmation_workspace=run_cwd(),
     )
 
 

@@ -14,6 +14,7 @@ RULE_MODULES = {
     "secret-path": "secret_path",
     "verify-pipe": "verify_pipe",
     "tmux-server": "tmux",
+    "git-safety": "git",
     "gh-quoting": "gh",
     "wide-search": "wide_search",
 }
@@ -62,13 +63,14 @@ def test_selected_cli_only_imports_its_rule(selected: str, rewrite: bool):
     args = ["--format", "claude", "--only", selected]
     if rewrite:
         args.append("--rewrite")
+    command = "git status" if selected == "git-safety" else "true"
     modules = _modules(
         "import io, json, sys\n"
         "from gptme import guards\n"
         "guards._plugin_entry_points = lambda: ()\n"
         "from gptme.guards.adapters import main\n"
         'sys.stdin = io.StringIO(json.dumps({"tool_name": "Bash", '
-        '"tool_input": {"command": "true"}}))\n'
+        f'"tool_input": {{"command": {command!r}}}}}))\n'
         f"assert main({args!r}) == 0\n"
         "print(json.dumps(list(sys.modules)))"
     )

@@ -29,7 +29,9 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce``. The exception is
        ``*``, ``chmod 777``,
        ``pkill``/``killall``, and piping into ``bash``/``sh`` (or into
        ``python``, ``perl``, ``ruby`` or ``node`` when the pipe would be the
-       program).
+       program). Broad staging (``git add -u`` too) is allowed in a repository
+       without commits, and in one with ``git config safety.allowBroadStaging
+       true``; in a shared checkout ``git-shared-checkout`` still refuses it.
    * - ``secret-path``
      - Shell commands that read secret locations: ``~/.ssh``, ``~/.aws``,
        ``~/.gnupg``, ``~/.kube``, ``~/.config/gh``, ``~/.config/gptme``,
@@ -60,6 +62,16 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce``. The exception is
        only refuses when it finds a known check such as ``pytest`` or ``npm test``
        before a pipe and a later publication. Other unsupported commands are
        allowed; this heuristic does not understand arbitrary shell programs.
+   * - ``git-shared-checkout``
+     - Whole-tree operations (``stash``, ``reset``, ``reset --hard``,
+       ``clean -f``, ``checkout .``, ...) in repos with
+       ``git config safety.sharedCheckout true``.
+   * - ``git-shared-stash``
+     - Writes to the stash stack in a repo with linked worktrees.
+   * - ``git-unverifiable``
+     - Guarded git commands whose target directory or syntax cannot be determined.
+       A prefix ``GIT_DIR=/path git ...`` and ``git --git-dir=/path`` are
+       followed.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -73,6 +85,12 @@ warning, unless you set ``GPTME_GUARDRAILS=enforce``. The exception is
        ``find``, ``fd``, ``rg`` and ``tree`` with a depth limit of 3 or less, and ``du``
        under ``timeout 30`` or less (it reads everything whatever its depth). This is
        about slow commands, not safety, so what the rule cannot read it allows.
+
+The git rules catch accidental commands in their usual spellings. They are not a
+sandbox: git run through ``bash -c``, ``eval``, a variable command name
+(``$g reset``) or ``$'...'`` quoting is not recognised. A path held in a
+variable (``git checkout -- "$f"``) is treated as one path, not the whole tree.
+Neither ``export GIT_DIR=...`` nor ``env -S`` is modelled.
 
 Inside gptme
 ------------

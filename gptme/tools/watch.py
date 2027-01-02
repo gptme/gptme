@@ -1385,7 +1385,7 @@ def _traced_command(command: str, logdir: Path | None, cwd: Path | None = None) 
 
 def _require_safe_command(command: str) -> None:
     """Reject commands the shell tool would deny, before arming a worker."""
-    denied, reason, matched = is_denylisted(command)
+    denied, reason, matched = is_denylisted(command, current_workspace())
     if denied:
         raise ValueError(f"Command denied: `{matched}`\n\n{reason}")
 

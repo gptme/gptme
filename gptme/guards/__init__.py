@@ -39,6 +39,9 @@ if TYPE_CHECKING:
         gh as gh,
     )
     from . import (
+        git as git,
+    )
+    from . import (
         secret_path as secret_path,
     )
     from . import (
@@ -62,6 +65,7 @@ def __getattr__(name: str) -> ModuleType:
         "_credential_output",
         "denylist",
         "gh",
+        "git",
         "secret_path",
         "tmux",
         "verify_pipe",
@@ -117,7 +121,7 @@ def register_rule(name: str, rule: Rule) -> None:
 def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
     from . import denylist
 
-    reason = denylist.detect(command)
+    reason = denylist.detect(command, cwd, env)
     return Decision("deny", reason, denylist.RULE) if reason else None
 
 
@@ -144,6 +148,15 @@ def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | No
 
     reason = tmux.detect(command, env.get("TMUX"))
     return Decision("deny", reason, tmux.RULE) if reason else None
+
+
+def _git_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    if "git" not in command.translate(str.maketrans("", "", "'\"\\\n")):
+        return None
+    from . import git
+
+    found = git.detect(command, cwd.resolve(), env=env)
+    return Decision("deny", found[1], found[0]) if found else None
 
 
 def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
@@ -182,6 +195,7 @@ register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
 register_rule("verify-pipe", _verify_pipe_rule)
 register_rule("tmux-server", _tmux_rule)
+register_rule("git-safety", _git_rule)
 register_rule("gh-quoting", _gh_rule)
 register_rule("wide-search", _wide_search_rule)
 
