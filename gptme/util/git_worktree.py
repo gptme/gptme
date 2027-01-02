@@ -738,16 +738,47 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
             return True
         return contains(opened, commit)
 
+    def commits_left_behind() -> str | None:
+        """A branch checked out here that holds a commit made here.
+
+        Going back to the opening branch, or on to another one, leaves those
+        commits where they are. A commit no branch contains, such as one an
+        amend or a rebase replaced, is not given a new branch.
+        """
+        made: list[str] = []
+        seen: list[str] = []
+        reflog = git("reflog", "show", "--format=%H %gs", "HEAD").stdout.splitlines()
+        for move in reflog:
+            sha, _, subject = move.partition(" ")
+            if subject.startswith("checkout:"):
+                rest = subject.removeprefix("checkout: moving from ")
+                left, _, right = rest.partition(" to ")
+                for name in (left.strip(), right.strip()):
+                    if name and name != "HEAD" and name not in seen:
+                        seen.append(name)
+                continue
+            if sha and sha not in made and not already_here(sha):
+                made.append(sha)
+        if not made:
+            return None
+        for name in seen:
+            ref = f"refs/heads/{name}"
+            tip = git("rev-parse", "--verify", "--quiet", ref, ok=(0, 1)).stdout.strip()
+            if not tip or already_here(tip):
+                continue
+            if any(contains(tip, sha) for sha in made):
+                return name
+        return None
+
     owned_ref = f"refs/heads/{owned}"
     head_ref = git("symbolic-ref", "--quiet", "HEAD", ok=(0, 1)).stdout.strip()
     head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     if head_ref == owned_ref:
         if has_changes(worktree_path) or not already_here(head):
             return owned
-        # A commit made while detached, then left by checking this branch out
-        # again, sits only in the HEAD reflog. That is also where an amend or
-        # a rebase leaves the commit it replaced, so it is not kept.
-        return None
+        # A detached commit that was then checked out away from is only in the
+        # HEAD reflog, where an amend also leaves the commit it replaced.
+        return commits_left_behind()
     tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
     # A renamed branch takes its reflog along. Without one, assume commits.
     start_ref = owned_ref if tip else head_ref
@@ -767,7 +798,7 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
         subject.startswith("checkout:") for subject in subjects
     )
     if only_visited or (log and log[-1] == head and already_here(head)):
-        return on_owned
+        return on_owned or commits_left_behind()
     holder = head_ref or (
         # Only branches: a tag or stash keeps the commits, but nobody is told of it.
         git(

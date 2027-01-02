@@ -501,6 +501,8 @@ _COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work
             ),
             "sub",
         ),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q sub", "feature"),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q other", "feature"),
     ],
     ids=[
         "own-branch",
@@ -518,6 +520,8 @@ _COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work
         "recreated-on-its-branch",
         "recreated-as-feature",
         "recreated-then-visit",
+        "feature-then-back",
+        "feature-then-other",
     ],
 )
 def test_cleanup_names_the_branch_that_has_the_commits(
