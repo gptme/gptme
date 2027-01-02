@@ -61,6 +61,13 @@ def conversation_has_compaction_block(messages: list[Message]) -> bool:
     return any(compaction_block_of(m) for m in messages)
 
 
+def _without_key(error: Exception) -> str:
+    # Lazy: credential_errors imports httpx, which startup must not load.
+    from ...llm.credential_errors import without_sent_key
+
+    return without_sent_key(str(error), "anthropic", error)
+
+
 def _client() -> "Anthropic | None":
     from ...llm import llm_anthropic
 
@@ -91,7 +98,8 @@ def anthropic_compaction_supported(model: str) -> bool:
             and info.capabilities.compaction.summarize.supported
         )
     except Exception as e:
-        logger.debug("Compaction capability lookup failed for %s: %s", model, e)
+        reason = _without_key(e)
+        logger.debug("Compaction capability lookup failed for %s: %s", model, reason)
         supported = False
     _capability_cache[model] = supported
     return supported
@@ -264,7 +272,8 @@ def anthropic_native_compact(
     try:
         response = create(COMPACT_MAX_TOKENS)
     except Exception as e:
-        logger.warning("Anthropic native compaction request failed: %s", e)
+        reason = _without_key(e)
+        logger.warning("Anthropic native compaction request failed: %s", reason)
         return None
 
     stop_reason = getattr(response, "stop_reason", None)
@@ -281,7 +290,8 @@ def anthropic_native_compact(
         try:
             response = create(COMPACT_RETRY_MAX_TOKENS)
         except Exception as e:
-            logger.warning("Anthropic native compaction retry failed: %s", e)
+            reason = _without_key(e)
+            logger.warning("Anthropic native compaction retry failed: %s", reason)
             return None
         stop_reason = getattr(response, "stop_reason", None)
 

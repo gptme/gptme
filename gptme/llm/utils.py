@@ -22,6 +22,7 @@ from ..tools.base import (
     truncate_parameter_description,
 )
 from ..util.heif import is_heif, register_heif
+from ..util.images import on_white, to_8bit_grey
 from ..util.uri import is_uri
 
 
@@ -227,9 +228,7 @@ def _shrink_image(
         img.draft("RGB", (_SHRUNK_IMAGE_EDGE, _SHRUNK_IMAGE_EDGE))
         # JPEG output drops the orientation metadata, so apply it first.
         out = ImageOps.exif_transpose(img)
-        if out.mode.startswith("I"):
-            # 16-bit greyscale (scans): convert() would clip it to plain white.
-            out = out.point(lambda value: value * (1 / 256)).convert("L")
+        out = to_8bit_grey(out)
         transparent = out.has_transparency_data
         # Before scaling: Pillow scales palette images coarsely.
         out = out.convert("RGBA" if transparent else "RGB")
@@ -237,9 +236,7 @@ def _shrink_image(
     edge = _SHRUNK_IMAGE_EDGE
     out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
     if transparent:
-        rgba = out
-        out = Image.new("RGB", rgba.size, "white")
-        out.paste(rgba, mask=rgba.getchannel("A"))
+        out = on_white(out)
     while True:
         out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         buffer = io.BytesIO()

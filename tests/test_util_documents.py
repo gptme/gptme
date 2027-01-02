@@ -3,6 +3,7 @@
 import zipfile
 import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -624,9 +625,12 @@ def test_attached_document_is_embedded(tmp_path):
     assert msg.files == []
 
 
-def _one_sheet(path: Path, sheet: str, styles: str | None = None) -> Path:
+def _one_sheet(
+    path: Path, sheet: str, styles: str | None = None, *, date1904: bool = False
+) -> Path:
+    workbook_properties = '<workbookPr date1904="1"/>' if date1904 else ""
     parts = {
-        "xl/workbook.xml": f'<workbook {S} {R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/workbook.xml": f'<workbook {S} {R}>{workbook_properties}<sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
         "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>{sheet}</sheetData></worksheet>",
@@ -1086,6 +1090,50 @@ def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
     assert "(not calculated: =SUM(A1:B1))" in text
 
 
+@pytest.mark.parametrize(
+    ("date1904", "expected"),
+    [
+        (
+            False,
+            [
+                "12:00:00",
+                "1900-01-01",
+                "1900-01-15",
+                "1900-02-28",
+                "1900-02-28 12:00:00",
+                "1900-02-28",
+                "1900-03-01",
+            ],
+        ),
+        (
+            True,
+            [
+                "12:00:00",
+                "1904-01-02",
+                "1904-01-16",
+                "1904-02-29",
+                "1904-02-29 12:00:00",
+                "1904-03-01",
+                "1904-03-02",
+            ],
+        ),
+    ],
+)
+def test_xlsx_dates_before_excel_leap_day(
+    tmp_path: Path, date1904: bool, expected: list[str]
+) -> None:
+    styles = f'<styleSheet {S}><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>'
+    rows = "".join(
+        f'<row><c s="0"><v>{value}</v></c></row>'
+        for value in (0.5, 1, 15, 59, 59.5, 60, 61)
+    )
+    path = _one_sheet(tmp_path / "dates.xlsx", rows, styles, date1904=date1904)
+    text = document_to_text(path).text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [
+        f"| {value} |" for value in expected
+    ]
+
+
 def test_xlsx_quoted_units_are_not_durations(tmp_path: Path) -> None:
     styles = (
         f"<styleSheet {S}><numFmts>"
@@ -1392,6 +1440,42 @@ def test_scan_reaches_a_model_that_can_see_as_pictures(tmp_path, monkeypatch, vi
     )
     for file in pictures:
         assert Image.open(file).size == (600, 800)
+
+
+def test_scan_with_a_transparency_mask_is_shown_on_white(tmp_path):
+    from PIL import Image
+    from pypdf import PdfWriter
+    from pypdf.generic import NameObject, StreamObject
+
+    from gptme.util.documents import pdf_page_images
+
+    path = _scan(tmp_path / "masked.pdf", pages=1)
+    writer = PdfWriter(clone_from=path)
+    resources: Any = writer.pages[0]["/Resources"]
+    ((name, reference),) = resources["/XObject"].items()
+    picture = reference.get_object()
+    width, height = picture["/Width"], picture["/Height"]
+    # The picture itself is black; the mask shows only its right half.
+    half = width // 2
+    black = StreamObject()
+    black.set_data(b"\0" * (width * height))
+    mask = StreamObject()
+    mask.set_data((b"\0" * half + b"\xff" * (width - half)) * height)
+    for stream in (black, mask):
+        for key in ("/Type", "/Subtype", "/Width", "/Height"):
+            stream[NameObject(key)] = picture[key]
+        stream[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+        stream[NameObject("/BitsPerComponent")] = type(width)(8)
+    black[NameObject("/SMask")] = writer._add_object(mask)
+    resources["/XObject"][name] = writer._add_object(black)
+    writer.write(path)
+
+    (shown,) = pdf_page_images(path)
+
+    with Image.open(shown) as image:
+        grey = image.convert("L")
+    assert grey.getpixel((width // 4, height // 2)) == pytest.approx(255, abs=5)
+    assert grey.getpixel((width * 3 // 4, height // 2)) == pytest.approx(0, abs=5)
 
 
 def test_read_tool_attaches_a_scan(tmp_path):

@@ -7,14 +7,14 @@ pre-configured to use the gptme agent adapter.
 
 from __future__ import annotations
 
-import json
 import shlex
+import shutil
 import subprocess
 import sys
 
 import click
 
-from . import DEFAULT_MODEL
+from . import DEFAULT_DATASET, DEFAULT_MODEL
 
 
 @click.command()
@@ -27,9 +27,9 @@ from . import DEFAULT_MODEL
 )
 @click.option(
     "--dataset",
-    default="terminal-bench-core==head",
+    default=DEFAULT_DATASET,
     show_default=True,
-    help="Terminal-Bench dataset. Pin to a specific version (e.g. terminal-bench-core==1.0.0) for reproducible benchmark comparisons.",
+    help="Terminal-Bench dataset, as name==version.",
 )
 @click.option("--task", "-t", multiple=True, help="Task ID(s) to run. Omit to run all.")
 @click.option(
@@ -61,33 +61,16 @@ def main(
         gptme-eval-tbench --task hello-world
         gptme-eval-tbench --model anthropic/claude-haiku-4-5 --task hello-world --task broken-python
     """
-    try:
-        subprocess.run(
-            ["tb", "--version"], capture_output=True, text=True, check=True, timeout=10
-        )
-    except FileNotFoundError:
+    # Only check that it is there: terminal-bench has no ``tb --version``.
+    if shutil.which("tb") is None:
         click.echo(
             "terminal-bench is not installed. Install gptme with eval extras:\n"
             "  pip install 'gptme[eval]'",
             err=True,
         )
         sys.exit(1)
-    except subprocess.CalledProcessError:
-        click.echo(
-            "terminal-bench is installed but 'tb --version' returned a non-zero exit code.\n"
-            "It may be broken or misconfigured.",
-            err=True,
-        )
-        sys.exit(1)
-    except subprocess.TimeoutExpired:
-        click.echo(
-            "terminal-bench version check timed out. It may be unresponsive.",
-            err=True,
-        )
-        sys.exit(1)
 
     agent_import = "gptme.eval.tbench.agent:GptmeAgent"
-    agent_args = json.dumps({"model_name": model})
 
     cmd = [
         "tb",
@@ -96,11 +79,11 @@ def main(
         dataset,
         "--agent-import-path",
         agent_import,
-        "--agent-args",
-        agent_args,
-        "--n-trials",
+        "--model",
+        model,
+        "--n-attempts",
         str(n_trials),
-        "--output-dir",
+        "--output-path",
         output_dir,
     ]
 
@@ -108,7 +91,7 @@ def main(
         cmd += ["--task-id", t]
 
     if verbose:
-        cmd.append("--verbose")
+        cmd += ["--log-level", "debug"]
 
     click.echo(f"Running: {shlex.join(cmd)}")
     result = subprocess.run(cmd, check=False)

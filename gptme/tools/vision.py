@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from ..message import Message
 from ..util.heif import register_heif
+from ..util.images import on_white, to_8bit_grey
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
     ToolFunction,
@@ -138,7 +139,7 @@ def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
 
             # Normalize displayed pixels losslessly for small readable containers.
             # Close the handle before encoding (also works on Windows).
-            oriented = ImageOps.exif_transpose(img)
+            oriented = to_8bit_grey(ImageOps.exif_transpose(img))
             mode = "RGBA" if oriented.has_transparency_data else "RGB"
             normalized = oriented.convert(mode)
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
@@ -164,15 +165,15 @@ def view_image(image_path: "Path | str | PIL.Image.Image") -> Message:
 
         # JPEG output drops orientation metadata, so apply it to pixels first.
         oriented = (
-            normalized if normalized is not None else ImageOps.exif_transpose(img)
+            normalized
+            if normalized is not None
+            else to_8bit_grey(ImageOps.exif_transpose(img))
         )
         dimensions = oriented.size
 
-        # JPEG cannot encode palettes or alpha. Resolve unsupported modes to RGB,
-        # dropping alpha (without compositing) as for existing RGBA inputs.
-        # Resolve palette transparency via RGBA, including byte-table alpha.
+        # JPEG cannot encode palettes or alpha.
         out: Image.Image = (
-            oriented.convert("RGBA") if oriented.mode == "P" else oriented
+            on_white(oriented) if oriented.has_transparency_data else oriented
         )
         if out.mode not in ("1", "L", "RGB", "RGBX", "CMYK", "YCbCr"):
             out = out.convert("RGB")

@@ -46,6 +46,7 @@ from .docx_numbers import (
     _local,
     _one_line,
 )
+from .images import on_white
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -501,7 +502,11 @@ def _pdf_page_images(path: Path, _mtime_ns: int, _size: int) -> list[Path]:
                     continue
                 if page.rotation:
                     image = image.rotate(-page.rotation, expand=True)
-                image = image.convert("RGB")
+                image = (
+                    on_white(image)
+                    if image.has_transparency_data
+                    else image.convert("RGB")
+                )
                 image.thumbnail((2000, 2000))
                 target = folder / f"page-{number}-{len(images) + 1}.jpg"
                 image.save(target, "JPEG", quality=85)
@@ -1411,6 +1416,10 @@ def _number(v: str, kind: str, date1904: bool) -> str:
             if date1904
             else datetime(1899, 12, 30, tzinfo=timezone.utc)
         )
+        # Excel's 1900 system reserves serial 60 for a nonexistent leap day.
+        # The epoch above accounts for it only from March 1900 onward.
+        if not date1904 and 1 <= number < 60:
+            seconds += 86400
         d = base + timedelta(seconds=seconds)
     except (ValueError, OverflowError):
         return v

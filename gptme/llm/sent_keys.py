@@ -41,6 +41,18 @@ def sent_keys(error: BaseException) -> tuple[str, ...]:
     return tuple(keys)
 
 
+def attach_sent_keys(error: BaseException) -> None:
+    """Keep the keys sent so far on *error*, for readers outside this context.
+
+    A retry notice can be shown by another thread, which does not see ``_sent``.
+    """
+    if keys := _sent.get():
+        try:
+            setattr(error, SENT_KEYS_ATTR, tuple(keys))
+        except (AttributeError, TypeError):
+            pass  # an error that takes no attributes keeps the current-client path
+
+
 @contextmanager
 def capture_sent_keys() -> Iterator[None]:
     """Attach the keys that were sent inside to any error that leaves the block.
@@ -56,11 +68,7 @@ def capture_sent_keys() -> Iterator[None]:
     try:
         yield
     except BaseException as error:
-        if keys:
-            try:
-                setattr(error, SENT_KEYS_ATTR, tuple(keys))
-            except (AttributeError, TypeError):
-                pass  # an error that takes no attributes keeps the current-client path
+        attach_sent_keys(error)
         raise
     finally:
         _sent.reset(token)
