@@ -45,27 +45,39 @@ def test_no_model_is_an_error_not_an_empty_success(run, args):
 
 
 @pytest.mark.parametrize("args", [(), ("hello",)])
-def test_openrouter_only_key_explains_explicit_model(
-    args: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("direct_key", [False, True])
+def test_openrouter_only_key_keeps_a_usable_default(
+    args: tuple[str, ...],
+    direct_key: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An OpenRouter key alone has no default model; name the usable remedy."""
+    """Both CLI invocations still reach evaluation with an OpenRouter-only key."""
     monkeypatch.chdir(tmp_path)
 
     class OpenRouterOnly:
         def get_env(self, key: str, default: str | None = None) -> str | None:
-            return "test-openrouter-key" if key == "OPENROUTER_API_KEY" else default
+            if key == "OPENROUTER_API_KEY" or (direct_key and key == "OPENAI_API_KEY"):
+                return "test-key"
+            return default
 
     with (
         patch.object(eval_module, "get_config", OpenRouterOnly),
-        patch.object(eval_module, "run_evals") as run_evals,
+        patch.object(
+            eval_module, "run_evals", side_effect=RuntimeError("stop before network")
+        ) as run_evals,
     ):
         result = CliRunner().invoke(eval_module.main, list(args))
 
-    run_evals.assert_not_called()
-    assert result.exit_code == 2
-    output = " ".join(result.output.split())
-    assert "OpenRouter models need --model openrouter/" in output
-    assert "OPENROUTER_API_KEY" not in output
+    run_evals.assert_called_once()
+    assert str(result.exception) == "stop before network"
+    configs = run_evals.call_args.args[1]
+    expected = (
+        [("openai/gpt-6-luna", fmt) for fmt in ("tool", "markdown", "xml")]
+        if direct_key
+        else [("openrouter/openai/gpt-4o-mini", "tool")]
+    )
+    assert [(config.model, config.tool_format) for config in configs] == expected
 
 
 def test_blank_anthropic_workflow_key_adds_no_default_models(

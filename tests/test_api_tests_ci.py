@@ -43,7 +43,7 @@ def test_dead_anthropic_key_does_not_skip_other_providers(
     probed = []
 
     def _no_network(*_args, **_kwargs):
-        import httpx
+        import httpx2 as httpx
 
         probed.append(True)
         raise anthropic.AuthenticationError(
