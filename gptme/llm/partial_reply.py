@@ -117,6 +117,11 @@ def attach_partial_reply(error: BaseException, message: Message | None) -> None:
     setattr(error, _PARTIAL_REPLY_ATTR, message)
 
 
+def pass_on_partial_reply(source: BaseException, target: BaseException) -> None:
+    """Move the unfinished reply along when ``target`` ends the turn instead."""
+    attach_partial_reply(target, getattr(source, _PARTIAL_REPLY_ATTR, None))
+
+
 def save_partial_reply(manager: LogManager, error: BaseException) -> Message | None:
     """Append the reply that ``error`` cut off, if any text of it was shown."""
     message: Message | None = getattr(error, _PARTIAL_REPLY_ATTR, None)
