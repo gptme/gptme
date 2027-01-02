@@ -1487,12 +1487,86 @@ def test_shortened_profile_on_an_old_prompt_is_replaced(tmp_path):
         'name = "custom"\ndescription = "test"\nsystem_prompt = "RULE"\n'
     )
 
+    plain = _run_cli(tmp_path, "edited", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    said = _said(plain)
+    assert "current instructions" in said
+    assert "--agent-profile custom" in said
+    assert "GPTME_AGENT_PROFILE" not in said
+
     replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
     assert replaced.returncode == 0, replaced.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
     context = _provider_context(tmp_path)
     assert "RULE" in context
     assert "PLUS" not in context
+
+
+@pytest.mark.slow
+def test_a_heading_inside_a_profile_is_not_an_edit(tmp_path):
+    """A heading in the instructions is part of the profile.
+
+    Repeating ``--agent-profile`` must not rebuild, or an unrecorded
+    ``--system`` would be dropped though the profile text did not change.
+    """
+    custom = "MY RULES stay"
+    text = "RULE\n\n# Details\n\nMORE"
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = """\n'
+        + text
+        + '\n"""\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "MORE" in _provider_context(tmp_path)
+    _drop_profile_record(tmp_path, everything=True)
+    generations = _generations(_log_rows(tmp_path))
+
+    again = _run_cli(tmp_path, "--agent-profile", "custom", "again", tools=None)
+    assert again.returncode == 0, again.stderr
+    assert _generations(_log_rows(tmp_path)) == generations
+    context = _provider_context(tmp_path)
+    assert custom in context
+    assert "MORE" in context
+    assert "did not record" not in _said(again)
+
+
+@pytest.mark.slow
+def test_clearing_a_profile_on_an_old_prompt_replaces_it(tmp_path):
+    """``--agent-profile`` of the saved name drops instructions that were removed.
+
+    An empty ``system_prompt`` is a change. The old section would otherwise
+    stay in the unmarked prompt.
+    """
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    profile.write_text(
+        'name = "custom"\ndescription = "test"\nsystem_prompt = "OLD-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    profile.write_text('name = "custom"\ndescription = "test"\nsystem_prompt = ""\n')
+
+    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    assert "OLD-RULES" not in _provider_context(tmp_path)
 
 
 def test_profile_warning_is_not_repeated_when_the_message_is_already_there(

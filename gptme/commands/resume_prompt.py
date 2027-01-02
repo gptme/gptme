@@ -536,34 +536,34 @@ def _edited_profile_left_in_unstamped_prompt(
     from ..profiles import get_profile  # fmt: skip
 
     profile = get_profile(name)
-    if profile is None or not profile.system_prompt:
+    if profile is None:
         return False
     if any("prompt_profile" in (m.metadata or {}) for m in log):
         return False
+    # Empty instructions are a real edit: the old section would otherwise stay.
+    current = profile.system_prompt or ""
     for msg in _leading_system_messages(log):
         if not isinstance(msg.content, str):
             continue
         body = _embedded_profile_body(msg.content, name)
-        if body is not None and body != profile.system_prompt:
+        if body is not None and body != current:
             return True
     return False
 
 
 def _embedded_profile_body(content: str, name: str) -> str | None:
-    """The text under this profile's header, through the next joined section.
+    """The text under this profile's header, to the end of ``content``.
 
-    A shorter edit is still contained in the old section, so checking whether
-    the new text occurs anywhere in the message would miss it.
+    The profile section is the last part of the core prompt. A heading inside
+    the instructions is part of them: cutting there would make an unchanged
+    profile look edited. A shorter edit is still contained in the old text, so
+    checking whether the new text occurs anywhere in the message would miss it.
     """
     header = f"# Agent Profile: {name}\n\n"
     start = content.find(header)
     if start < 0:
         return None
-    rest = content[start + len(header) :]
-    cut = rest.find("\n\n# ")
-    if cut >= 0:
-        rest = rest[:cut]
-    return rest
+    return content[start + len(header) :]
 
 
 def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str | None:
@@ -594,12 +594,9 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
     name = get_config()._cli_resume_saved_profile
     if not name:
         return None
-    # Already the text this run would send. A matching header is not enough:
-    # edited instructions start with the same "# Agent Profile:" line.
-    if any(
-        isinstance(m.content, str) and msg.content in m.content
-        for m in _leading_system_messages(log)
-    ):
+    # Already the text this run would send. A matching header is not enough,
+    # and neither is the new text being a prefix of a longer old section.
+    if _prompt_has_this_profile_text(log, msg):
         return None
     # An older resume may have added the profile as a message of its own, which
     # this one supersedes. That message's text missing from the prompt is not
@@ -635,6 +632,39 @@ def _leading_system_messages(msgs: "Iterable[Message]") -> "list[Message]":
             break
         leading.append(msg)
     return leading
+
+
+def _profile_message_parts(content: str) -> tuple[str, str] | None:
+    """``(name, body)`` of a ``# Agent Profile:`` message, if it is one."""
+    prefix = "# Agent Profile: "
+    if not content.startswith(prefix):
+        return None
+    name, sep, body = content[len(prefix) :].partition("\n\n")
+    if not sep or not name or "\n" in name:
+        return None
+    return name, body
+
+
+def _prompt_has_this_profile_text(log: "Iterable[Message]", msg: "Message") -> bool:
+    """Whether the leading prompt already holds exactly ``msg``'s instructions.
+
+    Containment is the wrong test: a shortened profile is a prefix of the old
+    section, and that is a case the warning exists for.
+    """
+    content = msg.content if isinstance(msg.content, str) else ""
+    if not content:
+        return False
+    leading = _leading_system_messages(log)
+    if any(isinstance(m.content, str) and m.content == content for m in leading):
+        return True
+    parsed = _profile_message_parts(content)
+    if parsed is None:
+        return False
+    name, body = parsed
+    return any(
+        isinstance(m.content, str) and _embedded_profile_body(m.content, name) == body
+        for m in leading
+    )
 
 
 def _leading_contains(
