@@ -892,7 +892,11 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_shell::init());
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
-        builder = builder.plugin(tauri_plugin_window_state::Builder::new().build());
+        builder = builder.plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(updater::window_state_flags())
+                .build(),
+        );
     }
 
     builder

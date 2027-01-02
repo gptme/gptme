@@ -25,6 +25,9 @@ interface UpdateProgressPayload {
   total: number | null;
 }
 
+/** How long nothing may run before "When I'm done" restarts the app. */
+const IDLE_BEFORE_RESTART_MS = 2000;
+
 const RELEASES_URL = 'https://github.com/gptme/gptme/releases/latest';
 
 export const UpdateBanner: FC = () => {
@@ -37,11 +40,13 @@ export const UpdateBanner: FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
-  // Track whether any conversation currently has a running turn/command.
-  const anyWorkRunning = use$(() => {
-    const all = conversations$.get();
-    for (const conv of all.values()) {
-      if (isTurnRunning(conv)) return true;
+  // A turn that waits for an approval or an answer isn't done either: a restart
+  // would end it just when it asks.
+  const anyWorkOpen = use$(() => {
+    for (const conv of conversations$.get().values()) {
+      const waits =
+        !!conv.pendingTool || !!conv.pendingElicitation || !!conv.announcedTools?.length;
+      if (waits || isTurnRunning(conv)) return true;
     }
     return false;
   });
@@ -80,10 +85,11 @@ export const UpdateBanner: FC = () => {
   // If the user chose "When I'm done", restart automatically once work finishes.
   useEffect(() => {
     if (!isDesktopTauri || !restartWhenDone || !readyVersion) return;
-    if (!anyWorkRunning) {
-      void restart();
-    }
-  }, [isDesktopTauri, restartWhenDone, readyVersion, anyWorkRunning]);
+    if (anyWorkOpen) return;
+    // A queued message starts its turn right after the last one ended.
+    const timer = setTimeout(() => void restart(), IDLE_BEFORE_RESTART_MS);
+    return () => clearTimeout(timer);
+  }, [isDesktopTauri, restartWhenDone, readyVersion, anyWorkOpen]);
 
   // Fetch initial update status and subscribe to Rust updater events.
   useEffect(() => {
@@ -105,6 +111,7 @@ export const UpdateBanner: FC = () => {
       listenTauri<string>('gptme-update-ready', (version) => {
         if (!active) return;
         setDownloading(false);
+        setError(null);
         setReadyVersion(version);
         // "Check for updates" sends it again after the panel was closed.
         setDismissed(false);
@@ -208,7 +215,7 @@ export const UpdateBanner: FC = () => {
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  if (anyWorkRunning) {
+                  if (anyWorkOpen) {
                     setRestartWhenDone(true);
                   } else {
                     setDismissed(true);

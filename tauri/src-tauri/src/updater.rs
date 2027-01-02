@@ -348,9 +348,18 @@ pub(crate) async fn restart_app(
     log::info!("Restarting app to apply update");
     if let Some((update, bytes)) = state.staged.lock().await.as_ref() {
         // Does not return on success: the installer starts the new version.
-        return update.install(bytes).map_err(|e| {
-            format_install_error(&update.version, &e.to_string(), has_privilege_helper())
-        });
+        let Err(e) = update.install(bytes) else {
+            return Ok(());
+        };
+        // The server was stopped for the installer, but the app stays open.
+        if let Err(e) = crate::start_server(app.state()).await {
+            log::error!("Could not start the server again: {}", e);
+        }
+        return Err(format_install_error(
+            &update.version,
+            &e.to_string(),
+            has_privilege_helper(),
+        ));
     }
     prepare_exit(&app);
     app.restart();
@@ -377,11 +386,38 @@ pub(crate) fn install_staged_on_close(app: &tauri::AppHandle) {
 /// Stop the server and keep the window's place before the process is replaced.
 #[cfg(desktop)]
 fn prepare_exit(app: &tauri::AppHandle) {
-    use tauri_plugin_window_state::{AppHandleExt, StateFlags};
-    if let Err(e) = app.save_window_state(StateFlags::all()) {
+    use tauri_plugin_window_state::AppHandleExt;
+    // On the main thread only: the plugin holds its lock while it asks that
+    // thread for the window's size, and a window being moved waits there for
+    // the same lock. Called on the main thread, this runs at once.
+    let (done, saved) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = done.send(handle.save_window_state(window_state_flags()));
+    });
+    if let Ok(Err(e)) = saved.recv() {
         log::warn!("Could not save the window state: {}", e);
     }
     crate::cleanup_server_process(app);
+}
+
+/// What is kept of the window between two starts.
+#[cfg(desktop)]
+pub(crate) fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    let set = |name| std::env::var(name).unwrap_or_default();
+    if cfg!(target_os = "linux") && draws_own_frame(&set("WAYLAND_DISPLAY"), &set("GDK_BACKEND")) {
+        return StateFlags::all() - StateFlags::SIZE;
+    }
+    StateFlags::all()
+}
+
+/// On Wayland GTK may draw the title bar itself. The size that is saved then
+/// includes it and the size that is restored does not, so the window would
+/// grow at every start.
+#[cfg(desktop)]
+fn draws_own_frame(wayland_display: &str, gdk_backend: &str) -> bool {
+    !wayland_display.is_empty() && !gdk_backend.starts_with("x11")
 }
 
 #[cfg(not(desktop))]
@@ -425,6 +461,15 @@ mod tests {
         assert!(InstallGuard::acquire(&flag).is_none());
         drop(first);
         assert!(InstallGuard::acquire(&flag).is_some());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn the_size_is_not_kept_where_gtk_draws_the_frame() {
+        assert!(draws_own_frame("wayland-0", ""));
+        assert!(draws_own_frame("wayland-0", "wayland,x11"));
+        assert!(!draws_own_frame("wayland-0", "x11"));
+        assert!(!draws_own_frame("", ""));
     }
 
     #[test]

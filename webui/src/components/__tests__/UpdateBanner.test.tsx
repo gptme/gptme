@@ -158,6 +158,73 @@ describe('UpdateBanner', () => {
     expect(calls[3]).toBe('get_update_status');
   });
 
+  it('restarts by itself only when no chat runs, waits for the user or goes on', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'listenTauri').mockResolvedValue(() => {});
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: null,
+      ready_version: '0.41.0',
+    });
+    const chat = (state: Partial<ConversationState>) =>
+      act(() => conversations$.set(new Map([['chat', state as ConversationState]])));
+    chat({ isGenerating: true });
+    render(<UpdateBanner />);
+    fireEvent.click(await screen.findByRole('button', { name: "When I'm done" }));
+
+    jest.useFakeTimers();
+    try {
+      const waiting = {
+        pendingTool: {} as ConversationState['pendingTool'],
+        pendingElicitation: {} as ConversationState['pendingElicitation'],
+        announcedTools: [{}] as ConversationState['announcedTools'],
+      };
+      for (const [key, value] of Object.entries(waiting)) {
+        chat({ isGenerating: false, [key]: value });
+        act(() => jest.advanceTimersByTime(60_000));
+        expect(invokeMock).not.toHaveBeenCalledWith('restart_app');
+      }
+      // A queued message starts the next turn a moment after the last one.
+      chat({ isGenerating: false });
+      act(() => jest.advanceTimersByTime(500));
+      chat({ isGenerating: true });
+      act(() => jest.advanceTimersByTime(60_000));
+      expect(invokeMock).not.toHaveBeenCalledWith('restart_app');
+
+      chat({ isGenerating: false });
+      act(() => jest.advanceTimersByTime(2_000));
+      expect(invokeMock).toHaveBeenCalledWith('restart_app');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('drops an old error when the update is ready after all', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockImplementation(async (cmd) => {
+      if (cmd === 'install_update') throw new Error('An update is already being installed.');
+      return {
+        current_version: '0.40.2',
+        available: { version: '0.41.0', current_version: '0.40.2', notes: '' },
+        ready_version: null,
+      };
+    });
+
+    render(<UpdateBanner />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Update' }));
+    expect(await screen.findByText('Update failed')).toBeInTheDocument();
+    act(() => listeners['gptme-update-ready']('0.41.0'));
+    expect(screen.queryByText('Update failed')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+  });
+
   it('offers the restart again after a failed one', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
