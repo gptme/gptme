@@ -682,7 +682,12 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
     head = git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     tip = git("rev-parse", "--verify", "--quiet", owned_ref, ok=(0, 1)).stdout.strip()
     # A renamed branch takes its reflog along. Without one, assume commits.
-    log = git("reflog", "show", "--format=%H", owned_ref).stdout.split() if tip else []
+    start_ref = owned_ref if tip else head_ref
+    log = (
+        git("reflog", "show", "--format=%H", start_ref).stdout.split()
+        if start_ref
+        else []
+    )
     on_owned = owned if tip and (not log or log[-1] != tip) else None
 
     # How HEAD got to this commit: only by checkouts means nothing was made there.
@@ -693,16 +698,46 @@ def _branch_with_work(worktree_path: Path, owned: str) -> str | None:
     )
     if only_visited or (log and log[-1] == head):
         return on_owned
-    if head_ref:
+    holder = head_ref or (
+        # Only branches: a tag or stash keeps the commits, but nobody is told of it.
+        git(
+            "for-each-ref",
+            "--count=1",
+            f"--contains={head}",
+            "--format=%(refname)",
+            "refs/heads",
+        ).stdout.strip()
+    )
+    if holder:
         # Two branches with work: both stay, and the one gptme made is named.
-        if tip and not contains(head, tip):
-            return on_owned or head_ref.removeprefix("refs/heads/")
-        return head_ref.removeprefix("refs/heads/")
-    if git("for-each-ref", "--count=1", f"--contains={head}").stdout:
-        return on_owned
+        if on_owned and not contains(head, tip):
+            return on_owned
+        return holder.removeprefix("refs/heads/")
     target = owned if not tip or contains(head, tip) else f"{owned}-detached"
     git("update-ref", f"refs/heads/{target}", head, tip if target == owned else "")
     return target
+
+
+def _is_merged(repo_path: Path, branch: str | None, into: str) -> bool:
+    """Return True if *into* has every commit of *branch*."""
+    try:
+        result = subprocess.run(
+            [
+                *git_inspect_cmd(),
+                "merge-base",
+                "--is-ancestor",
+                f"refs/heads/{branch}",
+                f"refs/heads/{into}",
+            ],
+            env=git_inspect_env(),
+            cwd=repo_path,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return result.returncode == 0
 
 
 def cleanup_worktree(
@@ -804,7 +839,10 @@ def cleanup_worktree(
             except OSError as e2:
                 logger.warning(f"Failed to remove worktree directory: {e2}")
 
-        if preserved_branch:
+        if preserved_branch and (
+            preserved_branch == branch_name
+            or not _is_merged(repo_path, branch_name, preserved_branch)
+        ):
             # Keep the branch — skip deletion so changes remain accessible.
             return preserved_branch
 
@@ -850,4 +888,4 @@ def cleanup_worktree(
         except OSError as e:
             logger.warning(f"Failed to remove worktree directory: {e}")
 
-    return None
+    return preserved_branch

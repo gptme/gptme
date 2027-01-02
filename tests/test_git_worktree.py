@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.tools.subagent.types import preserved_notice
 from gptme.util.git_worktree import (
     cleanup_worktree,
     create_worktree,
@@ -481,6 +482,9 @@ _COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work
         ("git checkout -q other", None),
         ("git checkout -q --detach other", None),
         ("git checkout -q -b feature", None),
+        ("git branch -m feature", None),
+        (f"git checkout -q --detach; {_COMMIT}; git tag done", "sub"),
+        (f"git checkout -q -b feature; {_COMMIT}; git checkout -q --detach", "feature"),
     ],
     ids=[
         "own-branch",
@@ -492,6 +496,9 @@ _COMMIT = "echo work > new.py; git add new.py; git commit -q --no-verify -m work
         "visit",
         "visit-detached",
         "empty-branch",
+        "renamed-empty",
+        "detached-and-tagged",
+        "own-branch-then-detached",
     ],
 )
 def test_cleanup_names_the_branch_that_has_the_commits(
@@ -520,6 +527,9 @@ def test_cleanup_names_the_branch_that_has_the_commits(
     assert not wt.exists()
     reachable = git(git_repo, "log", "--branches", "--format=%H %s").splitlines()
     assert made <= set(reachable)
+    branches = git(git_repo, "branch", "--format=%(refname:short)").splitlines()
+    # The branch gptme made goes, unless it has commits that no other branch has.
+    assert ("sub" in branches) == (expected in ("sub", "sub-detached"))
     if expected:
         names = git(git_repo, "ls-tree", "--name-only", expected).splitlines()
         assert {"new.py", "b.py"} & set(names)
@@ -537,6 +547,7 @@ def test_cleanup_keeps_the_folder_when_commits_cannot_be_saved(
 
     assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == str(wt)
     assert (wt / "new.py").exists()
+    assert "git merge" not in preserved_notice(str(wt))
 
     lock.unlink()
     assert cleanup_worktree(wt, git_repo, keep_branch_if_changed=True) == "sub"
