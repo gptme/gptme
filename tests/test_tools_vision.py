@@ -232,17 +232,21 @@ class TestViewImageModes:
         assert grey.getpixel((size // 4, size // 2)) == pytest.approx(0x20, abs=3)
         assert grey.getpixel((size * 3 // 4, size // 2)) == pytest.approx(0x80, abs=3)
 
-    def test_32bit_picture_with_small_values_is_not_darkened(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("mode", ["I", "I;16"])
+    @pytest.mark.parametrize(
+        ("value", "shown"), [(200, 200), (300, 150), (4000, 250), (60000, 234)]
+    )
+    def test_deep_greyscale_is_neither_black_nor_clipped(
+        self, tmp_path: Path, mode: str, value: int, shown: int
     ) -> None:
-        source = tmp_path / "labels.tif"
-        Image.new("I", (100, 100), 200).save(source)
+        source = tmp_path / "counts.tif"
+        Image.new(mode, (100, 100), value).save(source)
 
         output = view_image(source).files[0]
 
         assert isinstance(output, Path)
         with Image.open(output) as attached:
-            assert attached.convert("L").getpixel((50, 50)) == 200
+            assert attached.convert("L").getpixel((50, 50)) == shown
 
     def test_palette_alpha_survives_normalizing(self, tmp_path: Path) -> None:
         """A misnamed palette PNG is re-encoded and must stay see-through."""

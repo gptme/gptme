@@ -9,16 +9,16 @@ if TYPE_CHECKING:
 
 
 def to_8bit_grey(image: Image.Image) -> Image.Image:
-    """Scale 16-bit greyscale (scans) to 8 bits; other pictures stay as they are.
+    """Scale greyscale of more than 8 bits (scans) to 8; leave other pictures alone.
 
     Pillow's ``convert()`` clips those values instead, which gives plain white.
     """
-    # Older Pillow versions open a 16-bit PNG as "I", which also holds small values.
-    if image.mode.startswith("I;") or (
-        image.mode == "I" and image.getextrema()[1] > 255  # type: ignore[operator]
-    ):
-        return image.point(lambda value: value * (1 / 256)).convert("L")
-    return image
+    if not image.mode.startswith("I"):
+        return image
+    brightest = int(image.getextrema()[1])  # type: ignore[arg-type]
+    # By the bits in use: 12-bit data in a 16-bit file would come out black.
+    scale = 2.0 ** -max(0, brightest.bit_length() - 8)
+    return image.point(lambda value: value * scale).convert("L")
 
 
 def on_white(image: Image.Image) -> Image.Image:
