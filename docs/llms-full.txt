@@ -24144,7 +24144,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 428,625 source lines · 689,643 test lines · generated 2027-01-02T13:31:16+00:00
+Profile: **monorepo** · 429,014 source lines · 690,075 test lines · generated 2027-01-02T13:38:32+00:00
 
 Counts exclude prose and configuration files.
 
@@ -24155,8 +24155,8 @@ Counts exclude prose and configuration files.
 | 7,471 | `gptme/tui/app.py` | Core | 102 |
 | 7,264 | `gptme/server/api_v2.py` | Server | 102 |
 | 5,275 | `gptme/tools/shell.py` | Tools | 60 |
-| 4,799 | `gptme/server/session_step.py` | Server | 105 |
-| 4,359 | `gptme/llm/llm_openai.py` | LLM | 81 |
+| 4,811 | `gptme/server/session_step.py` | Server | 106 |
+| 4,374 | `gptme/llm/llm_openai.py` | LLM | 82 |
 | 4,063 | `webui/src/utils/api.ts` | Web UI | 42 |
 | 3,974 | `gptme/logmanager/manager.py` | Core | 74 |
 | 3,374 | `gptme/tools/subagent/api.py` | Tools | 53 |
@@ -24170,8 +24170,8 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (58): `gptme/tui/app.py` (7,471), `gptme/server/api_v2.py` (7,264), `gptme/tools/shell.py` (5,275), `gptme/server/session_step.py` (4,799), `gptme/llm/llm_openai.py` (4,359), `webui/src/utils/api.ts` (4,063), `gptme/logmanager/manager.py` (3,974), `gptme/tools/subagent/api.py` (3,374), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (3,049), `gptme/cli/doctor.py` (2,874), `gptme/tools/shell_background.py` (2,832), `gptme/tools/subagent/execution.py` (2,763), `gptme/cli/util.py` (2,516), `gptme/llm/llm_anthropic.py` (2,379), `gptme/cli/cmd_computer.py` (2,204), `gptme/util/gh.py` (1,998), `gptme/codeblock.py` (1,997), `gptme/config/user.py` (1,996), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/tools/base.py` (1,992), `tauri/src-tauri/src/lib.rs` (1,989), `webui/src/hooks/useConversation.ts` (1,983), `gptme/guards/_secret_reach.py` (1,966), `gptme/guards/_credential_output.py` (1,960), `gptme/server/api_v2_sessions.py` (1,950), `webui/src/components/ConversationContent.tsx` (1,949), `gptme/util/documents.py` (1,948), `gptme/util/context.py` (1,931), `gptme/tools/mcp_adapter.py` (1,918), `gptme/tools/autocompact/resume.py` (1,916), `webui/src/components/ChatInput.tsx` (1,916), `gptme/cli/main.py` (1,909), `gptme/mcp/client.py` (1,903), `gptme/tools/__init__.py` (1,893), `gptme/chat.py` (1,873), `gptme/tools/watch.py` (1,870), `gptme/server/session_models.py` (1,859), `gptme/tools/python.py` (1,776), `gptme/server/openapi_docs.py` (1,774), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/llm/__init__.py` (1,734), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/convert.py` (1,667), `gptme/hooks/guardrails.py` (1,662), `gptme/tools/gh.py` (1,655), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/tools/chats.py` (1,554), `gptme/eval/leaderboard.py` (1,538), `gptme/mcp/oauth.py` (1,515), `gptme/util/review.py` (1,514), `gptme/message.py` (1,509), `gptme/tools/complete.py` (1,509)
-- **≥ 3,000 lines** (10): `gptme/tui/app.py` (7,471), `gptme/server/api_v2.py` (7,264), `gptme/tools/shell.py` (5,275), `gptme/server/session_step.py` (4,799), `gptme/llm/llm_openai.py` (4,359), `webui/src/utils/api.ts` (4,063), `gptme/logmanager/manager.py` (3,974), `gptme/tools/subagent/api.py` (3,374), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (3,049)
+- **≥ 1,500 lines** (58): `gptme/tui/app.py` (7,471), `gptme/server/api_v2.py` (7,264), `gptme/tools/shell.py` (5,275), `gptme/server/session_step.py` (4,811), `gptme/llm/llm_openai.py` (4,374), `webui/src/utils/api.ts` (4,063), `gptme/logmanager/manager.py` (3,974), `gptme/tools/subagent/api.py` (3,374), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (3,049), `gptme/cli/doctor.py` (2,874), `gptme/tools/shell_background.py` (2,832), `gptme/tools/subagent/execution.py` (2,763), `gptme/cli/util.py` (2,516), `gptme/llm/llm_anthropic.py` (2,379), `gptme/cli/cmd_computer.py` (2,204), `gptme/util/gh.py` (1,998), `gptme/codeblock.py` (1,997), `gptme/config/user.py` (1,996), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,994), `gptme/tools/base.py` (1,992), `tauri/src-tauri/src/lib.rs` (1,989), `webui/src/hooks/useConversation.ts` (1,983), `gptme/guards/_secret_reach.py` (1,966), `gptme/guards/_credential_output.py` (1,960), `gptme/server/api_v2_sessions.py` (1,950), `webui/src/components/ConversationContent.tsx` (1,949), `gptme/util/documents.py` (1,948), `gptme/util/context.py` (1,931), `gptme/tools/mcp_adapter.py` (1,918), `gptme/tools/autocompact/resume.py` (1,916), `webui/src/components/ChatInput.tsx` (1,916), `gptme/cli/main.py` (1,909), `gptme/mcp/client.py` (1,903), `gptme/tools/__init__.py` (1,893), `gptme/chat.py` (1,873), `gptme/tools/watch.py` (1,870), `gptme/server/session_models.py` (1,859), `gptme/tools/python.py` (1,776), `gptme/server/openapi_docs.py` (1,774), `gptme/tools/browser.py` (1,761), `gptme/hooks/workspace_agents.py` (1,751), `gptme/llm/__init__.py` (1,745), `webui/src/components/SetupWizard.tsx` (1,710), `gptme/tools/shell_selfkill.py` (1,676), `gptme/tools/convert.py` (1,667), `gptme/hooks/guardrails.py` (1,662), `gptme/tools/gh.py` (1,655), `gptme/tools/_browser_playwright.py` (1,654), `gptme/tools/subagent/batch.py` (1,608), `gptme/tools/shell_validation.py` (1,590), `gptme/tools/chats.py` (1,554), `gptme/eval/leaderboard.py` (1,538), `gptme/mcp/oauth.py` (1,515), `gptme/util/review.py` (1,514), `gptme/message.py` (1,509), `gptme/tools/complete.py` (1,509)
+- **≥ 3,000 lines** (10): `gptme/tui/app.py` (7,471), `gptme/server/api_v2.py` (7,264), `gptme/tools/shell.py` (5,275), `gptme/server/session_step.py` (4,811), `gptme/llm/llm_openai.py` (4,374), `webui/src/utils/api.ts` (4,063), `gptme/logmanager/manager.py` (3,974), `gptme/tools/subagent/api.py` (3,374), `gptme/tools/computer.py` (3,099), `gptme/acp/agent.py` (3,049)
 
 # Hotspots (size × churn)
 
@@ -24179,9 +24179,9 @@ Counts exclude prose and configuration files.
 |---:|---:|---:|---|
 | 75822 | 7,471 | 102 | `gptme/tui/app.py` |
 | 73722 | 7,264 | 102 | `gptme/server/api_v2.py` |
-| 49409 | 4,799 | 105 | `gptme/server/session_step.py` |
+| 49765 | 4,811 | 106 | `gptme/server/session_step.py` |
 | 41199 | 5,275 | 60 | `gptme/tools/shell.py` |
-| 39472 | 4,359 | 81 | `gptme/llm/llm_openai.py` |
+| 39849 | 4,374 | 82 | `gptme/llm/llm_openai.py` |
 | 34416 | 3,974 | 74 | `gptme/logmanager/manager.py` |
 | 26643 | 4,063 | 42 | `webui/src/utils/api.ts` |
 | 24794 | 3,374 | 53 | `gptme/tools/subagent/api.py` |
@@ -24200,15 +24200,15 @@ Counts exclude prose and configuration files.
 | Core | 167,493 | 12,096 | 7% | 2027-01-02 |
 | Tools | 75,264 | 0 | 0% | 2027-01-02 |
 | Web UI | 71,028 | 84,130 | 54% | 2027-01-02 |
-| Server | 35,347 | 0 | 0% | 2027-01-02 |
+| Server | 35,359 | 0 | 0% | 2027-01-02 |
 | Eval | 33,786 | 153 | 0% | 2027-01-02 |
-| LLM | 22,177 | 0 | 0% | 2027-01-02 |
+| LLM | 22,554 | 0 | 0% | 2027-01-02 |
 | scripts | 15,067 | 0 | 0% | 2027-01-02 |
 | Desktop | 4,166 | 267 | 6% | 2026-12-31 |
 | site | 3,467 | 433 | 11% | 2027-01-01 |
 | docs | 742 | 0 | 0% | 2027-01-02 |
 | .github | 88 | 0 | 0% | 2027-01-02 |
-| Tests | 0 | 592,564 | 100% | 2027-01-02 |
+| Tests | 0 | 592,996 | 100% | 2027-01-02 |
 
 # Trend (weekly git samples)
 
@@ -24221,7 +24221,7 @@ Counts exclude prose and configuration files.
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
 | 2026-W52 | 38b893ea56 | 401,373 | 622,740 | `gptme/server/api_v2.py` (6,983) |
-| 2026-W53 | e4e06f3965 | 428,625 | 689,643 | `gptme/tui/app.py` (7,471) |
+| 2026-W53 | 9fc3290a60 | 429,014 | 690,075 | `gptme/tui/app.py` (7,471) |
 
 
    :parser: myst_parser.parsers.docutils_
