@@ -376,7 +376,15 @@ def _scaffold_project(
     if github_toml.is_file() and not (target / "gptme.toml").exists():
         # gptme reads this one only while there is none in the root, so a root
         # file would shadow the project's config instead of replacing it.
-        _create_file(github_toml, gptme_toml, target=target, overwrite=overwrite)
+        _create_file(
+            github_toml,
+            # Prompt files are looked up from the project root.
+            gptme_toml.replace('"gptme.toml"', '".github/gptme.toml"'),
+            target=target,
+            # A linked .github is shared with other projects: keep its config.
+            overwrite=overwrite
+            and not _find_obstacle(github_toml.parent, target=target),
+        )
     else:
         _create_file(
             target / "gptme.toml", gptme_toml, target=target, overwrite=overwrite

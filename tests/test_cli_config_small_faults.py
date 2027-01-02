@@ -72,10 +72,28 @@ def test_init_keeps_a_config_in_dot_github(tmp_path: Path, force: list[str]):
     if force:
         # --force overwrites the project's config in place.
         assert "Created .github/gptme.toml" in result.stdout
-        assert "MARKER" not in project_config.read_text()
+        text = project_config.read_text()
+        assert "MARKER" not in text
+        for name in tomlkit.parse(text)["prompt"]["files"]:
+            assert (repo / name).is_file(), name
     else:
         assert "Kept .github/gptme.toml" in result.stdout
         assert "MARKER" in project_config.read_text()
+
+
+def test_init_force_keeps_the_config_in_a_linked_dot_github(tmp_path: Path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "gptme.toml").write_text('prompt = "MARKER"\n')
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".github").symlink_to(shared)
+    result = _run(tmp_path, "gptme-init", "--force", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert "Kept .github/gptme.toml" in result.stdout
+    assert "MARKER" in (shared / "gptme.toml").read_text()
+    assert not (repo / "gptme.toml").exists()
+    assert (repo / "AGENTS.md").is_file()
 
 
 def test_server_reports_a_config_typo_in_one_line(tmp_path: Path):
