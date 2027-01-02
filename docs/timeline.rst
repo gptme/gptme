@@ -57,6 +57,11 @@ Unreleased
 
 December
 
+- v0.41.3 (2026-12-31)
+
+  - The web UI shows which lines change before gptme saves over a file; after an "n" in the terminal gptme stops and waits
+  - Text files in Windows-1252 and UTF-16 can be read; gptme asks before a shell command reads more kinds of login files
+
 - v0.41.2 (2026-12-29)
 
   - Pictures and scanned documents reach the model with a ChatGPT sign-in; text piped into gptme is no longer cut off at a pause
