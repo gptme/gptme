@@ -591,14 +591,21 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
 
     keys = {key for e in errors for key in keys_for(getattr(e, PROVIDER_ATTR, ""), e)}
 
+    long_keys = {k for k in keys if len(k) > 3}
     original = traceback.format_exception(error)
     parts = list(original)
     for i, part in enumerate(parts):
         if not _PYTHON_TEXT.match(part):
             # Odd indices are the type names the split keeps; the rest is message.
             pieces = type_name.split(part)
-            parts[i] = "".join(
+            kept = "".join(
                 p if n % 2 else redact_keys_in_prose(p, keys)
                 for n, p in enumerate(pieces)
+            )
+            # A key can run across a piece Python wrote, and no piece has all of it.
+            parts[i] = (
+                kept
+                if redact_keys(kept, long_keys) == kept
+                else redact_keys_in_prose(part, keys)
             )
     return "".join(parts) if parts != original else None

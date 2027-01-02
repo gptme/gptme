@@ -273,6 +273,7 @@ def test_checking_a_key_hides_it_only_in_the_words_of_the_provider(monkeypatch):
 def unsendable_openrouter_key(monkeypatch):
     """A line break in the key: requests quotes the whole header."""
     monkeypatch.setenv("OPENROUTER_API_KEY", f"{KEY}\n{KEY}")
+    monkeypatch.delenv("GPTME_OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     llm_openai.get_available_models.cache_clear()
     llm_openai.forget_catalog_failure()
@@ -320,3 +321,15 @@ def test_key_in_a_message_that_ends_like_a_group_is_taken_out():
     assert key not in text
     assert "refused ([REDACTED] sub-exceptions)" in text
     assert "ExceptionGroup: two (1 sub-exception)\n" in text
+
+
+def test_key_that_spans_a_group_count_is_taken_out():
+    """A key can end with the text that Python writes after a group's message."""
+    key = "sk-secret (1 sub-exception)"
+    error = _server_answer(key)
+    error.args = (f"refused {key}",)
+    text = traceback_without_sent_keys(ExceptionGroup("two", [error]))
+
+    assert text
+    assert "sk-secret" not in text
+    assert "refused [REDACTED]\n" in text
