@@ -19,7 +19,7 @@ from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.context import md_codeblock
-from ..util.file_write import write_text_preserving_original
+from ..util.file_write import restore_line_endings, write_text_preserving_original
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -29,7 +29,6 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    file_newline,
     get_path,
     read_text_lf,
 )
@@ -587,13 +586,13 @@ def execute_patch_impl(
             )
 
         # Write the patched content, keeping the file's line endings
-        newline = file_newline(path)  # before open() truncates the file
+        original_bytes = path.read_bytes()
         # Re-check before the write: the read above is fast but not atomic with this write.
         if path.exists() and not path.is_file():
             raise ValueError(f"Cannot patch non-regular file `{path}`")
         # The replacement was normalized to LF in Patch.apply(); the file's own
-        # lone CRs stay as content. Python's newline= then applies the target
-        # ending exactly once (\n→\r\n for CRLF files, no-op for LF).
+        # lone CRs stay as content. restore_line_endings() then applies each
+        # line's own ending exactly once.
         text = patched_content
         # Validate UTF-8 before staging the replacement.
         text.encode("utf-8")
@@ -608,7 +607,9 @@ def execute_patch_impl(
             content=text,
         )
 
-        write_text_preserving_original(path, text, newline=newline)
+        write_text_preserving_original(
+            path, restore_line_endings(original_bytes, text), newline=""
+        )
 
         # file.patch.post: only after a successful write (as for file.save.post).
         yield from trigger_hook(

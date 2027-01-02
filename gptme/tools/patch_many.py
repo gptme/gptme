@@ -19,6 +19,7 @@ from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import file_history
 from ..util.ask_execute import execute_with_confirmation
+from ..util.file_write import restore_line_endings
 from ..util.workspace import (
     check_not_conversation_config,
     current_workspace,
@@ -410,7 +411,6 @@ def execute_patch_many_impl(
     current: dict[Path, str] = {}
     originals: dict[Path, bytes] = {}
     modes: dict[Path, int] = {}
-    newlines: dict[Path, str] = {}
     order: list[Path] = []
     hunks = 0
 
@@ -441,12 +441,6 @@ def execute_patch_many_impl(
                 # Only CRLF is normalized; a lone "\r" inside a line is content.
                 original = original_bytes.decode("utf-8").replace("\r\n", "\n")
                 modes[path] = stat.S_IMODE(info.st_mode)
-                crlf = original_bytes.count(b"\r\n")
-                newlines[path] = (
-                    "\r\n"
-                    if crlf and crlf >= original_bytes.count(b"\n") - crlf
-                    else "\n"
-                )
             except (UnicodeDecodeError, PermissionError, OSError) as e:
                 yield _aborted(
                     f"Atomic patch aborted: could not read `{path}`: {e}. No files were written."
@@ -490,9 +484,9 @@ def execute_patch_many_impl(
 
     # Patch replacements were normalized to LF in Patch.apply(); a file's own
     # lone "\r" characters are content and stay as they are.
-    # Preserve each file's on-disk newline style when encoding the replacement.
+    # Every line the patch left alone keeps its line ending on disk.
     contents = {
-        path: current[path].replace("\n", newlines[path]).encode("utf-8")
+        path: restore_line_endings(originals[path], current[path]).encode("utf-8")
         for path in order
     }
     # file.patch.pre/post fire per file, as for the single-file patch tool.

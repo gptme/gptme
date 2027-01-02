@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..message import Message
 from ..util.context import md_codeblock
-from ..util.file_write import write_text_preserving_original
+from ..util.file_write import restore_line_endings, write_text_preserving_original
 from ..util.git_cmd import GIT_CMD
 from ..util.text_encoding import keep_bom
 from ..util.workspace import check_not_conversation_config, resolve_in_workspace
@@ -61,7 +61,6 @@ from .base import (
     Parameter,
     ToolSpec,
     ToolUse,
-    file_newline,
     read_text_lf,
 )
 
@@ -1010,8 +1009,11 @@ def execute_hashline_edit(
     # hard-linked targets instead of silently splitting them from their aliases.
     # Expand LF to the target ending without stripping content CRs.
     try:
-        newline = file_newline(resolved)
-        write_text_preserving_original(resolved, updated, newline=newline)
+        write_text_preserving_original(
+            resolved,
+            restore_line_endings(resolved.read_bytes(), updated),
+            newline="",
+        )
     except (UnicodeEncodeError, ValueError, OSError) as e:
         yield Message("system", f"hashline_edit: write failed: {e}")
         return

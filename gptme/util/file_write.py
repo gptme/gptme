@@ -1,5 +1,6 @@
 """Publish a complete single-file replacement without truncating its original."""
 
+import difflib
 import errno
 import io
 import os
@@ -149,6 +150,54 @@ def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
     parent = path.parent.stat()
     gid = parent.st_gid if parent.st_mode & stat.S_ISGID else os.getegid()
     return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
+
+
+def restore_line_endings(original: bytes, text: str) -> str:
+    """Give ``text`` (LF only) the line endings of the file it was edited from.
+
+    Write the result with ``newline=""``. In a file that mixes CRLF and LF, each
+    line that the edit left alone keeps its own ending, a replaced line takes the
+    ending of the line it replaces, and an added one that of the line before it.
+    """
+    crlf = original.count(b"\r\n")
+    if not crlf:
+        return text
+    if crlf == original.count(b"\n"):
+        return text.replace("\n", "\r\n")
+
+    # The part after the last "\n" has no ending.
+    old = [line + "\n" for line in original.decode("utf-8").split("\n")[:-1]]
+    endings = ["\r\n" if line.endswith("\r\n") else "\n" for line in old]
+    old = [line.replace("\r\n", "\n") for line in old]
+    *new, tail = text.split("\n")
+    new = [line + "\n" for line in new]
+
+    # Most edits touch one place: compare only what lies between the equal ends.
+    shorter = min(len(old), len(new))
+    start = 0
+    while start < shorter and old[start] == new[start]:
+        start += 1
+    end = 0
+    while end < shorter - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    result = endings[:start]
+    changed = new[start : len(new) - end]
+    matcher = difflib.SequenceMatcher(
+        None,
+        old[start : len(old) - end],
+        changed,
+        # Exact, but quadratic when the same line is there thousands of times.
+        autojunk=len(changed) > 4000,
+    )
+    for _tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        kept = endings[start + i1 : start + i2][: j2 - j1]
+        before = (kept or result or endings[:1])[-1]
+        result += kept + [before] * (j2 - j1 - len(kept))
+    result += endings[len(endings) - end :]
+    return (
+        "".join(line[:-1] + ending for line, ending in zip(new, result, strict=True))
+        + tail
+    )
 
 
 def write_text_preserving_original(
