@@ -34,7 +34,8 @@ Tool restrictions are hard-enforced in the CLI (``--agent-profile``) and for
 subagents in thread mode: only the allowed tools are loaded, so the model can't
 call the others. ``read_only`` is enforced too: it drops the tools that can write
 (``save``, ``patch``, ``append``, ``shell``, ``ipython``, ``computer`` and others), even
-if the profile lists them. ``no_network`` is soft: it is expressed in the system
+if the profile lists them. It stays in force when you continue the conversation in the web
+UI, the TUI or an editor. ``no_network`` is soft: it is expressed in the system
 prompt, not enforced at the tool level.
 
 ``--tools`` changes the profile's tools for a session. ``--tools +chats`` adds to the
