@@ -148,8 +148,11 @@ A prompt made by 0.41.3 or earlier doesn't mark which part of it a profile added
 cannot take out those of the profile saved with the conversation: gptme warns,
 and ``--agent-profile NAME`` switches for good with a new prompt. Editing that
 saved profile and resuming without the variable leaves the old copy beside the
-current instructions; gptme warns about the older copy, and ``--agent-profile``
-of that profile replaces the prompt. Before 0.41.3
+current instructions; gptme warns about the older copy. Repeating the saved
+``--agent-profile`` alone keeps the unmarked prompt: a heading in user-authored
+``--system`` text cannot prove which text the profile added. To replace it, use
+``--agent-profile NAME --system full`` (also pass any custom ``--system``
+instructions you want to keep). Before 0.41.3
 a prompt didn't record a custom ``--system`` either. When another profile,
 ``--tools`` or a model with another tool format replaces such a prompt, gptme
 warns that custom instructions no longer reach the model. The old prompt stays

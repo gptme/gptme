@@ -396,17 +396,9 @@ def append_cli_resume_prompt(manager, *, model: str | None, tool_format: str) ->
         args.profile_given or config.chat.agent_profile,
         saved_profile=config._cli_resume_saved_profile,
     )
-    # Repeating the saved name is not itself a change. It is once that
-    # profile's instructions were edited and the unmarked prompt still holds
-    # the old copy: --agent-profile NAME is how the warning says to keep only
-    # the new ones. An environment profile must not take this path.
-    if (
-        not other_profile
-        and args.profile_given
-        and args.profile_given == config._cli_resume_saved_profile
-        and _edited_profile_left_in_unstamped_prompt(manager.log, args.profile_given)
-    ):
-        other_profile = True
+    # Repeating the saved name cannot establish that an unmarked prompt changed:
+    # a profile-like heading may belong to the user's unrecorded --system text.
+    # Replacing that prompt requires an explicit --system choice, not a guess.
     stale = _prompt_is_stale(manager.log, full_model, tool_format, fallback=fallback)
     incomplete = _prompt_generation_is_incomplete(manager.log)
     # -w or --agent-path: the prompt carries the old workspace's or agent's files.
@@ -522,35 +514,6 @@ def with_replaced_section(log: "Iterable[Message]", msg: "Message") -> "Message"
     return msg
 
 
-def _edited_profile_left_in_unstamped_prompt(
-    log: "Iterable[Message]", name: str
-) -> bool:
-    """Whether an unmarked prompt still holds an older copy of profile ``name``.
-
-    Unmarked means no ``prompt_profile``. A 0.41.3 prompt can still carry
-    ``prompt_tool_format``, and that stamp does not mark the section.
-    The current instructions differ from the section in the prompt, including
-    an edit that only shortens it. The header has to be there too: a prompt
-    that never held this profile is not edited.
-    """
-    from ..profiles import get_profile  # fmt: skip
-
-    profile = get_profile(name)
-    if profile is None:
-        return False
-    if any("prompt_profile" in (m.metadata or {}) for m in log):
-        return False
-    # Empty instructions are a real edit: the old section would otherwise stay.
-    current = profile.system_prompt or ""
-    for msg in _leading_system_messages(log):
-        if not isinstance(msg.content, str):
-            continue
-        body = _embedded_profile_body(msg.content, name)
-        if body is not None and body != current:
-            return True
-    return False
-
-
 def _embedded_profile_body(content: str, name: str) -> str | None:
     """The text under this profile's header, to the end of ``content``.
 
@@ -612,12 +575,8 @@ def _profile_left_in_old_prompt(log: "Iterable[Message]", msg: "Message") -> str
         ),
         None,
     )
-    if applied is not None and not _leading_contains(
-        log, applied.content, skip=applied
-    ):
-        header = f"# Agent Profile: {name}\n\n"
-        if not _leading_contains(log, header, skip=applied):
-            return None
+    if not _leading_contains(log, f"# Agent Profile: {name}\n\n", skip=applied):
+        return None
     profile = get_profile(name)
     if profile is not None and not profile.system_prompt:
         return None
@@ -767,8 +726,9 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
                     "holds the instructions of profile '%s', which gptme cannot take "
                     "out of it. This run gets those as well as the instructions of "
                     "GPTME_AGENT_PROFILE. To use only the new profile, resume with "
-                    "--agent-profile NAME: that saves it with the conversation and "
-                    "replaces the old prompt.",
+                    "--agent-profile NAME --system full: that saves it with the "
+                    "conversation and replaces the old prompt. Also pass any "
+                    "custom --system instructions you want to keep.",
                     kept,
                 )
             else:
@@ -777,7 +737,9 @@ def _apply_resume_msgs(manager: "LogManager", resume_msgs: "list[Message]") -> N
                     "holds the instructions of profile '%s', which gptme cannot take "
                     "out of it. Those are an older copy: this run also sends the "
                     "profile's current instructions. To use only the current ones, "
-                    "resume with --agent-profile %s.",
+                    "resume with --agent-profile %s --system full. This replaces "
+                    "the old prompt; also pass any custom --system instructions "
+                    "you want to keep.",
                     kept,
                     kept,
                 )

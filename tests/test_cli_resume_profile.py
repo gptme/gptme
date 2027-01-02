@@ -1323,7 +1323,7 @@ def test_edited_same_profile_on_an_old_prompt_warns(tmp_path):
     """Editing a profile's instructions and selecting it again with
     ``GPTME_AGENT_PROFILE`` still leaves the old text in an unmarked prompt.
     Same name is not a reason to stay quiet. The same text, unchanged, is.
-    ``--agent-profile`` of that name then replaces the old prompt."""
+    ``--agent-profile NAME --system full`` then replaces the old prompt."""
     profiles = tmp_path / "config" / "gptme" / "profiles"
     profiles.mkdir(parents=True)
     profile = profiles / "custom.toml"
@@ -1360,7 +1360,9 @@ def test_edited_same_profile_on_an_old_prompt_warns(tmp_path):
     assert "OLD-RULES" in context
     assert "NEW-RULES" in context
 
-    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
     assert replaced.returncode == 0, replaced.stderr
     assert "holds the instructions" not in _said(replaced)
     context = _provider_context(tmp_path)
@@ -1434,9 +1436,9 @@ def test_edited_profile_on_a_prompt_that_kept_its_tool_stamp_can_be_replaced(
 ):
     """A 0.41.3 prompt has ``prompt_tool_format`` and no profile stamp.
 
-    A plain resume after an edit says to use ``--agent-profile`` of that
-    name. That has to replace the prompt: the tool stamp is not the profile
-    stamp, and the old instructions would otherwise stay.
+    A plain resume after an edit names an explicit ``--system full`` choice.
+    The tool stamp does not establish profile ownership; repeating the saved
+    profile alone cannot safely replace an unmarked prompt.
     """
     profiles = tmp_path / "config" / "gptme" / "profiles"
     profiles.mkdir(parents=True)
@@ -1458,9 +1460,11 @@ def test_edited_profile_on_a_prompt_that_kept_its_tool_stamp_can_be_replaced(
 
     plain = _run_cli(tmp_path, "edited", tools=None)
     assert plain.returncode == 0, plain.stderr
-    assert "--agent-profile custom" in _said(plain)
+    assert "--agent-profile custom --system full" in _said(plain)
 
-    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
     assert replaced.returncode == 0, replaced.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
     context = _provider_context(tmp_path)
@@ -1470,8 +1474,7 @@ def test_edited_profile_on_a_prompt_that_kept_its_tool_stamp_can_be_replaced(
 
 @pytest.mark.slow
 def test_shortened_profile_on_an_old_prompt_is_replaced(tmp_path):
-    """A shorter edit is still inside the old section. ``--agent-profile`` of
-    that name replaces it, instead of leaving the deleted text in the prompt."""
+    """A shorter edit still warns; explicit prompt replacement removes it."""
     profiles = tmp_path / "config" / "gptme" / "profiles"
     profiles.mkdir(parents=True)
     profile = profiles / "custom.toml"
@@ -1493,8 +1496,11 @@ def test_shortened_profile_on_an_old_prompt_is_replaced(tmp_path):
     assert "current instructions" in said
     assert "--agent-profile custom" in said
     assert "GPTME_AGENT_PROFILE" not in said
+    assert "--agent-profile custom --system full" in said
 
-    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
     assert replaced.returncode == 0, replaced.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
     context = _provider_context(tmp_path)
@@ -1545,10 +1551,10 @@ def test_a_heading_inside_a_profile_is_not_an_edit(tmp_path):
 
 @pytest.mark.slow
 def test_clearing_a_profile_on_an_old_prompt_replaces_it(tmp_path):
-    """``--agent-profile`` of the saved name drops instructions that were removed.
+    """Clearing a profile needs explicit replacement of the unmarked prompt.
 
-    An empty ``system_prompt`` is a change. The old section would otherwise
-    stay in the unmarked prompt.
+    Empty current instructions do not prove an old heading was profile-owned.
+    Keep the old prompt on a same-name resume until --system is explicit.
     """
     profiles = tmp_path / "config" / "gptme" / "profiles"
     profiles.mkdir(parents=True)
@@ -1563,7 +1569,14 @@ def test_clearing_a_profile_on_an_old_prompt_replaces_it(tmp_path):
     _drop_profile_record(tmp_path, everything=True)
     profile.write_text('name = "custom"\ndescription = "test"\nsystem_prompt = ""\n')
 
-    replaced = _run_cli(tmp_path, "--agent-profile", "custom", "now", tools=None)
+    unchanged = _run_cli(tmp_path, "--agent-profile", "custom", "keep", tools=None)
+    assert unchanged.returncode == 0, unchanged.stderr
+    assert not _generations(_log_rows(tmp_path))
+    assert "OLD-RULES" in _provider_context(tmp_path)
+
+    replaced = _run_cli(
+        tmp_path, "--agent-profile", "custom", "--system", "full", "now", tools=None
+    )
     assert replaced.returncode == 0, replaced.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
     assert "OLD-RULES" not in _provider_context(tmp_path)
@@ -1593,7 +1606,7 @@ def test_profile_warning_is_not_repeated_when_the_message_is_already_there(
         [
             Message(
                 "system",
-                "You are in EXPLORER mode. The old prompt still holds this.",
+                "# Agent Profile: explorer\n\nYou are in EXPLORER mode.",
                 pinned=True,
                 hide=True,
             )
@@ -1636,3 +1649,122 @@ def test_no_custom_system_warning_without_an_old_prompt(tmp_path, caplog):
     append_cli_resume_prompt(manager, model=OPENAI, tool_format="tool")
     assert manager.log, "the format change still builds a prompt"
     assert "did not record" not in caplog.text
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["default", "custom"])
+@pytest.mark.parametrize("record", ["profile key missing", "no metadata"])
+def test_profile_heading_in_custom_system_does_not_trigger_a_rebuild(
+    tmp_path, name, record
+):
+    """The review's actual --system text is not proof of profile ownership."""
+    if name == "custom":
+        profiles = tmp_path / "config" / "gptme" / "profiles"
+        profiles.mkdir(parents=True)
+        (profiles / "custom.toml").write_text(
+            'name = "custom"\ndescription = "test"\nsystem_prompt = "PROFILE-RULES"\n'
+        )
+    custom = f"# Agent Profile: {name}\n\nMY RULES"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        custom,
+        "--agent-profile",
+        name,
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=record == "no metadata")
+    # The tool-format era did not always record --system either.
+    if record == "profile key missing":
+        path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+        rows = _log_rows(tmp_path)
+        for row in rows:
+            if row.get("metadata"):
+                row["metadata"].pop("prompt_args", None)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    generations = _generations(_log_rows(tmp_path))
+    saved = _saved(tmp_path / "logs" / "resume-fmt")
+    for args in (["--agent-profile", name], []):
+        again = _run_cli(tmp_path, *args, "again", tools=None)
+        assert again.returncode == 0, again.stderr
+        assert _generations(_log_rows(tmp_path)) == generations
+        assert custom in _provider_context(tmp_path)
+        assert _saved(tmp_path / "logs" / "resume-fmt") == saved
+        assert "did not record" not in _said(again)
+
+    replaced = _run_cli(
+        tmp_path,
+        "--agent-profile",
+        name,
+        "--system",
+        "full",
+        "--system",
+        custom,
+        "replace",
+        tools=None,
+    )
+    assert replaced.returncode == 0, replaced.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    for _ in range(2):
+        plain = _run_cli(tmp_path, "plain", tools=None)
+        assert plain.returncode == 0, plain.stderr
+        assert _provider_context(tmp_path).count("MY RULES") == 1
+        if name == "custom":
+            assert _provider_context(tmp_path).count("PROFILE-RULES") == 1
+        assert "holds the instructions" not in _said(plain)
+        assert "did not record" not in _said(plain)
+        assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("selection", ["saved", "environment"])
+def test_profile_that_was_empty_on_creation_does_not_warn_of_embedded_text(
+    tmp_path, selection
+):
+    """No old section exists, even if the saved profile has instructions today."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition)
+    (profiles / "other.toml").write_text(
+        'name = "other"\ndescription = "test"\nsystem_prompt = "OTHER-RULES"\n'
+    )
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "--system",
+        "MY RULES",
+        "--agent-profile",
+        "custom",
+        "hi",
+        tools=None,
+    )
+    assert first.returncode == 0, first.stderr
+    _drop_profile_record(tmp_path, everything=True)
+    assert "# Agent Profile: custom" not in _log_rows(tmp_path)[0]["content"]
+    profile.write_text(definition + 'system_prompt = "NEW-RULES"\n')
+    run = _run_cli(
+        tmp_path,
+        "again",
+        tools=None,
+        extra_env={"GPTME_AGENT_PROFILE": "other"}
+        if selection == "environment"
+        else None,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "holds the instructions" not in _said(run)
+    assert "older copy" not in _said(run)
+    context = (
+        _sent_during_last_run(tmp_path)
+        if selection == "environment"
+        else _provider_context(tmp_path)
+    )
+    assert "MY RULES" in context
+    assert ("OTHER-RULES" if selection == "environment" else "NEW-RULES") in context
+    assert not _generations(_log_rows(tmp_path))
