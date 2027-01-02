@@ -969,3 +969,51 @@ def test_removing_edited_profile_after_model_switch_leaves_no_suffix(tmp_path):
         context = _provider_context(tmp_path)
         assert "RULE" not in context
         assert "PLUS" not in context
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["edited", "tool file removed"])
+def test_leaving_a_changed_profile_keeps_its_tools_and_says_how_to_choose(
+    tmp_path, change
+):
+    """gptme#8269: tools that no longer match the profile are kept, never widened."""
+    tool_file = tmp_path / "mine.py"
+    tool_file.write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        'tool = ToolSpec(name="mine", desc="My tool")\n'
+    )
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    profile = profiles / "custom.toml"
+    definition = 'name = "custom"\ndescription = "test"\n'
+    profile.write_text(definition + f'tools = ["read", "{tool_file}"]\n')
+    first = _run_cli(
+        tmp_path, "-m", "mock/echo", "--agent-profile", "custom", "hi", tools=None
+    )
+    assert first.returncode == 0, first.stderr
+    logdir = tmp_path / "logs" / "resume-fmt"
+    kept = _saved(logdir)["tools"]
+    assert "## save" not in _provider_context(tmp_path)
+    if change == "edited":
+        profile.write_text(definition + 'tools = ["read", "chats"]\n')
+    else:
+        tool_file.unlink()
+
+    left = _run_cli(tmp_path, "--agent-profile", "default", "again", tools=None)
+    assert left.returncode == 0, left.stderr
+    assert "profile 'custom'" in left.stderr
+    assert "--tools" in left.stderr
+    assert _saved(logdir)["agent_profile"] == "default"
+    # Ownership is unresolved: the restriction stays, on this run and the next.
+    assert _saved(logdir)["tools"] == kept
+    assert "## save" not in _provider_context(tmp_path)
+    plain = _run_cli(tmp_path, "once more", tools=None)
+    assert plain.returncode == 0, plain.stderr
+    assert "profile 'custom'" not in plain.stderr
+    assert _saved(logdir)["tools"] == kept
+    assert "## save" not in _provider_context(tmp_path)
+
+    chosen = _run_cli(tmp_path, "now save", tools="read,save")
+    assert chosen.returncode == 0, chosen.stderr
+    assert _saved(logdir)["tools"] == ["read", "save"]
+    assert "## save" in _provider_context(tmp_path)

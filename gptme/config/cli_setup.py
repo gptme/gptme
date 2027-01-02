@@ -420,6 +420,21 @@ def setup_config_from_cli(
             )
             if left_profile_tools:
                 saved_profile_tool_spec = None
+            elif (
+                existing_chat_config.profile_tool_spec is not None
+                and saved_tools is not None
+            ):
+                # The profile was edited, a tool file is gone, or /tools load
+                # replaced the list: which tools it brought is unknown, and an
+                # explicit restriction is never widened on a guess.
+                logger.warning(
+                    "Keeping this conversation's tools (%s): they no longer match "
+                    "what profile %r defines, so gptme cannot tell which of them "
+                    "it brought. To change them, resume with --tools and the "
+                    "tools you want, e.g. --tools shell,read,save,patch",
+                    ", ".join(saved_tools) or "none",
+                    old_name,
+                )
     # TOOL_ALLOWLIST (env or [env]) is documented to accept the same syntax as
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
