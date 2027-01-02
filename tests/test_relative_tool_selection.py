@@ -451,14 +451,24 @@ def test_excluded_complete_stays_out_of_a_configured_list(tmp_path, monkeypatch,
     assert "complete" in (replaced.chat.tools or [])
 
 
-@pytest.mark.parametrize("configured", ["+save", "read,save"])
-def test_configured_list_rejects_nonliteral_exclusions(
-    tmp_path, monkeypatch, configured
+@pytest.mark.parametrize("configured", [None, "+save", "read,save"])
+@pytest.mark.parametrize(
+    ("flag", "message"),
+    [
+        ("-s*", "Exclusions must name tools exactly"),
+        ("+read-only", "cannot be combined with other tools"),
+    ],
+)
+def test_invalid_relative_flag_names_the_flag_not_the_setting(
+    tmp_path, monkeypatch, configured, flag, message
 ):
-    """The CLI rejects -s*; direct setup callers must not silently ignore it."""
-    monkeypatch.setenv("TOOL_ALLOWLIST", configured)
-    with pytest.raises(ValueError, match="Exclusions must name tools exactly"):
-        _setup(tmp_path, "-s*", True)
+    """Direct setup callers get the same literal exclusion contract as the CLI."""
+    if configured is not None:
+        monkeypatch.setenv("TOOL_ALLOWLIST", configured)
+    with pytest.raises(ValueError, match=message) as error:
+        _setup(tmp_path, flag, True)
+    assert f"tool selection {flag!r}" in str(error.value)
+    assert "TOOL_ALLOWLIST" not in str(error.value)
 
 
 @pytest.mark.parametrize("configured", ["s*,read", "read,-shell"])

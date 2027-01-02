@@ -32,6 +32,7 @@ from ..tools._allowlist import (
     matching_allowlist_tools,
     parse_tool_specs,
     relative_spec_additions,
+    relative_spec_exclusions,
     relative_tool_selector,
     tool_allowlist_deferral,
 )
@@ -260,6 +261,8 @@ def setup_config_from_cli(
     tools_for_this_run: bool = False,
     # True when a plain text answer ends a non-interactive run.
     stop_on_answer: bool = False,
+    # A profile supplies its own base, even for a command-line +x/-x override.
+    tools_from_profile: bool = False,
 ) -> Config:
     """
     Initialize and return a complete config from CLI arguments and workspace.
@@ -338,6 +341,25 @@ def setup_config_from_cli(
     # --tools ("+x", "-x", "none"), so parse it with the same parser. It still
     # ranks below the CLI flag and below a resumed conversation's tools.
     allowlist_spec = tool_allowlist
+    if allowlist_spec is not None and allowlist_spec.startswith(("+", "-")):
+        try:
+            if any(
+                any(char in name for char in "*?[")
+                for name in relative_spec_exclusions(allowlist_spec)
+            ):
+                raise ValueError("Exclusions must name tools exactly, not patterns")
+            # A preset is an exclusive selection, not an addition to any base.
+            if presets := [
+                name
+                for name in relative_spec_additions(allowlist_spec)
+                if name in TOOL_PRESETS
+            ]:
+                raise ValueError(
+                    f"Tool preset(s) {', '.join(presets)} "
+                    "cannot be combined with other tools"
+                )
+        except ValueError as e:
+            raise ValueError(f"Invalid tool selection {tool_allowlist!r}: {e}") from e
     if allowlist_spec is None and saved_tools is None:
         if tools_env := config.get_env("TOOL_ALLOWLIST"):
             if not any(token.strip() for token in tools_env.split(",")):
@@ -346,7 +368,12 @@ def setup_config_from_cli(
                 allowlist_spec = ""
             else:
                 allowlist_spec = _parse_tool_setting(tools_env)
-    elif allowlist_spec is not None and allowlist_spec.startswith(("+", "-")):
+    elif (
+        allowlist_spec is not None
+        and allowlist_spec.startswith(("+", "-"))
+        and not tools_for_this_run
+        and not tools_from_profile
+    ):
         # ``--tools=-x`` changes the configured tools, not the built-in defaults:
         # those would bring back tools that the setting leaves out.
         if tools_env := config.get_env("TOOL_ALLOWLIST"):
@@ -356,7 +383,10 @@ def setup_config_from_cli(
                     allowlist_spec, tools_env
                 )
             except ValueError as e:
-                raise ToolSettingError(f"TOOL_ALLOWLIST {tools_env!r}: {e}") from e
+                raise ToolSettingError(
+                    f"Cannot apply tool selection {tool_allowlist!r} to "
+                    f"TOOL_ALLOWLIST {tools_env!r}: {e}"
+                ) from e
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -575,6 +605,8 @@ def setup_config_from_cli(
         config.chat.exclude_complete = (
             excludes_complete(tool_allowlist) and persist_relative_spec is None
         )
+    # Capture this run's intent before restoring the saved one for later saves.
+    run_excludes_complete = config.chat.exclude_complete
     # Persist hint for later save() of this live object (auto-naming, etc.).
     # Underscore field is excluded from toml; disk ``tools`` remains the store.
     config.chat._relative_tool_spec = persist_relative_spec
@@ -605,10 +637,12 @@ def setup_config_from_cli(
     if existing_chat_config is not None and tools_for_this_run:
         # The environment limits this run only: a resumed conversation keeps
         # the tools it was saved with, relative spec included.
+        config.chat.exclude_complete = existing_chat_config.exclude_complete
         persist_chat = replace(
             persist_chat,
             tools=existing_chat_config.tools,
             implicit_watch=existing_chat_config.implicit_watch,
+            exclude_complete=existing_chat_config.exclude_complete,
             _relative_tool_spec=None,
         )
         # The live config is what later saves write from (``/tools load``
@@ -658,7 +692,7 @@ def setup_config_from_cli(
         answer_only = stop_on_answer and not tools
         # ``--tools=-complete`` counts after it was merged into TOOL_ALLOWLIST, too.
         if not answer_only and not (
-            excludes_complete(allowlist_spec) or config.chat.exclude_complete
+            excludes_complete(allowlist_spec) or run_excludes_complete
         ):
             tools = _add_noninteractive_complete(tools)
         # Only remove a default we actually recorded adding. Saved lists with

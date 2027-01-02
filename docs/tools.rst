@@ -201,7 +201,10 @@ composed and stored as one relative expression: ``TOOL_ALLOWLIST=-shell`` with
 ``--tools=+save`` saves ``-shell,+save``. On resume this excludes ``shell`` from
 the current defaults and adds ``save``, even without the setting or flag.
 An explicit ``--tools=-complete`` is also remembered when the result is an exact
-list, so a non-interactive resume does not add ``complete`` back.
+list, so a non-interactive resume does not add ``complete`` back. A run-only
+``GPTME_TOOL_ALLOWLIST`` override does not change this saved intent. Agent
+profiles supply their own starting list; their relative selectors, and relative
+``GPTME_TOOL_ALLOWLIST`` values, do not compose with ``TOOL_ALLOWLIST``.
 
 Otherwise, relative selections (``+tool`` / ``-tool``) are stored as that
 expression and re-resolved against the current default toolset when the

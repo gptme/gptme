@@ -604,6 +604,110 @@ def test_cli_env_relative_tools_do_not_replace_a_saved_relative_selection(tmp_pa
     assert _saved(logdir)["tools"] == saved
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("exclude_complete", [False, True])
+@pytest.mark.parametrize("override", ["read", "-complete"])
+@pytest.mark.parametrize("source", ["tools", "profile"])
+def test_cli_run_only_tools_preserve_complete_intent(
+    tmp_path: Path, exclude_complete: bool, override: str, source: str
+) -> None:
+    """An environment-limited restart cannot change the next plain restart."""
+    logdir = tmp_path / "logs" / "resume-fmt"
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        "hi",
+        tools="-complete" if exclude_complete else "+read",
+        extra_env={"TOOL_ALLOWLIST": "read,save"},
+    )
+    assert first.returncode == 0, first.stderr
+    saved = _saved(logdir)
+    assert saved.get("exclude_complete", False) == exclude_complete
+
+    env = {"GPTME_TOOL_ALLOWLIST": override}
+    if source == "profile":
+        profiles = tmp_path / "config" / "gptme" / "profiles"
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / "run-only.toml").write_text(
+            'name = "run-only"\ndescription = "CLI regression"\n'
+            f"tools = {json.dumps([override])}\n"
+        )
+        env = {"GPTME_AGENT_PROFILE": "run-only"}
+    call = "run:\nDone.\n```complete\n\n```"
+    second = _run_cli(tmp_path, call, tools=None, extra_env=env)
+    assert second.returncode == 0, second.stderr
+    assert _saved(logdir)["tools"] == saved["tools"]
+    assert _saved(logdir).get("exclude_complete", False) == exclude_complete
+    # Run-only selectors do not rewrite the saved system prompt. Exercise the
+    # loaded tool rather than mistaking that historical prompt for this run.
+    completed = sum(
+        row["role"] == "system"
+        and row["content"] == "Task complete. Autonomous session finished."
+        for row in _log_rows(tmp_path)
+    )
+    assert completed == int(override != "-complete")
+
+    third = _run_cli(tmp_path, call, tools=None)
+    assert third.returncode == 0, third.stderr
+    assert _saved(logdir).get("exclude_complete", False) == exclude_complete
+    assert sum(
+        row["role"] == "system"
+        and row["content"] == "Task complete. Autonomous session finished."
+        for row in _log_rows(tmp_path)
+    ) == completed + int(not exclude_complete)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "source",
+    [
+        "profile",
+        "profile-with-flag",
+        "env-profile",
+        "env-profile-with-flag",
+        "environment",
+    ],
+)
+def test_cli_nonflag_relative_tools_keep_their_own_base(
+    tmp_path: Path, source: str
+) -> None:
+    """Profile and Click-env selectors stay default-relative, not config-relative."""
+    profiles = tmp_path / "config" / "gptme" / "profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "custom.toml").write_text(
+        'name = "custom"\ndescription = "CLI regression"\ntools = ["-shell"]\n'
+    )
+    env = {"TOOL_ALLOWLIST": "read,save"}
+    if source == "environment":
+        env["GPTME_TOOL_ALLOWLIST"] = "-shell"
+        args = []
+    elif source.startswith("env-profile"):
+        env["GPTME_AGENT_PROFILE"] = "custom"
+        args = []
+    else:
+        args = ["--agent-profile", "custom"]
+    first = _run_cli(
+        tmp_path,
+        "-m",
+        "mock/echo",
+        *args,
+        "hi",
+        extra_env=env,
+        tools="+read" if source.endswith("with-flag") else None,
+    )
+    assert first.returncode == 0, first.stderr
+    saved = _saved(tmp_path / "logs" / "resume-fmt")
+    assert saved["tools"] == [
+        "-shell,+read" if source.endswith("with-flag") else "-shell"
+    ]
+    system = "\n".join(
+        row["content"] for row in _log_rows(tmp_path) if row["role"] == "system"
+    )
+    assert "## shell\n" not in system
+    assert "## patch\n" in system
+
+
 def test_cli_env_profile_prompt_is_for_one_resume_only(tmp_path):
     """The profile's instructions from GPTME_AGENT_PROFILE are saved with the
     run's scope, so a later run does not send them; --agent-profile is for good."""

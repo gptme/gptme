@@ -1127,6 +1127,7 @@ def main(
 
     # Apply agent profile if specified
     selected_profile = None
+    tools_from_profile = False
     if agent_profile:
         from ..profiles import get_profile
 
@@ -1148,12 +1149,12 @@ def main(
         ):
             # An empty list allows no tools, it does not mean "use the defaults"
             tool_allowlist = tuple(selected_profile.tools) or ("none",)
+            tools_from_profile = True
 
     # Convert tool_allowlist from tuple to string or None
     # Use get_parameter_source to distinguish between default (None) and explicit empty list
 
     tool_allowlist_str: str | None
-    tools_from_profile = False
     if (
         ctx.get_parameter_source("tool_allowlist") == ParameterSource.DEFAULT
         and not selected_profile
@@ -1619,6 +1620,7 @@ def main(
             workspace_explicit=ctx.get_parameter_source("workspace")
             == ParameterSource.COMMANDLINE,
             tools_for_this_run=tools_for_this_run,
+            tools_from_profile=tools_from_profile,
             stop_on_answer=stop_on_answer,
         )
     except ValueError as e:
