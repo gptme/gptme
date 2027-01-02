@@ -309,6 +309,15 @@ def _close_open_block(content: str) -> str:
     return content
 
 
+def _code_span(text: str) -> str:
+    """*text* on one line as inline code, also when it contains backticks."""
+    text = " ".join(text.split())
+    if "`" not in text:
+        return f"`{text}`"
+    ticks = "`" * (max(map(len, re.findall("`+", text))) + 1)
+    return f"{ticks} {text} {ticks}"
+
+
 def export_chat_to_markdown(name: str, chat_data: Log, output_path: Path) -> None:
     """Export a chat log to a markdown file."""
     lines: list[str] = []
@@ -328,6 +337,10 @@ def export_chat_to_markdown(name: str, chat_data: Log, output_path: Path) -> Non
         lines.append("")
         lines.append(_close_open_block(msg.content))
         lines.append("")
+        if msg.files:
+            names = ", ".join(_code_span(_attachment_name(f)) for f in msg.files)
+            lines.append(f"Attached, not part of this export: {names}")
+            lines.append("")
 
     # A truncated emoji can leave an unpaired surrogate in a saved message.
     with open(output_path, "w", encoding="utf-8", errors="backslashreplace") as f:
