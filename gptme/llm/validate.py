@@ -172,6 +172,13 @@ def validate_api_key_status(
             f"{status_code}. Please try again later."
         )
         return ApiKeyValidationStatus.UNREACHABLE, message
+    except (UnicodeEncodeError, requests.exceptions.InvalidHeader):
+        # Pasted keys can contain non-latin-1 characters (e.g. zero-width spaces,
+        # ellipses, smart quotes) or newlines that cannot be sent in HTTP headers.
+        return (
+            ApiKeyValidationStatus.INVALID,
+            "Invalid API key. The key contains unsupported characters — please re-copy it and try again.",
+        )
     except requests.exceptions.RequestException as e:
         logger.exception(f"Unexpected error validating {provider} API key")
         return (
