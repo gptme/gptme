@@ -18,7 +18,6 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
-from ...llm.credential_errors import error_text
 from ...llm.request_cancel import (
     RequestAborted,
     abort_thread,
@@ -1580,6 +1579,8 @@ def _spawn_subagent(
                 except RequestAborted:
                     return
                 except Exception as e:
+                    from ...llm.credential_errors import error_text
+
                     # If subagent creation fails, notify with error status
                     logger.error(
                         f"Subagent {agent_id} failed during execution: {error_text(e)}"
@@ -2640,6 +2641,8 @@ def subagent_continue(
             except RequestAborted:
                 return
             except Exception as e:
+                from ...llm.credential_errors import error_text
+
                 logger.error(
                     f"Subagent {agent_id} continuation failed: {error_text(e)}"
                 )

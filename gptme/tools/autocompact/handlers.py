@@ -5,7 +5,6 @@ from collections.abc import Generator
 from time import monotonic
 
 from ...config import get_project_config
-from ...llm.credential_errors import error_text
 from ...llm.models import get_default_model
 from ...message import Message, len_tokens
 from .config import _get_keep_head
@@ -218,6 +217,8 @@ def _compact_summarize(
             elapsed_seconds=monotonic() - started,
         )
     except Exception as e:
+        from ...llm.credential_errors import error_text
+
         # Include exception type for better debugging when message is empty
         error_msg = error_text(e).strip() or f"({type(e).__name__})"
         if getattr(e, "status_code", None) == 413 or any(

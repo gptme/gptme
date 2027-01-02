@@ -27,7 +27,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
-from ...llm.credential_errors import error_text
 from ...llm.request_cancel import (
     RequestAborted,
     bind_thread_request_cancel,
@@ -2662,6 +2661,7 @@ def _run_planner(
                     # Without a saved result a restarted parent shows the time
                     # since the start as the run's duration, still growing.
                     from ...llm import is_provider_error
+                    from ...llm.credential_errors import error_text
 
                     reason = error_text(e)
                     logger.error(
