@@ -67,8 +67,8 @@ pub(crate) struct UpdaterState {
     ready_version: Mutex<Option<String>>,
     /// The download's last progress, for a page reloaded during it.
     progress: Mutex<Option<UpdateProgressPayload>>,
-    /// Set while `install_update` runs, so a reloaded page that shows the Update
-    /// button again can't start a second download and install on top of it.
+    /// Admission stays held through terminal-event publication, so a retry
+    /// cannot publish progress before the previous install's failure or ready.
     installing: std::sync::atomic::AtomicBool,
 }
 
@@ -92,6 +92,13 @@ impl<'a> InstallGuard<'a> {
             total: None,
         });
         Some(Self(state))
+    }
+
+    fn finish(self, publish: impl FnOnce()) {
+        // Status must already say stopped when the event is delivered, but
+        // admission stays held until publication returns and this guard drops.
+        *self.0.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        publish();
     }
 }
 
@@ -232,7 +239,9 @@ pub(crate) fn get_update_status<R: tauri::Runtime>(
     // so this is never older than the last such event.
     let offer = state.offer();
     let progress = state.progress.lock().unwrap_or_else(|e| e.into_inner());
-    let installing = state.installing.load(std::sync::atomic::Ordering::Acquire);
+    // Progress is present from admission until completion. Admission itself
+    // stays held a little longer, until the terminal event has been published.
+    let installing = progress.is_some();
     UpdateStatusResponse {
         current_version: app.package_info().version.to_string(),
         available: offer.info(),
@@ -441,8 +450,9 @@ pub(crate) async fn install_update<R: tauri::Runtime>(
         let msg = "No update is currently pending. Check for updates first.".to_string();
         // A reloaded page may have sampled installing after the guard was
         // acquired. Finish that transient install just like a download failure.
-        drop(installing);
-        let _ = app.emit(UPDATE_FAILED_EVENT, &msg);
+        installing.finish(|| {
+            let _ = app.emit(UPDATE_FAILED_EVENT, &msg);
+        });
         return Err(msg);
     };
     let version = update.version.clone();
@@ -455,17 +465,16 @@ pub(crate) async fn install_update<R: tauri::Runtime>(
             *guard = Some(version.clone());
         }
     }
-    // Before the event: a page that reads the status after it must not see a
-    // download that still runs, or it shows the progress bar for good.
-    drop(installing);
-    if let Err(msg) = &result {
-        log::error!("{}", msg);
-        // Also for a page reloaded during the download, which did not start it.
-        let _ = app.emit(UPDATE_FAILED_EVENT, msg);
-        return result;
-    }
-    let _ = app.emit(UPDATE_READY_EVENT, &version);
-    Ok(())
+    installing.finish(|| {
+        if let Err(msg) = &result {
+            log::error!("{}", msg);
+            // Also for a page reloaded during the download, which did not start it.
+            let _ = app.emit(UPDATE_FAILED_EVENT, msg);
+        } else {
+            let _ = app.emit(UPDATE_READY_EVENT, &version);
+        }
+    });
+    result
 }
 
 #[cfg(desktop)]
@@ -682,17 +691,26 @@ mod tests {
         let handle = app.handle().clone();
         app.listen(UPDATE_FAILED_EVENT, move |event| {
             let status = get_update_status(handle.clone(), handle.state());
-            sent.send((event.payload().to_string(), status)).unwrap();
+            // A retry must not begin publishing progress before this terminal
+            // event has finished delivery, even though status says it ended.
+            let retry_started = InstallGuard::acquire(&handle.state()).is_some();
+            sent.send((event.payload().to_string(), status, retry_started))
+                .unwrap();
         });
 
         // The real command, invoked by a stale Update button after withdrawal.
         let err = install_update(app.handle().clone(), app.state())
             .await
             .unwrap_err();
-        let (payload, status) = received.try_recv().expect("failure event sent");
+        let (payload, status, retry_started) = received.try_recv().expect("failure event sent");
         assert_eq!(serde_json::from_str::<String>(&payload).unwrap(), err);
         assert!(!status.installing);
         assert_eq!(status.progress, None);
+        assert!(
+            !retry_started,
+            "retry admitted before failure publication ended"
+        );
+        assert!(InstallGuard::acquire(&app.state()).is_some());
     }
 
     #[cfg(desktop)]

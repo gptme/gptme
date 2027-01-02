@@ -187,6 +187,62 @@ describe('UpdateBanner', () => {
     expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument();
   });
 
+  it('clears a registration-time failure when the snapshot says a retry is ready', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      if (event === 'gptme-update-failed') {
+        // Retry finishes before the ready listener is registered.
+        (cb as (payload: unknown) => void)('Failed to install update: disk full.');
+      }
+      return () => {};
+    });
+    jest.spyOn(tauri, 'invokeTauri').mockResolvedValue({
+      current_version: '0.40.2',
+      available: null,
+      ready_version: '0.41.0',
+      installing: false,
+      progress: null,
+    } satisfies UpdateStatusResponse);
+
+    render(<UpdateBanner />);
+
+    expect(await screen.findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+    expect(screen.queryByText('Update failed')).not.toBeInTheDocument();
+  });
+
+  it('keeps a failure received while a ready snapshot is on its way', async () => {
+    jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
+    jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);
+    const listeners: Record<string, (payload: unknown) => void> = {};
+    jest.spyOn(tauri, 'listenTauri').mockImplementation(async (event, cb) => {
+      listeners[event] = cb as (payload: unknown) => void;
+      return () => {};
+    });
+    let sendStatus: (status: UpdateStatusResponse) => void = () => {};
+    const invokeMock = jest.spyOn(tauri, 'invokeTauri').mockImplementation((cmd) =>
+      cmd === 'get_update_status'
+        ? new Promise((resolve) => {
+            sendStatus = resolve as typeof sendStatus;
+          })
+        : Promise.resolve(undefined)
+    );
+    render(<UpdateBanner />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('get_update_status'));
+    act(() => listeners['gptme-update-failed']('A newer install failed.'));
+    await act(async () =>
+      sendStatus({
+        current_version: '0.40.2',
+        available: null,
+        ready_version: '0.41.0',
+        installing: false,
+        progress: null,
+      })
+    );
+    expect(screen.getByText('A newer install failed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Restart now' })).not.toBeInTheDocument();
+  });
+
   it('clears registration-time progress when the snapshot says the install ended', async () => {
     jest.spyOn(tauri, 'isTauriEnvironment').mockReturnValue(true);
     jest.spyOn(tauri, 'isTauriAndroid').mockReturnValue(false);

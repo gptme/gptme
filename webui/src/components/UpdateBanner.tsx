@@ -162,6 +162,7 @@ export const UpdateBanner: FC = () => {
             setAvailable(status.available);
           }
           if (installRevision.current === snapshotInstallRevision) {
+            if (status.ready_version) setError(null);
             setDownloading(!!status.installing);
             setProgress(
               status.installing ? (status.progress ?? { downloaded: 0, total: null }) : null
