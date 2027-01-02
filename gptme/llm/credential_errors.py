@@ -276,6 +276,44 @@ def redact_keys(text: str, keys: Iterable[object]) -> str:
     return text
 
 
+def _exception_graph(error: BaseException) -> list[BaseException]:
+    """Return *error* and every exception linked via cause, context, or group."""
+    errors: list[BaseException] = [error]
+    for e in errors:  # grows while it runs
+        linked: list[BaseException | None] = [e.__cause__, e.__context__]
+        if isinstance(e, BaseExceptionGroup):
+            linked.extend(e.exceptions)
+        for x in linked:
+            if x is not None and not any(x is seen for seen in errors):
+                errors.append(x)
+    return errors
+
+
+def _client_api_keys(provider: str) -> tuple[object, ...]:
+    """Cached client API keys for *provider*, for errors without ``sent_keys``."""
+    from . import llm_anthropic, llm_openai
+
+    clients = (
+        llm_openai.clients.get(cast("Provider", provider)),
+        llm_anthropic.get_client() if provider == "anthropic" else None,
+        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
+    )
+    return tuple(getattr(c, "api_key", None) for c in clients)
+
+
+def _error_graph_keys(provider: str, errors: list[BaseException]) -> list[object]:
+    """Return sent keys and cached client API keys across *errors*."""
+    providers = {
+        p
+        for p in (provider, *(getattr(e, PROVIDER_ATTR, "") for e in errors))
+        if isinstance(p, str) and p
+    }
+    keys: list[object] = [k for e in errors for k in sent_keys(e)]
+    for p in providers:
+        keys.extend(_client_api_keys(p))
+    return keys
+
+
 def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     """*text* with the key of ``provider``'s request taken out.
 
@@ -284,16 +322,7 @@ def without_sent_key(text: str, provider: str, error: BaseException) -> str:
     did not pass through ``recover_generation``. Not from ``error.request``:
     the SDK leaves the key out of it.
     """
-    from . import llm_anthropic, llm_openai
-
-    clients = (
-        llm_openai.clients.get(cast("Provider", provider)),
-        llm_anthropic.get_client() if provider == "anthropic" else None,
-        llm_anthropic._anthropic_gptme if provider == "gptme" else None,
-    )
-    return redact_keys(
-        text, (*sent_keys(error), *(getattr(c, "api_key", None) for c in clients))
-    )
+    return redact_keys(text, _error_graph_keys(provider, _exception_graph(error)))
 
 
 def error_text(error: BaseException) -> str:
@@ -513,12 +542,8 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
     It also prints the errors that led to *error*, and each can carry its own key.
     Python's own lines stay as they are: a made-up key such as "x" is in most of them.
     """
-    errors: list[BaseException] = [error]
-    for e in errors:  # grows while it runs
-        linked = [e.__cause__, e.__context__]
-        if isinstance(e, BaseExceptionGroup):
-            linked += e.exceptions
-        errors += [x for x in linked if x and not any(x is seen for seen in errors)]
+    errors = _exception_graph(error)
+    keys = _error_graph_keys(getattr(error, PROVIDER_ATTR, ""), errors)
 
     # The name of an error's type opens the line that carries its message, and
     # belongs to Python too ("requests.exceptions.HTTPError: ...").
@@ -534,11 +559,6 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
         rf"(?m)^([ |+-]*(?:{'|'.join(map(re.escape, sorted(names, key=len, reverse=True)))})(?=:|$))"
     )
 
-    def without_keys(text: str) -> str:
-        for e in errors:
-            text = without_sent_key(text, getattr(e, PROVIDER_ATTR, ""), e)
-        return text
-
     original = traceback.format_exception(error)
     parts = list(original)
     for i, part in enumerate(parts):
@@ -546,6 +566,6 @@ def traceback_without_sent_keys(error: BaseException) -> str | None:
             # Odd indices are the type names the split keeps; the rest is message.
             pieces = type_name.split(part)
             parts[i] = "".join(
-                p if n % 2 else without_keys(p) for n, p in enumerate(pieces)
+                p if n % 2 else redact_keys(p, keys) for n, p in enumerate(pieces)
             )
     return "".join(parts) if parts != original else None

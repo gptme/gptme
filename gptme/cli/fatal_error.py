@@ -71,8 +71,14 @@ def _is_bare_socks_proxy(name: str, value: str) -> bool:
 
 def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
+    from ..llm.credential_errors import (
+        PROVIDER_ATTR,
+        describe_provider_failure,
+        without_sent_key,
+    )
+
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
-        return e.args[0]
+        return without_sent_key(e.args[0], getattr(e, PROVIDER_ATTR, ""), e)
     if str(e).startswith("Unknown scheme for proxy URL"):
         # GNOME sets socks://, which httpx rejects without naming the variable.
         # Name it, but never print its value: proxy URLs can carry a password.
@@ -82,8 +88,6 @@ def _format_fatal_error(e: BaseException) -> str:
                 f"Unsupported proxy scheme socks:// in {', '.join(sorted(names))}. "
                 "Use socks5:// instead."
             )
-    from ..llm.credential_errors import describe_provider_failure
-
     return describe_provider_failure(e)
 
 
@@ -118,13 +122,15 @@ def _is_users_to_fix(e: BaseException) -> bool:
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
     from ..llm.credential_errors import (
+        PROVIDER_ATTR,
         describe_missing_model,
         traceback_without_sent_keys,
+        without_sent_key,
     )
 
     if is_setup_error(e) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
-        logger.error(str(e))
+        logger.error(without_sent_key(str(e), getattr(e, PROVIDER_ATTR, ""), e))
         return
     if not verbose and _is_users_to_fix(e):
         # A rejected key or a mistyped model is not a crash in gptme.
