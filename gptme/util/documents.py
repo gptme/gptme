@@ -1044,7 +1044,11 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
             target = posixpath.join("xl", target)
             rels[rel.get("Id", "")] = posixpath.normpath(target).lstrip("/")
     sheets = [
-        (s.get("name", "?"), rels.get(_attr(s, "id") or "", ""))
+        (
+            s.get("name", "?")
+            + (" (hidden)" if s.get("state") in ("hidden", "veryHidden") else ""),
+            rels.get(_attr(s, "id") or "", ""),
+        )
         for s in wb.iter()
         if _local(s.tag) == "sheet"
     ]
@@ -1077,11 +1081,17 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
 
     out = _Out()
     cells = 0
+    people: dict[str | None, str | None] | None = None
     for n, (name, target) in enumerate(sheets, 1):
         out.add(f"## Sheet {n} of {len(sheets)}: {name}\n")
         if not target or not r.has(target):
             out.add("(sheet data missing)\n")
             continue
+        parts = dict(_docx_rels(r, target).values())
+        if people is None and "threadedComment" in parts:
+            people = _office_people(r, "xl/persons/", "displayName")
+        comments = _xlsx_comments(r, parts, people or {})
+        commented: dict[str, str] = {}
         for row in r.xml(target).iter():
             if _local(row.tag) != "row":
                 continue
@@ -1094,6 +1104,8 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                 if cells > MAX_CELLS:
                     break
                 value = _cell_value(c, shared, date_styles, date1904, formulas=formulas)
+                if c.get("r", "") in comments:
+                    commented[c.get("r", "")] = value
                 # A cell without a reference follows the one before it.
                 col = _column_index(c.get("r", ""))
                 if col is None:
@@ -1110,11 +1122,64 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                 break
             if any(v for v in values) and not out.add_row(values):
                 break
+        if comments:
+            out.add("\n[Comments]")
+        for ref, texts in comments.items():
+            # The rows have no numbers, so say what stands in the cell.
+            value = commented.get(ref, "")[:100]
+            where = f"{ref} ({value})" if value else ref
+            for text in texts:
+                out.add(f"{where}: {text}")
         out.add("")
         if out.truncated:
             break
     summary = _n(len(sheets), "sheet")
     return DocumentText(out.text(), summary, out.truncated)
+
+
+def _xlsx_comments(
+    r: _ZipReader, parts: dict[str, str], people: dict[str | None, str | None]
+) -> dict[str, list[str]]:
+    """Cell -> what people wrote about it, with who wrote it."""
+    comments: dict[str, list[str]] = {}
+    if "threadedComment" in parts:
+        for e in r.xml(parts["threadedComment"]):
+            text = next((c.text or "" for c in e if _local(c.tag) == "text"), "")
+            said = _said(people.get(e.get("personId")), text, e.get("done") == "1")
+            comments.setdefault(e.get("ref", ""), []).append(said)
+    if "comments" in parts:
+        root = r.xml(parts["comments"])
+        authors = [e.text for e in root.iter() if _local(e.tag) == "author"]
+        threaded = set(comments)
+        for e in root.iter():
+            # For older versions, Excel puts a copy of each thread here as well.
+            if _local(e.tag) != "comment" or (ref := e.get("ref", "")) in threaded:
+                continue
+            i = e.get("authorId", "")
+            known = i.isdecimal() and len(i) < 9 and int(i) < len(authors)
+            said = _said(authors[int(i)] if known else None, _xlsx_text(_texts(e)))
+            comments.setdefault(ref, []).append(said)
+    return comments
+
+
+def _office_people(
+    r: _ZipReader, start: str, name: str
+) -> dict[str | None, str | None]:
+    """Id -> name of the people who commented, from the parts that list them."""
+    return {
+        e.get("id"): e.get(name)
+        for part in r.names()
+        if part.startswith(start) and part.endswith(".xml")
+        for e in r.xml(part)
+    }
+
+
+def _said(author: str | None, text: str, resolved: bool = False) -> str:
+    """One comment. Excel often starts the text itself with the author's name."""
+    text = text.strip()
+    if author and not text.startswith(f"{author}:"):
+        text = f"{author[:200]}: {text}"
+    return text + (" (resolved)" if resolved else "")
 
 
 def _xlsx_text(text: str) -> str:
@@ -1228,7 +1293,7 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
 
 
 def _pptx_shapes(
-    r: _ZipReader, el: ET.Element, out: _Out, smartart: dict[str, str]
+    r: _ZipReader, el: ET.Element, out: _Out, graphics: dict[str, tuple[str, str]]
 ) -> None:
     for child in el:
         tag = _local(child.tag)
@@ -1240,7 +1305,8 @@ def _pptx_shapes(
                 out.add_row(row)
         elif tag == "relIds":
             # Taken out: a graphic is read once, however often the slide names it.
-            if (part := smartart.pop(_attr(child, "dm") or "", None)) is None:
+            kind, part = graphics.pop(_attr(child, "dm") or "", ("", ""))
+            if kind != "diagramData":
                 continue
             try:
                 for point in _smartart_points(r.xml(part)):
@@ -1249,8 +1315,111 @@ def _pptx_shapes(
                 # Damage can fail anywhere (a corrupt deflate stream, a number too
                 # long to convert). The rest of the deck is still worth reading.
                 out.add("[A SmartArt graphic could not be read]")
+        elif tag == "chart":
+            kind, part = graphics.pop(_attr(child, "id") or "", ("", ""))
+            if kind == "chart":
+                try:
+                    _add_chart(r.xml(part), out)
+                except Exception:
+                    out.add("[A chart could not be read]")
+            elif kind == "chartEx":  # waterfall, funnel, map and the like
+                out.add("[A chart of a kind that cannot be read]")
         elif tag != "Fallback":
-            _pptx_shapes(r, child, out, smartart)
+            _pptx_shapes(r, child, out, graphics)
+
+
+def _add_chart(root: ET.Element, out: _Out) -> None:
+    """A chart as a table: a row for each category, a column for each series.
+
+    Series that have other categories, as in a scatter plot, get their own table.
+    """
+    title = next((e for e in root.iter() if _local(e.tag) == "chart"), root)
+    title_text = " ".join(
+        t
+        for e in title
+        if _local(e.tag) == "title"
+        for p in e.iter()
+        if _local(p.tag) == "p" and (t := _ooxml_text(p).strip())
+    )
+    out.add(f"[Chart: {title_text}]" if title_text else "[Chart]")
+    date1904 = any(_local(e.tag) == "date1904" and _docx_on(e) for e in root)
+    tables: list[tuple[dict[int, str], list[tuple[str, dict[int, str]]]]] = []
+    for ser in root.iter():
+        if _local(ser.tag) != "ser":
+            continue
+        data = {
+            _local(e.tag): _chart_points(e, date1904)
+            for e in ser
+            if _local(e.tag) in ("tx", "cat", "xVal", "val", "yVal")
+        }
+        categories = data.get("cat", data.get("xVal", {}))
+        name = " ".join(data.get("tx", {}).values())
+        if not tables or (categories and tables[-1][0] != categories):
+            tables.append((categories, []))
+        tables[-1][1].append((name, data.get("val", data.get("yVal", {}))))
+    for categories, series in tables:
+        rows = sorted({*categories, *(i for _, values in series for i in values)})
+        if len(rows) * len(series) > MAX_CELLS:
+            out.add("[... the data of this chart is too large to show]")
+            continue
+        out.add_row(["", *(name for name, _ in series)])
+        for i in rows:
+            cells = [categories.get(i, ""), *(v.get(i, "") for _, v in series)]
+            if not out.add_row(cells):
+                return
+
+
+def _chart_points(el: ET.Element, date1904: bool) -> dict[int, str]:
+    """Position -> text or number, from the copy of the data kept in the chart."""
+    levels = [e for e in el.iter() if _local(e.tag) == "lvl"]
+    if levels:
+        # "Q1" below "2025": the inner level comes first, and an outer one is
+        # given only where it changes.
+        points = _chart_points_of(levels[0])
+        for level in levels[1:]:
+            outer = _chart_points_of(level)
+            above = ""
+            for i in sorted(points):
+                above = outer.get(i, above)
+                points[i] = f"{above} {points[i]}".strip()
+        return points
+    points = _chart_points_of(el)
+    if any(_local(e.tag) in ("numCache", "numLit") for e in el.iter()):
+        codes = (e.text or "" for e in el.iter() if _local(e.tag) == "formatCode")
+        kind = _date_kind(next(codes, ""))
+        points = {i: _number(v, kind, date1904) for i, v in points.items()}
+    if not points and (text := _first_value(el)):
+        points = {0: text}
+    return points
+
+
+def _chart_points_of(el: ET.Element) -> dict[int, str]:
+    return {
+        int(idx): _first_value(pt)
+        for pt in el.iter()
+        if _local(pt.tag) == "pt" and re.fullmatch(r"\d{1,9}", idx := pt.get("idx", ""))
+    }
+
+
+def _first_value(el: ET.Element) -> str:
+    return next((e.text or "" for e in el.iter() if _local(e.tag) == "v"), "").strip()
+
+
+def _pptx_comments(
+    r: _ZipReader, part: str, people: dict[str | None, str | None]
+) -> Iterator[str]:
+    """What reviewers wrote about a slide, in the old and the new form."""
+    for e in r.xml(part).iter():
+        if _local(e.tag) not in ("cm", "reply"):
+            continue
+        text = "\n".join(
+            _ooxml_text(body).strip()
+            if _local(body.tag) == "txBody"
+            else body.text or ""
+            for body in e
+            if _local(body.tag) in ("text", "txBody")
+        )
+        yield _said(people.get(e.get("authorId")), text, e.get("status") == "resolved")
 
 
 def _smartart_points(root: ET.Element) -> Iterator[ET.Element]:
@@ -1307,14 +1476,23 @@ def _pptx(r: _ZipReader) -> DocumentText:
         key=lambda n: int(re.findall(r"\d+", n)[-1]),
     )
     out = _Out()
+    people: dict[str | None, str | None] | None = None
     for i, name in enumerate(slides, 1):
-        out.add(f"--- Slide {i} of {len(slides)} ---")
+        root = r.xml(name)
+        hidden = " (hidden)" if root.get("show") in ("0", "false") else ""
+        out.add(f"--- Slide {i} of {len(slides)}{hidden} ---")
         rels = _docx_rels(r, name)
-        smartart = {i: t for i, (kind, t) in rels.items() if kind == "diagramData"}
-        _pptx_shapes(r, r.xml(name), out, smartart)
+        _pptx_shapes(r, root, out, dict(rels))
         if (notes := _pptx_notes(r, rels)) is not None:
             out.add("[Speaker notes]")
             _pptx_shapes(r, notes, out, {})
+        for part in [part for kind, part in rels.values() if kind == "comments"]:
+            if people is None:
+                people = _office_people(r, "ppt/commentAuthors", "name")
+                people |= _office_people(r, "ppt/authors", "name")
+            out.add("[Comments]")
+            for comment in _pptx_comments(r, part, people):
+                out.add(comment)
         out.add("")
         if out.truncated:
             break
