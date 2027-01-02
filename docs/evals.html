@@ -734,6 +734,12 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 </div>
 <p>Create <code class="docutils literal notranslate"><span class="pre">eval_results</span></code> first: if Docker creates it, it belongs to root and the
 results can’t be saved after the run.</p>
+<p>Results are saved in <code class="docutils literal notranslate"><span class="pre">eval_results/</span></code> in the gptme checkout, or in the current folder if
+gptme is installed as a package. Set <code class="docutils literal notranslate"><span class="pre">EVAL_RESULTS_DIR</span></code> to use another folder.</p>
+<p>If a model never replies, for example because its API key is missing or rejected,
+<code class="docutils literal notranslate"><span class="pre">gptme-eval</span></code> names it at the end, and exits with status 1 if no model replied at all.
+An eval that fails that way doesn’t count for the
+leaderboard or for <code class="docutils literal notranslate"><span class="pre">gptme-eval-trends</span></code>.</p>
 </section>
 <section id="timeouts">
 <h2>Timeouts<a class="headerlink" href="#timeouts" title="Link to this heading">#</a></h2>
