@@ -163,13 +163,14 @@ _AMBIGUOUS_ENDINGS = (
 )
 
 
-def _forced_edges(old: list[str], new: list[str]) -> tuple[int, int]:
-    """Lengths of the shared leading and trailing lines whose alignment is forced.
+def _forced_edges(old: list[str], new: list[str], *, uniform: bool) -> tuple[int, int]:
+    """Lengths of the shared leading and trailing lines to set aside.
 
-    A shared edge line is only set aside when no copy of it occurs anywhere else
+    A shared edge line is only trimmed when no copy of it occurs anywhere else
     (in the rest of either list, or in the other edge): then every alignment
     must pair it with itself, so trimming cannot choose between copies. This
-    keeps a long run of identical context out of the quadratic matcher.
+    keeps a long run of identical context out of the quadratic matcher. With
+    ``uniform`` endings nothing depends on the alignment, so trim everything.
     """
     limit = min(len(old), len(new))
     head = 0
@@ -178,22 +179,28 @@ def _forced_edges(old: list[str], new: list[str]) -> tuple[int, int]:
     tail = 0
     while tail < limit - head and old[-1 - tail] == new[-1 - tail]:
         tail += 1
+    if uniform:
+        return head, tail
+    middle = Counter(old[head : len(old) - tail]) + Counter(new[head : len(new) - tail])
+    before, after = Counter(old[:head]), Counter(old[len(old) - tail :])
     while True:
-        middle = set(old[head : len(old) - tail]) | set(new[head : len(new) - tail])
-        before, after = set(old[:head]), set(old[len(old) - tail :])
-        if head and (old[head - 1] in middle or old[head - 1] in after):
+        if head and (middle[old[head - 1]] or after[old[head - 1]]):
             head -= 1
-        elif tail and (old[-tail] in middle or old[-tail] in before):
+            before[old[head]] -= 1
+            middle[old[head]] += 2
+        elif tail and (middle[old[-tail]] or before[old[-tail]]):
+            after[old[-tail]] -= 1
+            middle[old[-tail]] += 2
             tail -= 1
         else:
             return head, tail
 
 
 def _line_opcodes(
-    old: list[str], new: list[str], *, reverse: bool
+    old: list[str], new: list[str], *, reverse: bool, uniform: bool = False
 ) -> list[tuple[str, int, int, int, int]]:
     """Line opcodes; ``reverse`` matches the last copy of a repeated line, not the first."""
-    head, tail = _forced_edges(old, new)
+    head, tail = _forced_edges(old, new, uniform=uniform)
     if head or tail:
         a, b = len(old) - tail, len(new) - tail
         middle = [
@@ -232,7 +239,14 @@ def _line_opcodes(
 
 
 def _restore_lines(
-    old: list[str], endings: list[str], new: list[str], after: str, *, reverse: bool
+    old: list[str],
+    endings: list[str],
+    new: list[str],
+    after: str,
+    *,
+    reverse: bool,
+    old_tail: str = "",
+    tail: str = "",
 ) -> list[str]:
     """Give each new terminated line its raw ending, aligned by content.
 
@@ -242,7 +256,10 @@ def _restore_lines(
     line they replace (one for one, or all the same ending). A new line ending
     in CR is an explicit CRLF, unless it replaces a line with a literal CR.
     """
-    opcodes = _line_opcodes(old, new, reverse=reverse)
+    uniform = len({*endings, after}) == 1 and not any(
+        line.endswith("\r") for line in old
+    )
+    opcodes = _line_opcodes(old, new, reverse=reverse, uniform=uniform)
     possible_endings: dict[str, set[str]] = {}
     for line, ending in zip(old, endings, strict=True):
         possible_endings.setdefault(line, set()).add(ending)
@@ -268,12 +285,19 @@ def _restore_lines(
         if tag in ("delete", "replace"):
             for line, ending in zip(old[i1:i2], endings[i1:i2]):
                 unmatched.setdefault(line, set()).add(ending)
+    # The unterminated tails take the ending after the span, so a tail line
+    # that moved into (or out of) the terminated lines is a moved line too.
+    # (A CR-ending line is an explicit CRLF, e.g. a tail gaining its newline.)
+    if old_tail and not old_tail.endswith("\r"):
+        unmatched.setdefault(old_tail, set()).add(after)
 
     def assigned(line: str, ending: str) -> str:
         if line in unmatched and unmatched[line] != {ending}:
             raise ValueError(_AMBIGUOUS_ENDINGS)
         return line + ending
 
+    if tail and not tail.endswith("\r"):
+        assigned(tail, after)
     restored = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "delete":
@@ -330,6 +354,7 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     # content verbatim, but leave all terminated context lines in the alignment:
     # trimming a shared prefix/suffix would choose a repeated copy before the
     # forward/reverse ambiguity check can compare its possible endings.
+    moved_tails = ("", "") if old_tail == tail else (old_tail, tail)
     if old_tail == tail:
         end -= len(tail)
         tail = ""
@@ -353,10 +378,15 @@ def splice_line_endings(content: str, start: int, end: int, updated: str) -> str
     # file with no endings starts with LF.
     next_lf = content.find("\n", raw_end)
     after = ending_at(next_lf if next_lf >= 0 else content.rfind("\n"))
-    forward = _restore_lines(old_lines, endings, lines, after, reverse=False)
+    old_tail, tail = moved_tails
+    forward = _restore_lines(
+        old_lines, endings, lines, after, reverse=False, old_tail=old_tail, tail=tail
+    )
     # Repeated lines can be aligned in more than one way. If that choice
     # decides which ending survives, refuse rather than guess.
-    if forward != _restore_lines(old_lines, endings, lines, after, reverse=True):
+    if forward != _restore_lines(
+        old_lines, endings, lines, after, reverse=True, old_tail=old_tail, tail=tail
+    ):
         raise ValueError(_AMBIGUOUS_ENDINGS)
     restored = forward
     replacement = "".join(restored) + tail

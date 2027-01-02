@@ -267,6 +267,9 @@ def _execute_refused(tool: str, target: Path, code: str) -> str:
         # not inherit the next line's ending and silently change the original's.
         (b"a\r\nb\r\nc\r\nd\n", "a\nb\nc\nd", "b\nc\na\nd", None),
         (b"a\r\nb\n", "a\nb\n", "b\na\n", None),
+        # The unterminated last line of the match moves too.
+        (b"a\r\nb\n", "a\nb", "b\na", None),
+        (b"a\nb\r\nc\r\n", "a\nb\nc", "c\na\nb", None),
         # ...and is safe when the moved line has the ending it lands in front of.
         (b"a\r\nb\r\nc\r\n", "a\nb\nc", "b\nc\na", b"b\r\nc\r\na\r\n"),
         # The same repeated-line edits are safe when both readings agree.
@@ -305,3 +308,13 @@ def test_long_repeated_context_is_not_quadratic():
     result = splice_line_endings(content, 0, len(normalized), "x\n" * 6000 + "LAST\n")
     assert time.monotonic() - start < 1.0
     assert result == "".join(lines) + "LAST\r\n"
+
+
+def test_inserting_into_a_long_run_of_identical_lines_is_not_quadratic():
+    from gptme.util.file_write import splice_line_endings
+
+    content = "x\r\n" * 60000
+    start = time.monotonic()
+    result = splice_line_endings(content, 0, 2 * 60000, "x\n" * 60001)
+    assert time.monotonic() - start < 2.0
+    assert result == "x\r\n" * 60001
