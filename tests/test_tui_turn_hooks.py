@@ -16,6 +16,7 @@ pytest.importorskip("textual")
 from click.testing import CliRunner
 from textual.screen import Screen
 
+from gptme.chat import _should_prompt_for_input
 from gptme.config import setup_config_from_cli
 from gptme.constants import DECLINED_CONTENT
 from gptme.hooks import HookType, register_hook, unregister_hook
@@ -193,6 +194,42 @@ async def test_ctrl_c_in_a_step_hook_skips_compaction(make_app, hook, monkeypatc
         "Interrupted by user",
         "1 check failed",
     ]
+
+
+@pytest.mark.parametrize("when", ["before the step", "after its last message"])
+@pytest.mark.asyncio
+async def test_ctrl_c_between_steps_is_saved(make_app, hook, monkeypatch, when):
+    """Nothing runs that it could stop, but a resume must not go on by itself."""
+    app = make_app()
+    posts = []
+
+    def interrupt(manager, **kwargs):
+        if when == "before the step":
+            app._interrupt_event.set()
+        yield from ()
+
+    def check(manager, interrupted=False):
+        posts.append(interrupted)
+        yield Message("system", "1 check failed")
+
+    def one_tool(*args, **kwargs):
+        yield Message("assistant", "```shell\necho hi\n```")
+        yield Message("system", "hi")
+        app._interrupt_event.set()
+
+    hook(HookType.STEP_PRE, interrupt)
+    hook(HookType.TURN_POST, check)
+    monkeypatch.setattr("gptme.tui.app.step", one_tool)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _send(app, pilot, "hello")
+        await _until(pilot, lambda: posts and not app.generating)
+        assert "Interrupted by user" in _screen(app)
+    assert posts == [True]
+    assert [m.content for m in app.manager.log][-2:] == [
+        "Interrupted by user",
+        "1 check failed",
+    ]
+    assert _should_prompt_for_input(app.manager.log, app.manager)
 
 
 @pytest.mark.asyncio

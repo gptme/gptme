@@ -83,6 +83,7 @@ from textual.worker import Worker, WorkerState
 from ..chat import (
     StepPersister,
     _close_interrupted_tool_calls,
+    _ended_on_user_interrupt,
     _should_prompt_for_input,
     _trigger_turn_post,
     maybe_start_auto_naming,
@@ -6728,6 +6729,11 @@ class GptmeApp(App):
             # checks and autocommit, like the CLI.
             if not turn_post_ran and not self._quitting:
                 if self._interrupt_event.is_set():
+                    if not _ended_on_user_interrupt(manager.log):
+                        # It came between steps. Without the marker, a resume
+                        # would go on with what the user stopped.
+                        marker = manager.append(Message("system", INTERRUPT_CONTENT))
+                        self.call_from_thread(self._on_step_message, marker)
                     # Only another Ctrl+C stops these hooks.
                     self._interrupt_event.clear()
                     try:

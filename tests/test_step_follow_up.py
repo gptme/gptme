@@ -162,13 +162,17 @@ def test_ctrl_c_does_not_split_installing_a_view(make_manager, monkeypatch):
     assert (manager.logdir / "views" / f"{manager.current_view}.jsonl").exists()
 
 
-def _reply(*contents):
-    """A step() for each call in turn: messages to yield, or an error to raise."""
+def _reply(*contents, interrupt=lambda: None):
+    """A step() for each call in turn: messages to yield, or an error to raise.
+
+    ``interrupt`` does what else a Ctrl+C does, just before it is raised.
+    """
     steps = iter(contents)
 
     def step(*args, **kwargs):
         for item in next(steps):
             if isinstance(item, BaseException):
+                interrupt()
                 raise item
             yield item
 
@@ -217,8 +221,11 @@ def test_cli_and_tui_run_the_same_hooks(make_manager, monkeypatch, scenario):
         cli, cli_log = calls[:], [(m.role, m.content) for m in manager.log]
         calls.clear()
 
-        monkeypatch.setattr("gptme.tui.app.step", _reply(*SCENARIOS[scenario]()))
         app = GptmeApp(make_manager(name="tui"), tool_format="markdown")
+        monkeypatch.setattr(
+            "gptme.tui.app.step",
+            _reply(*SCENARIOS[scenario](), interrupt=app._interrupt_event.set),
+        )
 
         async def drive():
             async with app.run_test() as pilot:
